@@ -245,7 +245,10 @@ impl AppState {
             }),
             Asked::Preflight(issues) => Modal::Preflight(PreflightQuestion { id, job, issues }),
             Asked::Password(ask) => {
-                let asks = PasswordFor::Job(id);
+                let asks = match self.jobs.work(job) {
+                    Some(JobWork::Convert) => PasswordFor::Document(id),
+                    _ => PasswordFor::Job(id),
+                };
                 Modal::Password(self.password_dialog(ask.archive, asks, ask.wrong))
             }
         };
@@ -577,7 +580,9 @@ impl AppState {
     pub fn dialog_cancelled(&mut self) -> Vec<Effect> {
         let effects = match &self.modal {
             Some(Modal::Password(dialog)) => match dialog.asks.clone() {
-                PasswordFor::Job(id) => AppState::job_password_refused(id),
+                PasswordFor::Job(id) | PasswordFor::Document(id) => {
+                    AppState::job_password_refused(id)
+                }
                 PasswordFor::List(path) => self.password_refused(&path),
                 PasswordFor::Unpack { path, asked } => self.unpack_others(&path, asked),
             },
@@ -888,6 +893,7 @@ impl AppState {
         }
         self.copies_note_closed(token);
         self.update_note_closed(token);
+        self.eject_note_closed(token);
     }
 
     /// The window's close button: with jobs under way, a confirmation first (over any window
@@ -1103,12 +1109,15 @@ impl AppState {
         // a copy, for the copies it could not trash, once their originals are found as they
         // were ([`AppState::copies_refused`]). No other undo does: an undo never deletes
         // anything for good itself (the undo contract of rf-jobs), and the refusals of an undo
-        // of another record are failures like any other: of an archive that was made there is no
-        // original to look at.
+        // of another record are failures like any other: of an archive or a file of another
+        // kind that was made there is no original to look at.
         let copied = match &report.spec {
-            JobSpec::Undo(record @ UndoRecord::Copied { by, .. }) if *by != CopiedBy::Pack => {
-                Some(record)
-            }
+            JobSpec::Undo(
+                record @ UndoRecord::Copied {
+                    by: CopiedBy::Copy | CopiedBy::Unpack,
+                    ..
+                },
+            ) => Some(record),
             _ => None,
         };
         let refusal = |failure: &&ItemFailure| {
@@ -1180,7 +1189,8 @@ impl AppState {
             return Effect::Notice(words::link_refused(failures[0]));
         }
         let gone: Vec<&ItemFailure> = deleted_for_good(report).collect();
-        let listed = failures.iter().chain(&gone);
+        let partly: Vec<&ItemFailure> = partly_converted(report).collect();
+        let listed = failures.iter().chain(&gone).chain(&partly);
         let shown = Failures::said(retry_of(report), || {
             let lines = stopped_note(work, report)
                 .into_iter()
@@ -1196,6 +1206,10 @@ impl AppState {
                 failures.len(),
                 self.shows_folder_of(&report.outputs),
             )
+        } else if let Some(text) =
+            converted(report, failures, self.shows_folder_of(&report.outputs))
+        {
+            text
         } else if report.outcome == Outcome::Aborted {
             words::job_stopped(work, failures.len(), not_reached(report))
         } else {
@@ -1265,6 +1279,20 @@ impl AppState {
                 let undo = report.undo.clone().map(ToastAction::Undo);
                 let shown = self.shows_folder_of(&report.outputs);
                 (words::packed(&report.outputs, 0, shown), undo)
+            }
+            (Outcome::Completed, JobWork::Convert) => {
+                let shown = self.shows_folder_of(&report.outputs);
+                let text = converted(report, &[], shown)?;
+                // What is not whole is told of before the way back, which the menu and a key have too.
+                let action = if partly_converted(report).next().is_some() {
+                    Some(ToastAction::Details(Failures::said(None, || {
+                        let lines = partly_converted(report).map(words::failure_line).collect();
+                        (words::partly_title().to_owned(), lines)
+                    })))
+                } else {
+                    report.undo.clone().map(ToastAction::Undo)
+                };
+                (text, action)
             }
             (Outcome::Completed, JobWork::Compose) => {
                 let names = report.done.files.saturating_add(report.done.dirs);
@@ -1370,7 +1398,7 @@ impl AppState {
             report.outcome,
             Outcome::Completed | Outcome::CompletedWithErrors
         );
-        match origin.filter(|_| matches!(work, JobWork::Unpack | JobWork::Pack) && ended) {
+        match origin.filter(|_| work.makes_files() && ended) {
             Some(side) => self.select_outputs(side, &report.outputs, marks),
             None => Vec::new(),
         }
@@ -1780,6 +1808,7 @@ pub(super) fn top_level_count(spec: &JobSpec) -> usize {
         JobSpec::DeleteCopies(delete) => delete.copies.len(),
         JobSpec::MakeLink { links } => links.len(),
         JobSpec::Pack(pack) => pack.sources.len(),
+        JobSpec::Convert(convert) => convert.sources.len(),
         JobSpec::ComposeNames { items, .. } => items.len(),
         JobSpec::RenameMany { items, .. } => items.len(),
         JobSpec::Sync(sync) => {
@@ -1790,6 +1819,28 @@ pub(super) fn top_level_count(spec: &JobSpec) -> usize {
         JobSpec::Undo(record) => record.item_count(),
         _ => 1,
     }
+}
+
+/// What the notice of a job that made files of another kind says (CONV), with those of `failures`. `shown`
+/// is whether a pane shows the folder of the first.
+fn converted(report: &JobReport, failures: &[&ItemFailure], shown: bool) -> Option<String> {
+    let JobSpec::Convert(convert) = &report.spec else {
+        return None;
+    };
+    let ended = report.outcome != Outcome::Aborted;
+    ended
+        .then(|| {
+            let partly = partly_converted(report).count();
+            let sources = convert.sources.len();
+            words::converted(&report.outputs, failures, sources, partly, shown)
+        })
+        .flatten()
+}
+
+/// The warnings of `report` for the sources of which something is not in what was made of them.
+fn partly_converted(report: &JobReport) -> impl Iterator<Item = &ItemFailure> {
+    let is_one = |it: &&ItemFailure| it.reason == Some(FailureReason::PartlyConverted);
+    report.warnings.iter().filter(is_one)
 }
 
 fn renames_many(spec: &JobSpec) -> bool {

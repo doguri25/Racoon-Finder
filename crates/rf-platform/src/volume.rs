@@ -73,7 +73,8 @@ pub struct MountedRoot {
     pub path: VPath,
     pub kind: RootKind,
     /// For a volume the user takes away, which [`eject`](crate::eject::eject) lets go first (an external
-    /// disk, a disk image, a share; macOS alone): the disk it is on, which goes with all its volumes.
+    /// disk, a memory card, a disc, a disk image, on macOS a share too): the disk it is on, which goes
+    /// with all its volumes.
     pub ejects: Option<DiskId>,
 }
 
@@ -105,7 +106,7 @@ mod roots {
                 Some(MountedRoot {
                     path: VPath::local(&root).ok()?,
                     kind: RootKind::Letter(letter),
-                    ejects: None,
+                    ejects: crate::eject::ejects(std::path::Path::new(&root)),
                 })
             })
             .collect()
@@ -157,9 +158,9 @@ mod roots {
                     .map(ToOwned::to_owned)
                     .unwrap_or_default();
                 if let Ok(path) = VPath::local(&folder) {
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
                     let ejects = crate::eject::ejects(&folder);
-                    #[cfg(not(target_os = "macos"))]
+                    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                     let ejects = None;
                     roots.push(MountedRoot {
                         path,

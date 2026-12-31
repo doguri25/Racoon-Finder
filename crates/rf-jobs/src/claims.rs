@@ -5,7 +5,8 @@
 //! as for each in turn. Two that share none do not hold each other up.
 //!
 //! Whatever the setting, a job never overtakes one before it that works on the same items: a copy that
-//! is deleted is copied first. One item can have several paths (through a link, a second letter for one
+//! is deleted is copied first, and photos are converted before they go. Only what is done in a moment does
+//! (a rename), and a copy that an app waits for. One item can have several paths (through a link, a second letter for one
 //! network folder), so the disks are asked where each folder really is, and which.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -57,6 +58,8 @@ pub(crate) const ANSWER: Duration = Duration::from_secs(5);
 pub(crate) struct Claims {
     /// `None` for a job that may work on anything.
     items: Option<Items>,
+    /// Whether that is only since its items are in more folders than are told apart.
+    is_wide: bool,
     /// `None` when a disk of the job is not known.
     disks: Option<BTreeSet<DiskId>>,
     /// Since when its disks are being asked, until they have answered.
@@ -102,6 +105,7 @@ impl JobSpec {
             JobSpec::Create { parent, .. } => is_in(parent),
             JobSpec::MakeLink { links } => links.iter().any(|(_, at, _)| is_in(at)),
             JobSpec::Pack(pack) => pack.sources.iter().chain([&pack.target]).any(is_in),
+            JobSpec::Convert(convert) => convert.sources.iter().any(is_in),
             JobSpec::Sync(sync) => is_in(&sync.left) || is_in(&sync.right),
             JobSpec::Dedupe(dedupe) => dedupe
                 .alike
@@ -159,6 +163,16 @@ impl Claims {
                 paths.read.extend(pack.sources.iter().map(of_disk));
                 paths.written.push(of_disk(&pack.target));
             }
+            JobSpec::Convert(convert) => {
+                paths.read.extend(convert.sources.iter().map(of_disk));
+                // Something is made in their folders meanwhile, which nobody is to take along who
+                // copies one of those.
+                let made = convert.sources.iter().filter_map(|source| {
+                    let name = source.file_name()?.to_string_lossy();
+                    source.parent()?.join(format!(".rf-{name}")).ok()
+                });
+                paths.written.extend(made.map(|path| of_disk(&path)));
+            }
             JobSpec::Sync(sync) => {
                 let work = &sync.work;
                 let made = work.folders.iter().map(|it| &it.to);
@@ -198,10 +212,15 @@ impl Claims {
             written: paths.written.iter().collect(),
         };
         if items.read.is_too_wide() || items.written.is_too_wide() {
-            return Default::default();
+            let claims = Claims {
+                is_wide: true,
+                ..Claims::default()
+            };
+            return (claims, Paths::default());
         }
         let claims = Claims {
             items: Some(items),
+            is_wide: false,
             disks: None,
             asked: Some(Instant::now()),
         };
@@ -257,6 +276,20 @@ impl Claims {
             None => scheduling == Scheduling::Auto && own.shares_a_disk(before),
         };
         on_its_disk || own.meets(before)
+    }
+
+    /// Whether a job with these claims waits for one with the claims `before` that is before it in the lane
+    /// beside its own: only where one changes what the other works on. A job that may work on anything (one
+    /// on the trash) does not, but one with items in too many folders to tell does.
+    pub(crate) fn wait_beside(own: Option<&Claims>, before: Option<&Claims>) -> bool {
+        let (Some(own), Some(before)) = (own, before) else {
+            return true;
+        };
+        let may_be_anything = |claims: &Claims| claims.items.is_none() && !claims.is_wide;
+        if may_be_anything(own) || may_be_anything(before) {
+            return false;
+        }
+        own.may_answer() || before.may_answer() || own.meets(before)
     }
 
     /// Whether the job works on one of the drives that are `missing`.
@@ -525,9 +558,11 @@ fn names_of(path: &VPath) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::{
-        Alike, CreatedItem, DedupeAct, DedupeSpec, DeleteMethod, DeleteSpec, ErrorPolicy,
-        TransferOptions, TransferSpec, TrashedItem,
+        Alike, ConvertSpec, CreatedItem, DedupeAct, DedupeSpec, DeleteMethod, DeleteSpec,
+        ErrorPolicy, TransferOptions, TransferSpec, TrashedItem,
     };
+    use rf_vfs::Lock;
+    use rf_vfs::convert::What;
 
     fn path(of: &str) -> VPath {
         let base = if cfg!(windows) { "C:/" } else { "/" };
@@ -542,6 +577,7 @@ mod tests {
         };
         Claims {
             asked: None,
+            is_wide: false,
             items: Some(Items {
                 read: set(read),
                 written: set(written),
@@ -728,6 +764,7 @@ mod tests {
                 ..Items::default()
             };
             let claims = Claims {
+                is_wide: false,
                 items: Some(items),
                 disks: None,
                 asked: None,
@@ -767,6 +804,7 @@ mod tests {
                 ..Items::default()
             };
             let claims = Claims {
+                is_wide: false,
                 items: Some(items),
                 disks: None,
                 asked: None,
@@ -799,6 +837,62 @@ mod tests {
         assert!(meets(&["b"], &["c/b"]));
         assert!(meets(&["b/x/in/it"], &["c/it"]));
         assert!(meets(&["d/x"], &["b/X"]));
+    }
+
+    fn converting(sources: Vec<VPath>) -> Claims {
+        let (mut claims, _) = Claims::of(&JobSpec::Convert(ConvertSpec {
+            sources,
+            what: What::Text,
+            together: false,
+            tail: String::new(),
+            lock: Lock::None,
+            errors: ErrorPolicy::Continue,
+        }));
+        claims.asked = None;
+        claims
+    }
+
+    /// Nobody copies or packs a folder with what is half made in it.
+    #[test]
+    fn a_folder_in_which_files_are_made_is_not_copied_meanwhile() {
+        let making = converting(vec![path("a/b/x"), path("a/b/y")]);
+        let beside = |read: &[&str], written: &[&str]| {
+            let other = claims(read, written, &[]);
+            let waits = Claims::wait_beside(Some(&other), Some(&making));
+            assert_eq!(
+                Claims::wait_beside(Some(&making), Some(&other)),
+                waits,
+                "{read:?} {written:?}"
+            );
+            waits
+        };
+        assert!(beside(&["a/b"], &["c/b"]));
+        assert!(beside(&["a"], &["c/a"]));
+        assert!(!beside(&["a/b/x"], &["c/x"]));
+        assert!(!beside(&["a/b/z"], &["c/z"]));
+        assert!(!beside(&[], &["a/b/z"]));
+        assert!(!beside(&["a/c"], &["c/c"]));
+        let others = converting(vec![path("a/b/z")]);
+        assert!(!waits(&making, &others, Scheduling::Together));
+    }
+
+    /// What is converted out of a great many folders is not deleted before it was read.
+    #[test]
+    fn a_job_with_items_in_too_many_folders_waits_for_those_beside_it() {
+        let many = (0..=MOST_FOLDERS).map(|at| path(&format!("{at}/x")));
+        let wide = converting(many.collect());
+        let delete = claims(&[], &["1/x"], &[]);
+        let trash = Claims::default();
+        for (one, other, waits) in [
+            (&wide, &delete, true),
+            (&wide, &wide, true),
+            (&wide, &trash, false),
+            (&delete, &trash, false),
+        ] {
+            assert_eq!(Claims::wait_beside(Some(one), Some(other)), waits);
+            assert_eq!(Claims::wait_beside(Some(other), Some(one)), waits);
+        }
+        assert!(waits(&wide, &delete, Scheduling::Together));
     }
 
     #[test]

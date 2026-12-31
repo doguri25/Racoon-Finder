@@ -123,7 +123,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub(crate) use imp::{Keeper, keeper_of, open_volume};
+pub(crate) use imp::{Keeper, device_number, keeper_of, open_volume};
 
 #[cfg(windows)]
 mod imp {
@@ -165,7 +165,10 @@ mod imp {
         let _quiet = Quiet::new();
         match keeper_of(path)? {
             Keeper::Server(name) => Ok(name),
-            Keeper::Volume { device, .. } => number_of(&device),
+            Keeper::Volume { device, .. } => {
+                let number = device_number(&device)?;
+                Ok(format!("{}:{}", number.DeviceType, number.DeviceNumber))
+            }
         }
     }
 
@@ -206,8 +209,9 @@ mod imp {
         File::options().access_mode(0).open(volume)
     }
 
-    /// The kind and the number of the disk `volume` is on.
-    fn number_of(volume: &Path) -> io::Result<String> {
+    /// The kind and the number of the disk `volume` is on, or of a disk that is opened by its own path.
+    /// Each slot of a card reader is a disk with a number of its own.
+    pub(crate) fn device_number(volume: &Path) -> io::Result<STORAGE_DEVICE_NUMBER> {
         let volume = open_volume(volume)?;
         let mut number = STORAGE_DEVICE_NUMBER::default();
         let size = u32::try_from(size_of::<STORAGE_DEVICE_NUMBER>()).map_err(io::Error::other)?;
@@ -228,7 +232,7 @@ mod imp {
             )
         }
         .map_err(|e| to_io(&e))?;
-        Ok(format!("{}:{}", number.DeviceType, number.DeviceNumber))
+        Ok(number)
     }
 }
 

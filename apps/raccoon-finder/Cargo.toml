@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+rf-convert = { version = "0.13.0", path = "../../crates/rf-convert" }
 rf-core = { version = "0.13.0", path = "../../crates/rf-core" }
 rf-ledger = { version = "0.13.0", path = "../../crates/rf-ledger" }
 rf-platform = { version = "0.13.0", path = "../../crates/rf-platform" }
@@ -20,8 +21,12 @@ rf-ui = { version = "0.13.0", path = "../../crates/rf-ui" }
 
 [dev-dependencies]
 flate2 = "1.1.10"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+rhwp = { version = "0.9.3", default-features = false }
+rf-jobs = { version = "0.13.0", path = "../../crates/rf-jobs" }
 rf-vfs = { version = "0.13.0", path = "../../crates/rf-vfs" }
 tempfile = "3.27.0"
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # build.rs: the icon and version resource of the Windows executable. A build dependency under a
 # target section is for the host that runs the build script, so these are built only on Windows,

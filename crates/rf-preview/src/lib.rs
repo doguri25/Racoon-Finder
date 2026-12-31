@@ -11,7 +11,10 @@
 //! - [`levels`] gives the same picture at halves of its size, for a view that is zoomed out, and
 //!   [`smaller`] at one size below its own.
 //! - [`motion`] gives the frames of an animation, when they fit a budget.
-//! - [`facts`] gives what the camera wrote into the file: when, with what, how and where.
+//! - [`facts`] gives what the camera wrote into the file: when, with what, how and where; and
+//!   [`camera_block`] all of it, for another file.
+//! - [`profile`] tells what the colors are measured by, and [`draw`] draws a drawing with as many pixels as
+//!   are asked for: both for a picture that is made of this one.
 //!
 //! A text is read a few rows at a time, however long it is, and a PDF file is drawn page by page.
 //! What the parts of a text mean is told by the module [`shown`], and a font by [`font`]. What a sound
@@ -45,18 +48,21 @@ pub mod media;
 mod motion;
 pub mod pdf;
 mod picture;
+mod profile;
 pub mod shown;
 mod tags;
 pub mod text;
 pub mod told;
 mod weight;
 
-pub use facts::{Facts, facts};
+pub use drawing::draw;
+pub use facts::{Facts, camera_block, facts};
 pub use kind::PictureKind;
 pub use levels::{levels, smaller};
 pub use limits::Limits;
 pub use motion::{Frame, motion};
 pub use picture::{Picture, read, read_small};
+pub use profile::{Profile, profile};
 
 /// `width` × `height` pixels of straight (not premultiplied) RGBA, 4 bytes each, row by row from
 /// the top.

@@ -148,6 +148,7 @@ impl Controller {
             .borrow_mut()
             .push(Early::Seed(Box::new(seed)));
         controller.places.replace(self.places.borrow().clone());
+        controller.converts_media.set(self.converts_media.get());
         windows::insert(id, Some(&window), Rc::clone(&controller));
         super::connect(&window, id);
         window.invoke_show_theme();

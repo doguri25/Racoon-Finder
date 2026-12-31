@@ -21,6 +21,7 @@ history-move = Move
 history-copy = Copy
 history-unpack = Unpack
 history-pack = Pack
+history-convert = Convert
 history-to-trash = { $os ->
         [windows] Move to Recycle Bin
        *[other] Move to Trash

@@ -10,6 +10,7 @@ job-noun-copy = 복사
 job-noun-move = 이동
 job-noun-unpack = 압축 풀기
 job-noun-pack = 압축하기
+job-noun-convert = 파일 바꾸기
 job-noun-open = 열기
 job-noun-trash = 휴지통으로 보내기
 job-noun-delete = 영구 삭제
@@ -34,6 +35,7 @@ job-doing =
         [copy] 복사 중
         [unpack] 압축 푸는 중
         [pack] 압축하는 중
+        [convert] 파일을 바꾸는 중
         [move] 이동 중
         [open] 여는 중
         [trash] 휴지통으로 보내는 중
@@ -55,6 +57,7 @@ job-done =
         [copy] 복사했습니다
         [unpack] 압축을 풀었습니다
         [pack] 압축했습니다
+        [convert] 파일을 바꿨습니다
         [move] 이동했습니다
         [trash] 휴지통으로 보냈습니다
         [delete] 삭제했습니다
@@ -75,6 +78,7 @@ job-done-with-errors =
         [copy] 복사했지만 일부 항목을 처리하지 못했습니다
         [unpack] 압축을 풀었지만 일부 항목을 처리하지 못했습니다
         [pack] 압축했지만 일부 항목을 처리하지 못했습니다
+        [convert] 파일을 바꿨지만 일부 항목을 처리하지 못했습니다
         [move] 이동했지만 일부 항목을 처리하지 못했습니다
         [trash] 휴지통으로 보냈지만 일부 항목을 처리하지 못했습니다
         [delete] 삭제했지만 일부 항목을 처리하지 못했습니다
@@ -95,6 +99,7 @@ job-cancelled =
         [copy] 복사를 취소했습니다
         [unpack] 압축 풀기를 취소했습니다
         [pack] 압축을 취소했습니다
+        [convert] 파일 바꾸기를 취소했습니다
         [move] 이동을 취소했습니다
         [trash] 휴지통으로 보내기를 취소했습니다
         [delete] 삭제를 취소했습니다
@@ -115,6 +120,7 @@ job-aborted =
         [copy] 문제가 생겨 복사를 중단했습니다
         [unpack] 문제가 생겨 압축 풀기를 중단했습니다
         [pack] 문제가 생겨 압축을 중단했습니다
+        [convert] 문제가 생겨 파일 바꾸기를 중단했습니다
         [move] 문제가 생겨 이동을 중단했습니다
         [trash] 문제가 생겨 휴지통으로 보내기를 중단했습니다
         [delete] 문제가 생겨 삭제를 중단했습니다
@@ -136,6 +142,7 @@ job-ended =
         [copy] 복사를 끝냈습니다
         [unpack] 압축 풀기를 끝냈습니다
         [pack] 압축을 끝냈습니다
+        [convert] 파일 바꾸기를 끝냈습니다
         [move] 이동을 끝냈습니다
         [trash] 휴지통으로 보내기를 끝냈습니다
         [delete] 삭제를 끝냈습니다
@@ -179,6 +186,7 @@ job-report-done =
         [copy] 복사
         [unpack] 압축 풀기
         [pack] 압축
+        [convert] 파일 바꾸기
         [move] 이동
         [trash] 휴지통
         [delete] 삭제
@@ -215,6 +223,7 @@ job-notice-done =
         [copy] 복사를 마쳤습니다 · 항목 { $count }개
         [unpack] 압축 풀기를 마쳤습니다 · 항목 { $count }개
         [pack] 압축을 마쳤습니다 · 항목 { $count }개
+        [convert] 파일 바꾸기를 마쳤습니다 · 항목 { $count }개
         [move] 이동을 마쳤습니다 · 항목 { $count }개
         [trash] 휴지통으로 보내기를 마쳤습니다 · 항목 { $count }개
         [delete] 삭제를 마쳤습니다 · 항목 { $count }개
@@ -235,6 +244,7 @@ job-notice-done-with-errors =
         [copy] 복사를 마쳤지만 항목 { $failed }개를 처리하지 못했습니다
         [unpack] 압축 풀기를 마쳤지만 항목 { $failed }개를 처리하지 못했습니다
         [pack] 압축을 마쳤지만 항목 { $failed }개를 처리하지 못했습니다
+        [convert] 파일 바꾸기를 마쳤지만 항목 { $failed }개를 처리하지 못했습니다
         [move] 이동을 마쳤지만 항목 { $failed }개를 처리하지 못했습니다
         [trash] 휴지통으로 보내기를 마쳤지만 항목 { $failed }개를 처리하지 못했습니다
         [delete] 삭제를 마쳤지만 항목 { $failed }개를 처리하지 못했습니다
@@ -270,6 +280,7 @@ job-items-done =
         [copy] 복사했습니다
         [unpack] 풀었습니다
         [pack] 압축했습니다
+        [convert] 바꿨습니다
         [move] 이동했습니다
         [trash] 휴지통으로 보냈습니다
         [delete] 삭제했습니다
@@ -293,6 +304,7 @@ job-items-partly-done =
         [copy] 복사했습니다
         [unpack] 풀었습니다
         [pack] 압축했습니다
+        [convert] 바꿨습니다
         [move] 이동했습니다
         [trash] 휴지통으로 보냈습니다
         [delete] 삭제했습니다
@@ -320,6 +332,7 @@ job-undone =
         [copy] 복사를 되돌렸습니다
         [unpack] 압축 풀기를 되돌렸습니다
         [pack] 압축을 되돌렸습니다
+        [convert] 파일 바꾸기를 되돌렸습니다
         [move] 이동을 되돌렸습니다
         [trash] 휴지통으로 보내기를 되돌렸습니다
         [delete] 삭제를 되돌렸습니다
@@ -347,6 +360,14 @@ job-packed = 압축 파일을 만들었습니다: { $name }
 job-packed-pieces = 압축 파일을 { $count }개로 나누어 만들었습니다: { $name }
 job-packed-without = 압축 파일을 만들었지만 항목 { $count }개는 넣지 못했습니다: { $name }
 job-pack-refused = 압축 파일을 만들지 못했습니다: { $reason }
+# 파일을 다른 형식으로 바꾼 작업 (CONV). $name: 만든 파일이나 폴더 하나의 이름(패널에 보이지 않는 폴더에 있으면 경로), $count: 만든 것의 수(쪽마다 그림이면 폴더의 수), $failed: 바꾸지 못한 파일의 수.
+job-converted = 만들었습니다: { $name }
+job-converted-many = 항목 { $count }개를 만들었습니다
+job-converted-partly = 만들었지만 빠진 내용이 있습니다: { $name }
+job-converted-many-partly = 항목 { $count }개를 만들었지만 { $partly }개에 빠진 내용이 있습니다
+job-partly-title = 빠진 내용이 있는 항목
+job-converted-without = 항목 { $count }개를 만들었지만 { $failed }개는 바꾸지 못했습니다
+job-convert-refused = 바꾸지 못했습니다: { $reason }
 
 ## 멈춘 작업 (words::job_stopped: 조각을 " · "로 잇는다, words::job_stopped_note)
 
@@ -355,6 +376,7 @@ job-stopped =
         [copy] 복사를 중단했습니다
         [unpack] 압축 풀기를 중단했습니다
         [pack] 압축을 중단했습니다
+        [convert] 파일 바꾸기를 중단했습니다
         [move] 이동을 중단했습니다
         [trash] 휴지통으로 보내기를 중단했습니다
         [delete] 삭제를 중단했습니다
@@ -379,6 +401,7 @@ job-stopped-note-last =
         [copy] 복사를 중단했습니다. 아래 항목에서 멈췄습니다.
         [unpack] 압축 풀기를 중단했습니다. 아래 항목에서 멈췄습니다.
         [pack] 압축을 중단했습니다. 아래 항목에서 멈췄습니다.
+        [convert] 파일 바꾸기를 중단했습니다. 아래 항목에서 멈췄습니다.
         [move] 이동을 중단했습니다. 아래 항목에서 멈췄습니다.
         [trash] 휴지통으로 보내기를 중단했습니다. 아래 항목에서 멈췄습니다.
         [delete] 삭제를 중단했습니다. 아래 항목에서 멈췄습니다.
@@ -400,6 +423,7 @@ job-stopped-note-left =
         [copy] 복사를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목 { $count }개는 처리하지 않았습니다. 마저 하려면 복사를 다시 시작하세요.
         [unpack] 압축 풀기를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목 { $count }개는 처리하지 않았습니다. 마저 하려면 압축 풀기를 다시 시작하세요.
         [pack] 압축을 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목 { $count }개는 처리하지 않았습니다. 마저 하려면 압축을 다시 시작하세요.
+        [convert] 파일 바꾸기를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목 { $count }개는 처리하지 않았습니다. 마저 하려면 바꾸기를 다시 시작하세요.
         [move] 이동을 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목 { $count }개는 처리하지 않았습니다. 마저 하려면 이동을 다시 시작하세요.
         [trash] 휴지통으로 보내기를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목 { $count }개는 처리하지 않았습니다. 마저 하려면 휴지통으로 보내기를 다시 시작하세요.
         [delete] 삭제를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목 { $count }개는 처리하지 않았습니다. 마저 하려면 삭제를 다시 시작하세요.
@@ -421,6 +445,7 @@ job-stopped-note =
         [copy] 복사를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목은 처리하지 않았습니다. 마저 하려면 복사를 다시 시작하세요.
         [unpack] 압축 풀기를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목은 처리하지 않았습니다. 마저 하려면 압축 풀기를 다시 시작하세요.
         [pack] 압축을 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목은 처리하지 않았습니다. 마저 하려면 압축을 다시 시작하세요.
+        [convert] 파일 바꾸기를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목은 처리하지 않았습니다. 마저 하려면 바꾸기를 다시 시작하세요.
         [move] 이동을 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목은 처리하지 않았습니다. 마저 하려면 이동을 다시 시작하세요.
         [trash] 휴지통으로 보내기를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목은 처리하지 않았습니다. 마저 하려면 휴지통으로 보내기를 다시 시작하세요.
         [delete] 삭제를 중단했습니다. 아래 항목에서 멈췄고 그 뒤의 항목은 처리하지 않았습니다. 마저 하려면 삭제를 다시 시작하세요.
@@ -444,6 +469,7 @@ error-ask-title =
         [copy] 복사
         [unpack] 압축 풀기
         [pack] 압축
+        [convert] 파일 바꾸기
         [move] 이동
         [trash] 휴지통으로 보내기
         [delete] 영구 삭제
@@ -490,7 +516,7 @@ quit-closing = 작업을 멈추고 있습니다…
 recovery-title = 지난번에 끝나지 않은 작업이 { $count }개 있습니다
 # 한 줄에 한 문장: 좁은 창에서 줄이 낱말 사이에서 바뀌게.
 recovery-note =
-    복사와 이동, 압축 풀기는 다시 실행하면 이미 끝난 항목을 건너뛰고 이어서 합니다.
+    복사와 이동, 압축 풀기, 파일 바꾸기는 다시 실행하면 이미 끝난 항목을 건너뛰고 이어서 합니다.
     다른 작업은 처음부터 다시 합니다.
     닫으면 다음 실행 때 다시 묻습니다.
 # 한 번도 시작하지 않아 아무것도 바꾸지 않은 작업의 줄 끝.

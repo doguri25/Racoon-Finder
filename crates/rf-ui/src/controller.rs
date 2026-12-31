@@ -102,7 +102,7 @@ use slint::{
 
 use crate::collections::{Collections, Loaded, collection_path};
 use crate::config_file::Saver;
-use crate::dialogs::Modal;
+use crate::dialogs::{Modal, NameDialog};
 use crate::files::Files;
 use crate::format::folder_label;
 use crate::hashing::{self, HASH_CHUNK, HashNews, PROGRESS_GAP};
@@ -150,6 +150,7 @@ pub mod clipboard;
 mod collections;
 mod compare;
 mod composed;
+mod convert;
 mod document;
 mod drops;
 mod dups;
@@ -706,10 +707,11 @@ fn find_places_for(ids: Vec<WindowId>) {
     };
     spawn_worker(first, "rf-ui-places", move || {
         let found = found_places();
-        for id in ids {
+        for id in &ids {
             let found = found.clone();
-            post(id, move |c| c.set_places(&found));
+            post(*id, move |c| c.set_places(&found));
         }
+        convert::tell_media(&ids);
     });
 }
 
@@ -1004,6 +1006,18 @@ fn connect_keys(window: &MainWindow, id: WindowId) {
     });
 }
 
+/// What a pane offers in place of a folder that could not be read.
+fn connect_refusal(window: &MainWindow, id: WindowId) {
+    window.on_retry(move |s| {
+        with(id, |c| c.update(|state| state.retry(side(s))));
+    });
+    window.on_privacy_settings(move |s| {
+        with(id, |c| {
+            c.update(|state| state.open_privacy_settings(side(s)));
+        });
+    });
+}
+
 fn connect(window: &MainWindow, id: WindowId) {
     connect_keys(window, id);
     window.on_command(move |name| {
@@ -1090,14 +1104,7 @@ fn connect(window: &MainWindow, id: WindowId) {
             c.update_at(i, |state, i| state.open_pressed(side(s), i));
         });
     });
-    window.on_retry(move |s| {
-        with(id, |c| c.update(|state| state.retry(side(s))));
-    });
-    window.on_privacy_settings(move |s| {
-        with(id, |c| {
-            c.update(|state| state.open_privacy_settings(side(s)));
-        });
-    });
+    connect_refusal(window, id);
     connect_sidebar(window, id);
     connect_visits(window, id);
     connect_drops(window, id);
@@ -1105,6 +1112,7 @@ fn connect(window: &MainWindow, id: WindowId) {
     connect_jobs(window, id);
     connect_pattern(window, id);
     pack::connect(window, id);
+    convert::connect(window, id);
     connect_search(window, id);
     batch::connect(window, id);
     connect_report(window, id);
@@ -2426,6 +2434,8 @@ pub struct Controller {
     /// The engine's events and questions that came before the state; it takes them when it
     /// comes (the journal's recovery is announced at once).
     early: RefCell<Vec<Early>>,
+    /// There is a program on this computer that converts sounds and videos (CONV).
+    converts_media: Cell<bool>,
     /// The time zone of the dates the dialogs show, once known.
     tz: RefCell<TimeZone>,
     /// What the job panel shows, and where ([`PanelPlace`]).
@@ -2755,8 +2765,7 @@ impl Controller {
         let visit_rows = Rc::new(VecModel::default());
         window.set_visit_entries(ModelRc::from(Rc::clone(&visit_rows)));
         set_first_drag_payloads(window);
-        let thumber = Thumber::new();
-        thumber.cache_dir.borrow_mut().clone_from(&shared.cache_dir);
+        let thumber = Thumber::new(shared.cache_dir.clone());
         let icons = Iconer::new(shared.icons, shared.icon_source);
         let look = shared.settings.borrow().look();
         Controller {
@@ -2766,6 +2775,7 @@ impl Controller {
             jobs: shared.jobs,
             state: RefCell::new(None),
             early: RefCell::new(Vec::new()),
+            converts_media: Cell::new(false),
             tz: RefCell::new(TimeZone::UTC),
             panel,
             shown_modal: RefCell::new(None),
@@ -4295,7 +4305,7 @@ impl Controller {
     /// A toolbar button or a menu item: the same command as its key. A row menu's 붙여넣기 and
     /// 여기로 이동 paste into the folder of its row, and 경로 복사 has a form for each item.
     fn command(&self, name: &str) {
-        if self.toggle_command(name) || self.place_command(name) {
+        if self.toggle_command(name) || self.place_command(name) || self.convert_command(name) {
             return;
         }
         match name {
@@ -5224,6 +5234,7 @@ impl Controller {
             }
             for (tree, rows) in self.tree_rows.iter().enumerate() {
                 rows.set_recent(recent_block(state, tree));
+                rows.set_ejecting(state.ejecting());
                 rows.sync(&state.trees()[tree], state.places());
             }
             window.set_tree_cursor(self.sidebar_cursor(state));
@@ -6052,6 +6063,19 @@ impl Controller {
         });
     }
 
+    /// The window that asks for a name.
+    fn show_name(&self, window: &MainWindow, dialog: &NameDialog) {
+        // Another item than the one shown: the window starts again with its name.
+        let same = matches!(
+            self.shown_modal.borrow().as_ref(),
+            Some((_, Some(Modal::Name(shown)), _)) if shown.purpose == dialog.purpose
+        );
+        if !same {
+            self.name_serial.set(self.name_serial.get().wrapping_add(1));
+        }
+        window.set_name_view(ui_bridge::name_view(dialog, self.name_serial.get()));
+    }
+
     /// Shows the dialog of the state, setting its view before its kind (the dialog reads the
     /// view when it opens), and only when it changed. The destination picker's view is set at
     /// every redraw while it is on screen, under another dialog too: its tree and what a
@@ -6104,17 +6128,7 @@ impl Controller {
             _ if kind == DialogKind::Closing => {
                 window.set_closing_text(closing_text(state).into());
             }
-            Some(Modal::Name(dialog)) => {
-                // Another item than the one shown: the window starts again with its name.
-                let same = matches!(
-                    self.shown_modal.borrow().as_ref(),
-                    Some((_, Some(Modal::Name(shown)), _)) if shown.purpose == dialog.purpose
-                );
-                if !same {
-                    self.name_serial.set(self.name_serial.get().wrapping_add(1));
-                }
-                window.set_name_view(ui_bridge::name_view(dialog, self.name_serial.get()));
-            }
+            Some(Modal::Name(dialog)) => self.show_name(window, dialog),
             Some(Modal::Confirm(confirm)) => {
                 window.set_confirm_view(ui_bridge::confirm_view(confirm, serial));
             }
@@ -6139,6 +6153,9 @@ impl Controller {
             Some(Modal::Pack(draft)) => {
                 window.set_pack_view(ui_bridge::pack_view(draft));
             }
+            Some(Modal::Convert(draft)) => {
+                window.set_convert_view(ui_bridge::convert_view(draft));
+            }
             Some(Modal::Pattern(dialog)) => {
                 window.set_pattern_view(ui_bridge::pattern_view(dialog));
             }
@@ -6154,6 +6171,9 @@ impl Controller {
         window.set_dialog(kind);
         if kind != DialogKind::Pack {
             pack::forget_texts(window);
+        }
+        if kind != DialogKind::Convert {
+            convert::forget_texts(window);
         }
         if !behind {
             window.set_pick_behind(false);

@@ -105,6 +105,10 @@ fn folders(spec: &JobSpec) -> (Option<VPath>, Option<VPath>) {
             pack.sources.first().and_then(VPath::parent),
             pack.target.parent(),
         ),
+        JobSpec::Convert(convert) => {
+            let folder = convert.sources.first().and_then(VPath::parent);
+            (folder.clone(), folder)
+        }
         JobSpec::RestoreFromTrash { items } => {
             let home = items.first().and_then(|(_, to)| to.parent());
             let trash = ShellPlace::Trash.path();

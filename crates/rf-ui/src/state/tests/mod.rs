@@ -28,6 +28,7 @@ mod collection_menus;
 mod collections;
 mod compare;
 mod compose;
+mod convert;
 mod copies;
 mod deep;
 mod drag;

@@ -3,6 +3,7 @@
 //! What is written may be damaged or made up, so each fact is looked at on its own: one that makes
 //! no sense is left out and the others stay.
 
+use std::borrow::Cow;
 use std::io::{BufRead, Cursor, Seek};
 
 use exif::{DateTime, Reader};
@@ -40,21 +41,21 @@ const LONGEST_NAME: usize = 100;
 
 /// What the camera wrote into the picture `bytes` hold, called one of `kind`.
 pub fn facts(bytes: &[u8], kind: PictureKind) -> Facts {
+    let told = || of(Tags::of(&camera_block(bytes, kind)?)?);
+    guarded(told).flatten().unwrap_or_default()
+}
+
+/// The block that the camera wrote into the picture `bytes` hold, called one of `kind`: a TIFF of its own,
+/// with nothing but what it tells. Of a TIFF and most raw files it is the file itself.
+pub fn camera_block(bytes: &[u8], kind: PictureKind) -> Option<Cow<'_, [u8]>> {
     if matches!(kind.inside(bytes), PictureKind::Svg | PictureKind::Psd) {
-        return Facts::default();
+        return None;
     }
-    guarded(|| {
-        let carried;
-        let block = if let Some(block) = carried_plainly(bytes) {
-            block
-        } else {
-            carried = carried_deeply(bytes)?;
-            &carried[..]
-        };
-        of(Tags::of(block)?)
-    })
-    .flatten()
-    .unwrap_or_default()
+    let block = || match carried_plainly(bytes) {
+        Some(block) => Some(Cow::Borrowed(block)),
+        None => carried_deeply(bytes).map(Cow::Owned),
+    };
+    guarded(block).flatten()
 }
 
 /// The block of a file whose parts say their lengths, or that is such a block itself.

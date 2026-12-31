@@ -21,6 +21,7 @@ history-move = 이동
 history-copy = 복사
 history-unpack = 압축 풀기
 history-pack = 압축하기
+history-convert = 바꾸기
 history-to-trash = 휴지통으로
 history-new-file = 새 파일
 history-new-folder = 새 폴더

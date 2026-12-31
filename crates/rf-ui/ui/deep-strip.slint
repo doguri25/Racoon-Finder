@@ -132,6 +132,7 @@ export component DeepStrip inherits Rectangle {
 
             TextButton {
                 height: 28px;
+                on-raised: true;
                 text: Tr.deep-stop;
                 clicked => {
                     root.command("deep-stop");
@@ -143,6 +144,7 @@ export component DeepStrip inherits Rectangle {
 
             TextButton {
                 height: 28px;
+                on-raised: true;
                 text: Tr.deep-change;
                 keys: Shortcuts.search;
                 clicked => {

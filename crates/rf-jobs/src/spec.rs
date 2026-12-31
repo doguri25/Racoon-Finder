@@ -8,6 +8,7 @@ use std::time::SystemTime;
 use rf_core::{Error, Result, VPath};
 use rf_platform::{LinkKind, TrashItem};
 use rf_sync::Work;
+use rf_vfs::convert::What;
 use rf_vfs::{Lock, NameFolding, PackHow, fold_name};
 use serde::{Deserialize, Serialize};
 
@@ -431,6 +432,27 @@ pub struct PackSpec {
     pub errors: ErrorPolicy,
 }
 
+/// Making files of another kind out of `sources` (CONV). What is made of one goes beside it, under the
+/// name the converter gives it or, where that is taken, the first free numbered one. The sources stay as
+/// they are, and nothing is ever replaced. The report's undo record is that of a copy, whose copies are
+/// what was made.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConvertSpec {
+    pub sources: Vec<VPath>,
+    pub what: What,
+    /// Whether one file is made of all of them. It goes beside the first, and is not made when one of
+    /// them cannot be read.
+    pub together: bool,
+    /// What the name of a new file has after that of its source (the first, when it is made of all of
+    /// them): `_locked` makes `a_locked.pdf` of `a.pdf`. Empty: it is called as its maker says.
+    pub tail: String,
+    /// What the new files are locked with ([`What::Locked`]): a source that is locked already stays as
+    /// it is then, and fails. For anything else a locked source is asked about
+    /// ([`Resolver::password`](crate::Resolver::password)).
+    pub lock: Lock,
+    pub errors: ErrorPolicy,
+}
+
 /// Making the folders `left` and `right` alike (SYNC-03, SYNC-04) as a plan of their comparison says.
 /// Nobody is asked about what is at the place of a copy: it gives way only while it is what the
 /// comparison saw, and only that is deleted. What has changed since stays as it is and fails with
@@ -538,6 +560,8 @@ pub enum JobSpec {
     },
     /// Makes an archive (ARC-03).
     Pack(PackSpec),
+    /// Makes files of another kind (CONV).
+    Convert(ConvertSpec),
     /// Makes two folders alike (see [`SyncSpec`]). The report's undo record is [`UndoRecord::Synced`].
     Sync(Box<SyncSpec>),
     /// Leaves one of the files alike (see [`DedupeSpec`]). The report's undo record is
@@ -616,6 +640,8 @@ pub enum JobKind {
     Link,
     /// Making an archive (`JobSpec::Pack`).
     Pack,
+    /// Making files of another kind (`JobSpec::Convert`).
+    Convert,
     /// Making two folders alike (`JobSpec::Sync`).
     Sync,
     /// Leaving one of the files alike (`JobSpec::Dedupe`).
@@ -627,7 +653,7 @@ pub enum JobKind {
 
 impl JobKind {
     /// The word the log writes for this kind: `copy`, `move`, `delete`, `rename`, `create`,
-    /// `link`, `pack`, `sync`, `dedupe`, `undo` or `restore`. It is English whatever language the UI
+    /// `link`, `pack`, `convert`, `sync`, `dedupe`, `undo` or `restore`. It is English whatever language the UI
     /// shows, so logs can be compared.
     pub const fn name(self) -> &'static str {
         match self {
@@ -638,6 +664,7 @@ impl JobKind {
             Self::Create => "create",
             Self::Link => "link",
             Self::Pack => "pack",
+            Self::Convert => "convert",
             Self::Sync => "sync",
             Self::Dedupe => "dedupe",
             Self::Undo => "undo",
@@ -662,6 +689,7 @@ impl JobSpec {
             Self::Create { .. } => JobKind::Create,
             Self::MakeLink { .. } => JobKind::Link,
             Self::Pack(_) => JobKind::Pack,
+            Self::Convert(_) => JobKind::Convert,
             Self::Sync(_) => JobKind::Sync,
             Self::Dedupe(_) => JobKind::Dedupe,
             Self::Undo(_) => JobKind::Undo,
@@ -731,9 +759,13 @@ impl JobSpec {
     }
 
     /// Whether the job can run again as this spec says, after a crash cut it off. It cannot when it
-    /// was to lock an archive: the journal has no password, and the archive would be an open one.
+    /// was to lock an archive or a file: the journal has no password, and it would be an open one.
     pub fn can_run_again(&self) -> bool {
-        !matches!(self, Self::Pack(spec) if spec.how.lock == Lock::Forgotten)
+        match self {
+            Self::Pack(spec) => spec.how.lock != Lock::Forgotten,
+            Self::Convert(spec) => spec.lock != Lock::Forgotten,
+            _ => true,
+        }
     }
 
     /// Whether the job writes a journal. A rename or a create is one atomic step and needs
@@ -754,6 +786,7 @@ impl JobSpec {
             | Self::ComposeNames { .. }
             | Self::RenameMany { .. }
             | Self::Pack(_)
+            | Self::Convert(_)
             | Self::Sync(_)
             | Self::Dedupe(_)
             | Self::Undo(_) => true,

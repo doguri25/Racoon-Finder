@@ -10,6 +10,7 @@ pub mod collections;
 pub mod compare;
 pub mod config_file;
 pub mod controller;
+pub mod convert;
 pub mod dialogs;
 pub mod dups;
 pub mod facts;

@@ -1,0 +1,295 @@
+// The window that asks what a way of 바꾸기 needs (CONV): the pages to take out of a PDF file, or the
+// password that is to lock it, typed twice. Its button is off, with the reason above the buttons, while a
+// field is wrong or missing (Rust reads the fields as they are typed). Enter starts the job from anywhere
+// but 취소, and Esc closes.
+//
+// Tab and Shift+Tab move the keys round its stops (KEY-02), in the order they show. While an input method
+// is composing text in a field, Rust does not have it yet, so the button is off and Tab stays.
+
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+import { PrimaryButton, OutlineButton, DialogFrame, Field, FormLine, CheckBox } from "widgets.slint";
+import { DialogKeys } from "shortcuts.slint";
+import { Tr } from "tr.slint";
+
+export struct ConvertView {
+    // Another number for each time the window opens: the fields take their texts then.
+    serial: int,
+    // What is converted: the name of the one item, or how many.
+    items: string,
+    // The password is asked, not the pages.
+    lock: bool,
+    // The texts of the fields, and which of them are wrong, in the order of `ConvertField::ALL`: the
+    // pages or the password, and the password once more.
+    texts: [string],
+    wrong: [bool],
+    // 암호 표시 is on.
+    shown: bool,
+    // Why the button is off; `warns` when a field is wrong, not only missing.
+    problem: string,
+    warns: bool,
+    ok-enabled: bool,
+}
+
+export component ConvertDialog inherits DialogFrame {
+    in property <ConvertView> view;
+    callback edited(field: int, text: string);
+    callback show(on: bool);
+    callback accepted();
+    callback cancelled();
+
+    // Where the keys are: 0 the pages or the password, 1 the password once more, 2 암호 표시, 3 취소,
+    // 4 the button.
+    property <int> stop: 0;
+    property <int> stops: 5;
+    property <length> labels: 88px;
+    property <string> title: root.view.lock ? Tr.convert-lock-window : Tr.convert-pages-window;
+    property <bool> composing: first.composing || again.composing;
+    property <bool> can-start: root.view.ok-enabled && !root.composing;
+
+    height: layout.preferred-height;
+    accessible-label: root.title;
+
+    // The fields take their texts, and the first of them the keys.
+    function start() {
+        first.text = root.view.texts[0];
+        again.text = root.view.texts[1];
+        root.go-to(0);
+    }
+
+    init => {
+        root.start();
+    }
+
+    private property <int> serial: root.view.serial;
+    changed serial => {
+        root.start();
+    }
+
+    // The keys go to stop `at`; a field has its text selected, so that what is typed replaces it.
+    function go-to(at: int) {
+        root.stop = at;
+        if (at == 0) {
+            first.take-focus-all();
+        } else if (at == 1) {
+            again.take-focus-all();
+        } else {
+            keys.focus();
+        }
+    }
+
+    // Whether stop `at` does not show, or is off.
+    pure function passed-over(at: int) -> bool {
+        ((at == 1 || at == 2) && !root.view.lock) || (at == 4 && !root.can-start)
+    }
+
+    // Stop `at`, or the one `step` after it when it is passed over.
+    pure function past(at: int, step: int) -> int {
+        root.passed-over(at) ? DialogKeys.cycle(at, step, root.stops) : at
+    }
+
+    // The keys go `step` stops on: past the two of the password and the button at most.
+    function go(step: int) {
+        let next = DialogKeys.cycle(root.stop, step, root.stops);
+        root.go-to(root.past(root.past(root.past(next, step), step), step));
+    }
+
+    function convert() {
+        if (root.can-start) {
+            root.accepted();
+        }
+    }
+
+    function flip() {
+        root.go-to(2);
+        root.show(!root.view.shown);
+    }
+
+    // A key in a field: Esc and Tab are the window's.
+    function field-key(event: KeyEvent) -> EventResult {
+        if (event.text == Key.Escape) {
+            root.cancelled();
+            return EventResult.accept;
+        }
+        let step = DialogKeys.tab-step(event);
+        if (step != 0) {
+            if (!root.composing) {
+                root.go(step);
+            }
+            return EventResult.accept;
+        }
+        return EventResult.reject;
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancelled();
+                return accept;
+            }
+            let step = DialogKeys.tab-step(event);
+            if (step != 0) {
+                root.go(step);
+                return accept;
+            }
+            if (root.stop == 3 && DialogKeys.presses(event)) {
+                root.cancelled();
+                return accept;
+            }
+            if (event.text == Key.Return || (root.stop == 4 && event.text == " ")) {
+                root.convert();
+                return accept;
+            }
+            if (root.stop == 2 && event.text == " ") {
+                root.flip();
+                return accept;
+            }
+            reject
+        }
+
+        layout := VerticalLayout {
+            padding: 20px;
+            spacing: Theme.gap-s;
+
+            HorizontalLayout {
+                spacing: Theme.gap-m;
+                padding-bottom: 4px;
+
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: Theme.font-title;
+                    font-weight: 700;
+                    accessible-role: none;
+                    horizontal-stretch: 0;
+                }
+                Text {
+                    text: root.view.items;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                }
+            }
+            FormLine {
+                label: root.view.lock ? Tr.pack-password : Tr.convert-pages-field;
+                label-width: root.labels;
+
+                first := Field {
+                    label: root.view.lock ? Tr.pack-password : Tr.convert-pages-field;
+                    hint: root.view.lock ? "" : Tr.convert-pages-hint;
+                    secret: root.view.lock && !root.view.shown;
+                    wrong: root.view.wrong[0];
+                    key(event) => {
+                        return root.field-key(event);
+                    }
+                    edited(text) => {
+                        root.edited(0, text);
+                    }
+                    accepted => {
+                        root.convert();
+                    }
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            root.stop = 0;
+                        }
+                    }
+                }
+            }
+            // Always there: its field is taken by its name. It has no room while it does not show.
+            Rectangle {
+                visible: root.view.lock;
+                height: root.view.lock ? again-line.preferred-height : 0px;
+                clip: true;
+
+                again-line := FormLine {
+                    width: 100%;
+                    label: Tr.pack-password-again;
+                    label-width: root.labels;
+
+                    again := Field {
+                        label: Tr.pack-password-again;
+                        hint: Tr.pack-password-again-hint;
+                        secret: !root.view.shown;
+                        wrong: root.view.wrong[1];
+                        key(event) => {
+                            return root.field-key(event);
+                        }
+                        edited(text) => {
+                            root.edited(1, text);
+                        }
+                        accepted => {
+                            root.convert();
+                        }
+                        changed has-focus => {
+                            if (self.has-focus) {
+                                root.stop = 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if root.view.lock: FormLine {
+                label-width: root.labels;
+
+                CheckBox {
+                    horizontal-stretch: 0;
+                    text: Tr.password-show;
+                    checked: root.view.shown;
+                    focused: root.stop == 2;
+                    toggled => {
+                        root.flip();
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+            }
+            // Why the button is off.
+            HorizontalLayout {
+                min-height: 20px;
+                spacing: Theme.gap-s;
+
+                if root.view.warns: Icon {
+                    y: (parent.height - self.height) / 2;
+                    width: 16px;
+                    height: 16px;
+                    name: "warning";
+                    color: Theme.warning;
+                }
+                Text {
+                    text: root.view.problem;
+                    color: root.view.warns ? Theme.text : Theme.muted;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.gap-s;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                OutlineButton {
+                    text: Tr.common-cancel;
+                    focused: root.stop == 3;
+                    clicked => {
+                        root.cancelled();
+                    }
+                }
+                PrimaryButton {
+                    button-height: 36px;
+                    text: root.view.lock ? Tr.convert-lock-start : Tr.convert-pages-start;
+                    enabled: root.can-start;
+                    focused: root.stop == 4;
+                    clicked => {
+                        root.convert();
+                    }
+                }
+            }
+        }
+    }
+}

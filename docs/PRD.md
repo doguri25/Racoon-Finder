@@ -66,7 +66,7 @@ Raccoon Finder는 Windows 탐색기와 macOS Finder를 대체하는 오픈소스
 - **macOS Finder 프로세스 대체.** Finder는 그대로 실행되고, 폴더 열기 요청만 가져온다.
 - **지원하지 않는 플랫폼.** Intel Mac, Windows 10 이하, macOS 14 이하, Linux(개발하며 시험하는 빌드만 있고, 그것은 Ubuntu 26.04만 지원한다).
 - **상시 클라우드 동기화 클라이언트 역할.** 원격 저장소는 탐색과 전송만 한다.
-- **편집기 기능.** 이미지·문서 편집, Office→PDF 변환(LibreOffice가 필요), HWP 변환은 넣지 않는다.
+- **편집기 기능.** 이미지·문서 편집은 넣지 않는다.
 - **RAR 압축 만들기.** 독점 형식이라 압축 해제만 지원한다.
 - **파일 내용 색인.** 빠른 파일 검색(5.11)은 이름과 메타데이터만 색인한다. 내용 검색은 FIND-02처럼 그때그때 파일을 읽는다.
 - **수익화.** 텔레메트리, 사용 통계 수집, 계정 가입, 유료 기능은 없다.
@@ -316,7 +316,7 @@ Raccoon Finder는 Windows 탐색기와 macOS Finder를 대체하는 오픈소스
 | CONV-01 | **공통.** 변환은 작업 대기열에서 일괄로 실행된다. 출력 위치(같은 폴더, 하위 폴더, PICK 모달), 파일명 규칙, 원본 유지·휴지통을 고르고 프리셋으로 저장할 수 있다. | P0 |
 | CONV-02 | **이미지.** JPEG, PNG, WebP, AVIF, TIFF, BMP, GIF, ICO 간 변환을 지원한다. HEIC는 읽기를 지원하고, 쓰기는 OS 인코더가 있을 때만 된다. 품질, 크기 조정(비율·긴 변·픽셀), 회전·뒤집기, EXIF 유지·제거(위치 정보만 제거 포함), sRGB 변환을 고를 수 있다. | P0 |
 | CONV-03 | **오디오·비디오.** FFmpeg 선택 구성요소를 쓴다(처음 사용할 때 동의 후 LGPL 빌드를 내려받고 해시를 검증). 비디오: MP4(H.264/HEVC, OS 하드웨어 인코더), WebM(VP9/AV1), MKV, GIF 만들기, 해상도·비트레이트 프리셋, 오디오 추출. 오디오: MP3, AAC/M4A, FLAC, WAV, Opus, OGG, 비트레이트 선택, 태그 유지. 쓸 수 있는 코덱은 OS에 설치된 코덱에 따라 달라지며, 쓸 수 없으면 대체 형식을 제안한다. 구간 자르기는 P1. | P0 |
-| CONV-04 | **문서.** 이미지 여러 장을 PDF 하나로, PDF를 페이지별 PNG·JPEG로 바꾼다. PDF 병합, 분할, 페이지 회전, 페이지 추출을 지원한다. 텍스트 인코딩 변환(CP949↔UTF-8, BOM 추가·제거)과 줄바꿈 변환(CRLF↔LF)도 한다. | P0 |
+| CONV-04 | **문서.** 이미지 여러 장을 PDF 하나로, PDF를 페이지별 PNG·JPEG로 바꾼다. PDF 병합, 분할, 페이지 회전, 페이지 추출을 지원한다. 텍스트 인코딩 변환(CP949↔UTF-8, BOM 추가·제거)과 줄바꿈 변환(CRLF↔LF)도 한다. 한글(HWP, HWPX)과 Office(DOCX, PPTX, XLSX) 문서는 그 프로그램 없이 PDF와 쪽마다의 그림으로 바꾸고, HWP↔HWPX, 글자만(TXT), 표(XLSX, CSV, TSV) 사이도 바꾼다. PDF에 암호를 걸고 풀고, 용량을 줄인다. | P0 |
 | CONV-05 | **압축 형식 변환.** ZIP↔7z↔TAR.GZ/TAR.ZST 등 서로 바꾸며(RAR→ZIP/7z 포함), 암호를 새로 지정할 수 있다. | P0 |
 
 ### 5.10 검색, 필터, 플랫 뷰, 컬렉션 (FIND)
@@ -665,7 +665,8 @@ Everything처럼 전체 드라이브의 파일 이름을 미리 색인해 두고
 | PDF | 순수 Rust 크레이트 `hayro`(읽기, 그리기). 따로 싣는 바이너리가 없다. 앱이 자기 자신을 한 번 더 띄워 읽고, 그 프로세스에 메모리와 시간의 한도를 둔다 |
 | 이미지 | OS 코덱(WIC, ImageIO) 우선, 부족한 형식은 Rust `image` 크레이트와 libavif·dav1d로 보완 |
 | 미디어 재생 | Windows Media Foundation, macOS AVFoundation. 창을 따로 띄우지 않고 장면을 픽셀로 받아 앱이 그린다. Windows N 판에는 Media Foundation이 없으므로 링크하지 않고 실행할 때 찾는다. 태그와 길이는 OS 없이 읽는다: 소리는 순수 Rust 크레이트 `lofty`, 동영상은 `rf-preview`가 직접 |
-| 오디오·비디오 변환 | FFmpeg LGPL 빌드(선택 다운로드, 별도 프로세스 실행) |
+| 오디오·비디오 변환 | 이 컴퓨터에 설치된 FFmpeg(별도 프로세스 실행). 없으면 까닭을 알린다. LGPL 빌드를 앱이 내려받는 것은 나중에 |
+| 문서 변환 | 순수 Rust 크레이트만 쓴다: `rhwp`(한글 문서), `office2pdf`(Office 문서), `lopdf`(PDF 고치기). 앱이 자기 자신을 한 번 더 띄워 바꾸고, 그 프로세스에 메모리와 시간의 한도를 둔다 |
 | 해시 | xxHash3, BLAKE3, SHA-2 |
 | 파일 색인 | Windows: NTFS MFT·USN 변경 저널(`DeviceIoControl`). macOS: `getattrlistbulk` + FSEvents, LaunchAgent는 `SMAppService`로 등록(앱 번들 밖에 파일을 만들지 않음). 색인 자료구조와 검색 엔진은 Rust로 자체 구현 |
 | 저장 | 설정은 TOML, 메타데이터는 SQLite |
@@ -754,6 +755,9 @@ Racoon-Finder/         저장소(이름은 Q1 이전 철자 그대로)
 | 압축 크레이트(`zip`, `sevenz-rust2`, `rars`, `flate2`, `ruzstd`, `libbz2-rs`, `lzma-rust2`, `lz4_flex`, `lzxd`) | MIT / Apache-2.0, `libbz2-rs`는 bzip2-1.0.6 | 예 | 내장 |
 | `hayro` | Apache-2.0 / MIT | 예 | 내장 |
 | `lofty` | MIT / Apache-2.0 | 예 | 내장 |
+| 파일 바꾸기 크레이트(`rhwp`, `office2pdf`와 `typst`, `lopdf`, `moxcms`, `webp-lossy`) | MIT / Apache-2.0 / BSD-3 | 예 | 내장 |
+| `imagequant` | GPL-3.0-or-later | 예 | 내장 |
+| `rhwp-jpeg-encoder`, `rhwp-zune-jpeg` | (MIT / Apache-2.0) 그리고 IJG | 예. IJG가 바라는 문장을 `LICENSES.txt`에 적는다 | 내장 |
 | SQLite | 퍼블릭 도메인 | 예 | 내장 |
 | Project Fluent(fluent-rs) | Apache-2.0 / MIT | 예 | 내장 |
 | libavif, dav1d | BSD-2 | 예 | 내장 |

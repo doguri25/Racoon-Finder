@@ -12,6 +12,7 @@ job-noun-copy = Copy
 job-noun-move = Move
 job-noun-unpack = Unpack
 job-noun-pack = Pack
+job-noun-convert = Convert
 job-noun-open = Open
 job-noun-trash = { $os ->
         [windows] Move to Recycle Bin
@@ -45,6 +46,7 @@ job-doing =
         [copy] Copying
         [unpack] Unpacking
         [pack] Packing
+        [convert] Converting
         [move] Moving
         [open] Opening
         [trash] { $os ->
@@ -72,6 +74,7 @@ job-done =
         [copy] Copied
         [unpack] Unpacked
         [pack] Packed
+        [convert] Converted
         [move] Moved
         [trash] { $os ->
             [windows] Moved to the Recycle Bin
@@ -98,6 +101,7 @@ job-done-with-errors =
         [copy] Copied
         [unpack] Unpacked
         [pack] Packed
+        [convert] Converted
         [move] Moved
         [trash] { $os ->
             [windows] Moved to the Recycle Bin
@@ -124,6 +128,7 @@ job-cancelled =
         [copy] Copying
         [unpack] Unpacking
         [pack] Packing
+        [convert] Converting
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -150,6 +155,7 @@ job-aborted =
         [copy] Copying
         [unpack] Unpacking
         [pack] Packing
+        [convert] Converting
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -177,6 +183,7 @@ job-ended =
         [copy] Copying
         [unpack] Unpacking
         [pack] Packing
+        [convert] Converting
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -230,6 +237,7 @@ job-report-done =
         [copy] { $count } copied
         [unpack] { $count } unpacked
         [pack] { $count } packed
+        [convert] { $count } converted
         [move] { $count } moved
         [trash] { $count } moved to the { $os ->
             [windows] Recycle Bin
@@ -284,6 +292,7 @@ job-notice-done =
         [copy] Copying
         [unpack] Unpacking
         [pack] Packing
+        [convert] Converting
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -313,6 +322,7 @@ job-notice-done-with-errors =
         [copy] Copying
         [unpack] Unpacking
         [pack] Packing
+        [convert] Converting
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -367,6 +377,7 @@ job-items-done =
             [copy] copied
             [unpack] unpacked
             [pack] packed
+            [convert] converted
             [move] moved
             [trash] moved to the { $os ->
                 [windows] Recycle Bin
@@ -403,6 +414,7 @@ job-items-partly-done =
         [copy] copied
         [unpack] unpacked
         [pack] packed
+        [convert] converted
         [move] moved
         [trash] moved to the { $os ->
             [windows] Recycle Bin
@@ -463,6 +475,7 @@ job-undone =
         [copy] the copy
         [unpack] unpacking
         [pack] packing
+        [convert] converting
         [move] the move
         [trash] moving to the { $os ->
             [windows] Recycle Bin
@@ -500,6 +513,23 @@ job-packed-without = Archive created without { $count ->
        *[other] { $count } items
     } that couldn't be added: { $name }
 job-pack-refused = Couldn't create the archive: { $reason }
+# A job that made files of another kind (CONV). $name: the name of the one file or folder it made (its path when no pane shows its folder), $count: how many it made (folders, when it made a picture of every page), $failed: how many files it could not convert.
+job-converted = Created: { $name }
+job-converted-many = { $count ->
+    [one] Created { $count } item
+   *[other] Created { $count } items
+}
+job-converted-partly = Created, but something is missing from it: { $name }
+job-converted-many-partly = { $count ->
+    [one] Created { $count } item, but something is missing from { $partly } of them
+   *[other] Created { $count } items, but something is missing from { $partly } of them
+}
+job-partly-title = Items with Something Missing
+job-converted-without = { $count ->
+    [one] Created { $count } item, but { $failed } couldn't be converted
+   *[other] Created { $count } items, but { $failed } couldn't be converted
+}
+job-convert-refused = Couldn't convert: { $reason }
 
 ## A job that was stopped (words::job_stopped: the parts are joined with " · ",
 ## words::job_stopped_note)
@@ -509,6 +539,7 @@ job-stopped =
         [copy] Copying
         [unpack] Unpacking
         [pack] Packing
+        [convert] Converting
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -542,6 +573,7 @@ job-stopped-note-last =
         [copy] Copying
         [unpack] Unpacking
         [pack] Packing
+        [convert] Converting
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -569,6 +601,7 @@ job-stopped-note-left =
         [copy] Copying
         [unpack] Unpacking
         [pack] Packing
+        [convert] Converting
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -596,6 +629,7 @@ job-stopped-note-left =
         [copy] copying
         [unpack] unpacking
         [pack] packing
+        [convert] converting
         [move] moving
         [trash] moving to the { $os ->
             [windows] Recycle Bin
@@ -623,6 +657,7 @@ job-stopped-note =
         [copy] Copying
         [unpack] Unpacking
         [pack] Packing
+        [convert] Converting
         [move] Moving
         [trash] { $os ->
             [windows] Moving to the Recycle Bin
@@ -647,6 +682,7 @@ job-stopped-note =
         [copy] copying
         [unpack] unpacking
         [pack] packing
+        [convert] converting
         [move] moving
         [trash] moving to the { $os ->
             [windows] Recycle Bin
@@ -676,6 +712,7 @@ error-ask-title =
         [copy] copying
         [unpack] unpacking
         [pack] packing
+        [convert] converting
         [move] moving
         [trash] moving to the { $os ->
             [windows] Recycle Bin
@@ -748,7 +785,7 @@ recovery-title = { $count ->
     } didn't finish last time
 # One sentence a line, so that a narrow window breaks lines between words.
 recovery-note =
-    Running a copy, a move or an extraction again passes over what is done and goes on.
+    Running a copy, a move, an extraction or a conversion again passes over what is done and goes on.
     Any other job starts over from the beginning.
     If you close this, you'll be asked again at the next start.
 # At the end of the line of a job that never started, and so changed nothing.

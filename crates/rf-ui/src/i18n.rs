@@ -1001,14 +1001,25 @@ mod tests {
         assert!(inits.contains(&(app.as_str(), 1)), "{app}: {inits:?}");
     }
 
-    /// Test support that is compiled into the library (`rf_vfs::testkit`, which the tests of
-    /// other crates call), and its items whose Hangul literals are allowed for good: the names
-    /// of the files its checks make, which a provider must store and list whole in any script,
-    /// never words of the app. Each item must still hold one, or its allowance goes.
-    const FIXTURES: [(&str, &[&str]); 1] = [(
-        "crates/rf-vfs/src/testkit.rs",
-        &["UNICODE_NAMES", "check_long_paths"],
-    )];
+    /// The items whose Hangul literals are allowed for good, as they are never words of the app. Each
+    /// must still hold one, or its allowance goes.
+    ///
+    /// - Test support that is compiled into the library (`rf_vfs::testkit`, which the tests of other
+    ///   crates call): the names of the files its checks make, which a provider must store and list
+    ///   whole in any script.
+    /// - What is in the files that are converted: a workbook whose cell is formatted as a Korean day
+    ///   shows it so whatever language the app is in, and a font is asked for a letter.
+    const FIXTURES: [(&str, &[&str]); 3] = [
+        (
+            "crates/rf-vfs/src/testkit.rs",
+            &["UNICODE_NAMES", "check_long_paths"],
+        ),
+        (
+            "crates/rf-convert/src/table/format/date.rs",
+            &["KOREAN_DAYS", "KOREAN_DAY", "KOREAN_HALVES"],
+        ),
+        ("crates/rf-convert/src/document/fonts.rs", &["HANGUL"]),
+    ];
 
     /// Whether `c` is Hangul: a syllable or a jamo.
     fn is_hangul(c: char) -> bool {

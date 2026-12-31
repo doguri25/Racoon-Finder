@@ -25,7 +25,7 @@
 //! - the item and folder menus: the name of the window's command it runs for the pane the menu
 //!   is of (`pane-menu-command`): `move`, `copy`, `cut`, `copy-files`, `paste-into`,
 //!   `paste-move-into`, `copy-path-N`, `link-N`, `share`, `new-file`, `open`, `open-location`, `run-as-admin`,
-//!   `open-with`, `open-as-archive`, `open-in-app`, `unpack`, `unpack-all`, `unpack-here`, `unpack-named`, `unpack-to`, `pack`, `pack-here`, `quick-look`, `view`, `open-terminal`, `add-favorite`, `rename`, `compose-names`, `compare-folders`, `find-dups`, `delete`,
+//!   `open-with`, `open-as-archive`, `open-in-app`, `unpack`, `unpack-all`, `unpack-here`, `unpack-named`, `unpack-to`, `pack`, `pack-here`, `convert:WAY` (바꾸기), `quick-look`, `view`, `open-terminal`, `add-favorite`, `rename`, `compose-names`, `compare-folders`, `find-dups`, `delete`,
 //!   `delete-permanently`, `properties`, `system-properties`, `more-options`, in the trash
 //!   `restore`, `restore-elsewhere`, `delete-from-trash`, about collections `collect:NAME` (모음에 담기),
 //!   `collect-new`, `trash-originals`; and `new-folder`, `paste`,
@@ -38,10 +38,12 @@
 //! - the visits': `visit:WAY:N` (`visit-chosen`).
 
 use rf_archive::NameEncoding;
+use rf_vfs::convert::{MediaFormat, PictureFormat, What};
 
 use super::archive::encoding_menu;
 use super::menu::MenuItem;
 use super::view_menu::PATH_FORMS;
+use crate::convert::{ConvertOffer, command, every_way, media, picture};
 
 /// What the menus of a list offer, as the window has it as the menu opens (`ItemMenu`, the
 /// pane's place, `Shortcuts.copy-path-form`).
@@ -100,6 +102,8 @@ pub struct ListMenuFacts {
     pub unpack: Option<String>,
     /// Items to pack: 압축하기… and the title of ‘이름’.zip으로 압축.
     pub pack: Option<String>,
+    /// Files that can be made into others: 바꾸기 ▸.
+    pub convert: Option<ConvertOffer>,
     /// The system shares items through a picker of its own (macOS): 공유….
     pub shares: bool,
     /// The kinds of link 링크 만들기 ▸ offers, each its title and whether it can be made now;
@@ -148,6 +152,7 @@ impl Default for ListMenuFacts {
             dups: false,
             unpack: None,
             pack: None,
+            convert: None,
             shares: false,
             links: Vec::new(),
             collections: Vec::new(),
@@ -293,6 +298,87 @@ impl Maker<'_> {
         ]
     }
 
+    /// 바꾸기 ▸: what the files can be made into, the kinds first, then what is done to a PDF file, then
+    /// what makes them smaller. Of sounds and videos without a program for them, what is missing.
+    fn convert(&self) -> Option<MenuItem> {
+        let offer = self.f.convert.as_ref()?;
+        let title = (self.word)("command-convert");
+        if offer.ways.is_empty() {
+            let missing = self.command("convert:", "convert-no-program", "");
+            return Some(MenuItem::submenu(title, vec![missing.enabled_if(false)]));
+        }
+        let mut groups: [Vec<MenuItem>; 3] = Default::default();
+        let (mut sizes, mut sides) = (Vec::new(), Vec::new());
+        for what in &offer.ways {
+            let item = MenuItem::item(command(what), self.convert_title(offer, what));
+            match what {
+                What::Smaller { .. } => sizes.push(item),
+                What::Pictures {
+                    long_side: Some(_), ..
+                } => sides.push(item),
+                What::Pick(_) | What::Merged | What::Locked | What::Unlocked => {
+                    groups[1].push(item);
+                }
+                _ => groups[0].push(item),
+            }
+        }
+        for (key, items) in [("convert-smaller", sizes), ("convert-sides", sides)] {
+            if !items.is_empty() {
+                groups[2].push(MenuItem::submenu((self.word)(key), items));
+            }
+        }
+        let mut items = Vec::new();
+        for group in groups.into_iter().filter(|group| !group.is_empty()) {
+            if !items.is_empty() {
+                items.push(MenuItem::separator());
+            }
+            items.extend(group);
+        }
+        Some(MenuItem::submenu(title, items))
+    }
+
+    /// The title of `what` in 바꾸기 ▸: how its files are called, or a word of the window.
+    fn convert_title(&self, offer: &ConvertOffer, what: &What) -> String {
+        let key = match what {
+            What::Pictures {
+                format,
+                long_side: Some(side),
+            } => return format!("{side} px ({})", picture(*format)),
+            What::Smaller { at_most: None } => "convert-smaller-well",
+            What::Smaller {
+                at_most: Some(bytes),
+            } => match bytes / 1_000_000 {
+                0 | 1 => "convert-at-most-1",
+                2 => "convert-at-most-2",
+                3..=5 => "convert-at-most-5",
+                _ => "convert-at-most-10",
+            },
+            What::Pdf if offer.one_pdf => "convert-one-pdf",
+            What::Pdf => return "PDF".to_owned(),
+            What::Pages(PictureFormat::Png) => "convert-pages-png",
+            What::Pages(PictureFormat::Jpeg) => "convert-pages-jpg",
+            // Pages of the other format are in the menu of no kind.
+            What::Pictures { format, .. } | What::Pages(format) => {
+                return picture(*format).to_owned();
+            }
+            What::Pick(_) => "convert-pick",
+            What::Merged => "convert-merge",
+            What::Locked => "convert-lock",
+            What::Unlocked => "convert-unlock",
+            What::Hwp => return "HWP".to_owned(),
+            What::Hwpx => return "HWPX".to_owned(),
+            What::Text => "convert-text",
+            What::Csv => "convert-csv",
+            What::Xlsx => return "XLSX".to_owned(),
+            What::Media(MediaFormat::Gif) => "convert-gif",
+            What::Media(MediaFormat::Mp3) if offer.videos => "convert-sound",
+            What::Media(format) => return media(*format).to_owned(),
+            What::Zip => return "ZIP".to_owned(),
+            What::SevenZip => return "7Z".to_owned(),
+        };
+        (self.word)(key)
+    }
+
     /// 알아서 풀기, which is `auto`, and 압축 풀기 ▸, with the other ways, for archives.
     fn unpack(&self, auto: MenuItem) -> Vec<MenuItem> {
         let Some(named) = &self.f.unpack else {
@@ -433,6 +519,7 @@ impl Maker<'_> {
         }
         items.push(self.collect());
         items.extend(self.pack());
+        items.extend(self.convert());
         // Several get their names in a window of their own (REN).
         let rename = if f.one_item {
             "command-rename"
@@ -713,6 +800,21 @@ pub fn list_menus_words() -> Vec<String> {
             let _ = row_menu(&archive, &word, &key);
             let _ = blank_menu(&archive, &word, &key);
         }
+    }
+    for (ways, together) in [
+        (Vec::new(), false),
+        (every_way(), false),
+        (every_way(), true),
+    ] {
+        let facts = ListMenuFacts {
+            convert: Some(ConvertOffer {
+                ways,
+                one_pdf: together,
+                videos: together,
+            }),
+            ..ListMenuFacts::default()
+        };
+        let _ = row_menu(&facts, &word, &key);
     }
     let _ = drop_menu(
         DropMenuFacts {

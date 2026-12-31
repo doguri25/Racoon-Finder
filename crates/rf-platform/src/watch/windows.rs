@@ -10,7 +10,8 @@
 //!
 //! Windows renames no folder while something in it is open, and a watch keeps its folder open. So that
 //! the watches of this program are not in its own way, what renames or recycles a folder lets go of
-//! those below it for as long as that takes ([`let_go_below`]).
+//! those below it for as long as that takes ([`let_go_below`]). In the same way a disk is not ejected
+//! while a folder of it is open ([`let_go_of`]).
 
 use std::ffi::{OsString, c_void};
 use std::fmt;
@@ -147,20 +148,36 @@ pub(crate) struct LetGo(Vec<Arc<Watch>>);
 /// Closes the folders below `dir` that this program watches, not `dir` itself: that one can be open
 /// while it gets another name. Blocks until that is done, 10 ms or more for each.
 pub(crate) fn let_go_below(dir: &Path) -> LetGo {
+    let_go_where(|folder| is_below(folder, dir))
+}
+
+/// The same for `dir` too: nothing of a disk may be open when it goes, its top folder neither.
+pub(crate) fn let_go_of(dir: &Path) -> LetGo {
+    let_go_where(|folder| is_below(folder, dir) || is_same(folder, dir))
+}
+
+fn let_go_where(is_meant: impl Fn(&Path) -> bool) -> LetGo {
     let watches: Vec<Arc<Watch>> = lock(&WATCHES).iter().filter_map(Weak::upgrade).collect();
-    let is_below = |watch: &Arc<Watch>| is_below(&watch.folder, dir);
-    let below = watches.into_iter().filter(is_below);
-    LetGo(below.filter(|watch| watch.let_go()).collect())
+    let meant = watches.into_iter().filter(|watch| is_meant(&watch.folder));
+    LetGo(meant.filter(|watch| watch.let_go()).collect())
 }
 
 /// Whether `path` is in `dir`, at any depth. Of two spellings of a name that are one to Windows it says
 /// yes, and at worst it does of two that are not.
 fn is_below(path: &Path, dir: &Path) -> bool {
-    let folded = |path: &Path| path.to_string_lossy().to_lowercase();
     let (path, dir) = (folded(path), folded(dir));
-    let dir = dir.trim_end_matches('\\');
-    path.strip_prefix(dir)
+    path.strip_prefix(dir.trim_end_matches('\\'))
         .is_some_and(|rest| rest.len() > 1 && rest.starts_with('\\'))
+}
+
+/// Whether both are one folder, as [`is_below`] tells names apart.
+fn is_same(path: &Path, dir: &Path) -> bool {
+    let (path, dir) = (folded(path), folded(dir));
+    path.trim_end_matches('\\') == dir.trim_end_matches('\\')
+}
+
+fn folded(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
 }
 
 impl LetGo {
@@ -430,7 +447,7 @@ fn events(buffer: &[u32], returned: u32) -> Vec<DirEvent> {
 mod tests {
     use std::path::Path;
 
-    use super::is_below;
+    use super::{is_below, is_same};
 
     #[test]
     fn what_is_in_a_folder_is_below_it() {
@@ -442,5 +459,14 @@ mod tests {
         assert!(!below(r"\\?\C:\a\", r"\\?\C:\a"));
         assert!(!below(r"\\?\C:\ab", r"\\?\C:\a"));
         assert!(!below(r"\\?\C:\a", r"\\?\C:\a\b"));
+    }
+
+    #[test]
+    fn a_folder_is_itself_however_it_is_written() {
+        let same = |path: &str, dir: &str| is_same(Path::new(path), Path::new(dir));
+        assert!(same(r"\\?\E:\", r"\\?\e:"));
+        assert!(same(r"\\?\E:\a", r"\\?\E:\A\"));
+        assert!(!same(r"\\?\E:\a", r"\\?\E:\"));
+        assert!(!same(r"\\?\E:\", r"\\?\F:\"));
     }
 }

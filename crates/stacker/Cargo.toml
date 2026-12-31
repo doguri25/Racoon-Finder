@@ -1,0 +1,13 @@
+[package]
+name = "stacker"
+description = "Takes the place of the crate of this name, which compiles C, for the one function of it that is used."
+# The version of the one it stands for: what asks for that one is given this (`[patch.crates-io]`).
+version = "0.1.25"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

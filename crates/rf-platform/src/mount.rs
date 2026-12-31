@@ -97,6 +97,8 @@ impl Mount {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) use imp::all_mounted;
 #[cfg(unix)]
 pub(crate) use imp::source_of;
 
@@ -219,14 +221,45 @@ mod imp {
 
     #[cfg(target_os = "macos")]
     fn source(root: &Path) -> io::Result<String> {
-        let stat = rustix::fs::statfs(root)?;
-        let bytes: Vec<u8> = stat
-            .f_mntfromname
-            .iter()
+        let from = bytes_of(&rustix::fs::statfs(root)?.f_mntfromname);
+        Ok(String::from_utf8_lossy(&from).into_owned())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn bytes_of(text: &[libc::c_char]) -> Vec<u8> {
+        text.iter()
             .take_while(|&&c| c != 0)
             .map(|&c| u8::from_ne_bytes(c.to_ne_bytes()))
-            .collect();
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+            .collect()
+    }
+
+    /// All that is mounted now, and what from, as the kernel knows it. No volume is asked anything, so
+    /// that none that hangs can hold this up.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn all_mounted() -> Vec<(PathBuf, String)> {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        // SAFETY: without a buffer the call only says how many there are.
+        let count = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
+        // Some more, for what is mounted meanwhile.
+        let room = usize::try_from(count).unwrap_or_default() + 8;
+        let mut mounts: Vec<libc::statfs> = Vec::with_capacity(room);
+        let Ok(size) = libc::c_int::try_from(room * size_of::<libc::statfs>()) else {
+            return Vec::new();
+        };
+        // SAFETY: the buffer has room for `size` bytes, and the call says how many of its structures it
+        // has filled, never more than that is room for.
+        unsafe {
+            let filled = libc::getfsstat(mounts.as_mut_ptr(), size, libc::MNT_NOWAIT);
+            mounts.set_len(usize::try_from(filled).unwrap_or_default().min(room));
+        }
+        let named = mounts.iter().map(|mount| {
+            let at = OsString::from_vec(bytes_of(&mount.f_mntonname));
+            let from = bytes_of(&mount.f_mntfromname);
+            (at.into(), String::from_utf8_lossy(&from).into_owned())
+        });
+        named.collect()
     }
 
     /// What the volume at `root` was given when it was made; `None` for one that has none.
@@ -343,17 +376,86 @@ fn numbers_last_on(kind: &str) -> bool {
 /// `/proc/self/mountinfo`.
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
 fn mounted_from(mounts: &str, (major, minor): (u32, u32)) -> Option<(&str, &str)> {
-    let device = format!("{major}:{minor}");
-    mounts.lines().find_map(|line| {
-        // `36 35 98:0 /in/it /mnt rw,noatime master:1 - ext4 /dev/sdb1 rw`: how many fields there are
-        // before the dash is not fixed.
-        let (mount, from) = line.split_once(" - ")?;
-        if mount.split(' ').nth(2)? != device {
-            return None;
-        }
-        let mut from = from.split(' ');
-        Some((from.next()?, from.next()?))
+    let mut mounts = mounts.lines().filter_map(mounted_in);
+    let found = mounts.find(|mount| mount.device == (major, minor))?;
+    Some((found.kind, found.source))
+}
+
+/// What a line of `/proc/self/mountinfo` says.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+struct Line<'a> {
+    device: (u32, u32),
+    /// The folder it is mounted on, with the marks that stand for spaces.
+    at: &'a str,
+    kind: &'a str,
+    source: &'a str,
+}
+
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn mounted_in(line: &str) -> Option<Line<'_>> {
+    // `36 35 98:0 /in/it /mnt rw,noatime master:1 - ext4 /dev/sdb1 rw`: how many fields there are
+    // before the dash is not fixed.
+    let (mount, from) = line.split_once(" - ")?;
+    let mut mount = mount.split(' ');
+    let (major, minor) = mount.nth(2)?.split_once(':')?;
+    let mut from = from.split(' ');
+    Some(Line {
+        device: (major.parse().ok()?, minor.parse().ok()?),
+        at: mount.nth(1)?,
+        kind: from.next()?,
+        source: from.next()?,
     })
+}
+
+/// A file system of this machine, and a folder it is mounted on.
+#[cfg(any(test, target_os = "linux"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Mounted {
+    /// The numbers of its device: the major one and the minor one.
+    pub(crate) device: (u32, u32),
+    pub(crate) at: PathBuf,
+    /// What it is mounted from: a file below `/dev`, or something else.
+    pub(crate) source: String,
+}
+
+/// All that is mounted now, as the kernel lists it. No volume is asked anything, so that none that
+/// hangs can hold this up.
+#[cfg(target_os = "linux")]
+pub(crate) fn all_mounted() -> Vec<Mounted> {
+    let mounts = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
+    listed_in(&String::from_utf8_lossy(&mounts))
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn listed_in(mounts: &str) -> Vec<Mounted> {
+    let mounts = mounts.lines().filter_map(mounted_in);
+    let mounts = mounts.map(|mount| Mounted {
+        device: mount.device,
+        at: unmarked(mount.at).into(),
+        source: unmarked(mount.source),
+    });
+    mounts.collect()
+}
+
+/// `text` with the characters that the kernel writes as `\040`: spaces, tabs, line ends and
+/// backslashes.
+#[cfg(any(test, target_os = "linux"))]
+fn unmarked(text: &str) -> String {
+    let mut parts = text.split('\\');
+    let mut whole = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let code = part
+            .get(..3)
+            .and_then(|code| u8::from_str_radix(code, 8).ok());
+        if let (Some(code), Some(rest)) = (code, part.get(3..)) {
+            whole.push(char::from(code));
+            whole.push_str(rest);
+        } else {
+            whole.push('\\');
+            whole.push_str(part);
+        }
+    }
+    whole
 }
 
 #[cfg(test)]
@@ -411,6 +513,16 @@ bad line
         );
         assert_eq!(mounted_from(mounts, (0, 52)), None);
         assert_eq!(mounted_from(mounts, (8, 1)), None);
+        let all = listed_in(mounts);
+        assert_eq!(all.len(), 3, "{all:?}");
+        let stick = Mounted {
+            device: (8, 17),
+            at: "/media/me/My USB".into(),
+            source: "/dev/sdb1".to_owned(),
+        };
+        assert_eq!(all[1], stick);
+        assert_eq!(unmarked(r"a\134b\011c\"), "a\\b\tc\\");
+        assert_eq!(unmarked(r"\x"), r"\x");
         for (kind, last) in [
             ("ext4", true),
             ("ntfs3", true),

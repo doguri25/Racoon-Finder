@@ -20,6 +20,11 @@ unic-langid = "0.9.6"
 # The system's language, which the app speaks unless its settings say otherwise.
 sys-locale = "0.3.2"
 
+# The real one compiles C and assembler, which the clippy for other systems has no compiler for. What it
+# is asked for here is one function that a large stack makes needless (its lib.rs says more).
+[patch.crates-io]
+stacker = { path = "crates/stacker" }
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_debug_implementations = "warn"
@@ -41,6 +46,10 @@ print_stderr = "warn"
 todo = "warn"
 unimplemented = "warn"
 undocumented_unsafe_blocks = "warn"
+
+# Without the names of its functions, which nothing reads: a quarter of the program on Linux.
+[profile.release]
+strip = true
 
 # The launcher (apps/rf-open, PRD WINX-03), which the shell starts for every folder it opens: small
 # and quick to load. `cargo build --profile launcher -p rf-open`; the demo workflow fails a Windows

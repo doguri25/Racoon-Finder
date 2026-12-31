@@ -19,6 +19,7 @@ conflict-card-incoming =
         [copy] to copy
         [unpack] to unpack
         [pack] to pack
+        [convert] to convert
         [move] to move
         [restore] to restore
        *[other] coming in
@@ -41,6 +42,7 @@ conflict-skip =
         [copy] won't be copied
         [unpack] won't be unpacked
         [pack] won't be packed
+        [convert] won't be converted
         [move] won't be moved
         [restore] stays in the { $os ->
             [windows] Recycle Bin
@@ -53,6 +55,7 @@ conflict-overwrite =
         [copy] to copy
         [unpack] to unpack
         [pack] to pack
+        [convert] to convert
         [move] to move
         [restore] to restore
        *[other] coming in
@@ -67,6 +70,7 @@ conflict-newer-overwrites =
         [copy] to copy
         [unpack] to unpack
         [pack] to pack
+        [convert] to convert
         [move] to move
         [restore] to restore
        *[other] coming in
@@ -76,6 +80,7 @@ conflict-newer-skips =
         [copy] to copy
         [unpack] to unpack
         [pack] to pack
+        [convert] to convert
         [move] to move
         [restore] to restore
        *[other] coming in

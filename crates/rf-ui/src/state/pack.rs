@@ -4,11 +4,12 @@
 //! where its question is answered so.
 
 use rf_core::{EntryKind, VPath};
-use rf_jobs::{ConflictPolicy, JobSpec, PackSpec, TransferMode};
+use rf_jobs::{ConflictPolicy, JobId, JobSpec, PackSpec, TransferMode};
 use rf_vfs::{Lock, PackHow};
 
 use super::jobs::submit;
 use super::{AppState, Effect, RIGHT};
+use crate::convert::ConvertDraft;
 use crate::dialogs::Modal;
 use crate::jobs::JobEffect;
 use crate::pack::{PackDraft, PackField, PackForm, archive_name};
@@ -210,35 +211,44 @@ impl AppState {
         let mut effects = Vec::new();
         if let Some(id) = replaces {
             effects.push(Effect::Job(JobEffect::Dismiss(id)));
-            // Under the window was the one that offered the job.
-            if let Some(Modal::Recovery(recovery)) = &mut self.modal {
-                recovery.jobs.retain(|job| job.id != id);
-                if recovery.jobs.is_empty() {
-                    self.close();
-                }
-            }
+            self.recovered_anew(id);
         }
         effects.push(submit(JobSpec::Pack(spec), origin));
         effects
     }
 
-    /// 다시 실행 of the job `index` in the window of recovered jobs, which was to lock its archive:
-    /// the password is nowhere, so the window for archives opens over that one to ask for it. The
-    /// job stays among the recovered ones until the archive is asked for.
+    /// The recovered job `id` is asked for anew. The window that offered it, which was under the one that
+    /// asked for its password, has it no more, and closes with its last one.
+    pub(super) fn recovered_anew(&mut self, id: JobId) {
+        if let Some(Modal::Recovery(recovery)) = &mut self.modal {
+            recovery.jobs.retain(|job| job.id != id);
+            if recovery.jobs.is_empty() {
+                self.close();
+            }
+        }
+    }
+
+    /// 다시 실행 of the job `index` in the window of recovered jobs, which was to lock what it makes:
+    /// the password is nowhere, so the window for archives, or that of 바꾸기, opens over that one to ask
+    /// for it. The job stays among the recovered ones until it is asked for.
     pub(super) fn pack_again(&mut self, index: usize) -> Vec<Effect> {
         let serial = self.next_pack();
         let Some(Modal::Recovery(recovery)) = &self.modal else {
             return Vec::new();
         };
-        let draft = recovery
+        let window = recovery
             .jobs
             .get(index)
-            .and_then(|job| match job.spec.clone() {
-                JobSpec::Pack(spec) => PackDraft::again(job.id, spec, serial),
+            .and_then(|job| match job.clone().rest() {
+                JobSpec::Pack(spec) => {
+                    PackDraft::again(job.id, spec, serial).map(|draft| Modal::Pack(Box::new(draft)))
+                }
+                JobSpec::Convert(spec) => ConvertDraft::again(job.id, spec, serial)
+                    .map(|draft| Modal::Convert(Box::new(draft))),
                 _ => None,
             });
-        if let Some(draft) = draft
-            && let Some(recovery) = self.modal.replace(Modal::Pack(Box::new(draft)))
+        if let Some(window) = window
+            && let Some(recovery) = self.modal.replace(window)
         {
             self.later.push_front(recovery);
         }

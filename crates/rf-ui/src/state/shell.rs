@@ -275,6 +275,8 @@ pub(super) struct ShellState {
     system: Option<SystemAsked>,
     /// The top folders of the volumes that are being ejected ([`AppState::let_go_of`]).
     pub(super) ejecting: Vec<VPath>,
+    /// The note of a disk that is being ejected, while it shows.
+    pub(super) eject_note: Option<super::eject::EjectNote>,
     /// What the window that gives many names works with (module `batch`).
     pub(super) batch: super::batch::BatchWork,
 }

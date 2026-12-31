@@ -61,9 +61,9 @@ pub(super) struct Thumber {
 }
 
 impl Thumber {
-    pub(super) fn new() -> Thumber {
+    pub(super) fn new(cache_dir: Option<PathBuf>) -> Thumber {
         Thumber {
-            cache_dir: RefCell::new(None),
+            cache_dir: RefCell::new(cache_dir),
             pools: [RefCell::new(None), RefCell::new(None)],
             ranges: [Cell::new(None), Cell::new(None)],
             asked: [RefCell::default(), RefCell::default()],

@@ -71,6 +71,7 @@ mod clipboard;
 mod collections;
 mod compare;
 mod compose;
+mod convert;
 mod copies;
 mod deep;
 mod drag;
@@ -1371,6 +1372,7 @@ impl AppState {
         let mut effects = self.list_computer_again();
         effects.extend(self.checking_note());
         effects.extend(self.update_note_again());
+        effects.extend(self.eject_note_again());
         effects
     }
 

@@ -23,7 +23,7 @@ import { ListView } from "std-widgets.slint";
 import { Theme, SelectedMark } from "theme.slint";
 import { Icon, StateBadge } from "icons.slint";
 import { DragPointer, DragSeen, DropPlace, DropAt } from "list-parts.slint";
-import { ScrollCue, EdgeScroll } from "widgets.slint";
+import { ScrollCue, EdgeScroll, ToolButton } from "widgets.slint";
 import { AppMenuArea } from "menu.slint";
 import { Tr } from "tr.slint";
 
@@ -60,8 +60,10 @@ export struct TreeRow {
     is-collection: bool,
     // The trash, whose menu is its own.
     is-trash: bool,
-    // A drive that the user takes away: its menu has 꺼내기.
+    // A drive that the user takes away: 꺼내기 is in its menu, and a button at the end of its row.
     ejects: bool,
+    // It is being taken out just now: the button says so.
+    ejecting: bool,
     // The row's icon (`Icon.name`): a place's own (a drive, 내 PC's screen, 휴지통's bin, a
     // collection's stack) or a folder's; empty shows a folder's too.
     icon: string,
@@ -133,6 +135,8 @@ component TreeItem inherits Rectangle {
     // A right press on the row, which has a menu (a favorite's, a collection's, or the one that adds
     // the folder of another folder row), at (`x`, `y`) of the window.
     callback menu-wanted(x: length, y: length);
+    // A click on the button that takes the drive out.
+    callback eject-wanted();
 
     // The head of a section, and of the group of recent folders: a line of small text with 6px
     // around it at the top of the list (24px at the 12px small text), and 12px more above the
@@ -150,6 +154,8 @@ component TreeItem inherits Rectangle {
     private property <bool> clickable: !root.item.dimmed || root.item.kind == RowKind.recent || (root.item.is-favorite && root.accepts-drops);
     // The row has a menu: a favorite's, or the one that adds the folder of any other folder row.
     private property <bool> has-menu: root.accepts-drops && (root.item.is-favorite || root.item.kind == RowKind.folder || root.item.kind == RowKind.recent);
+    // The drive can be taken out by the row: not by one of the picker's tree, which only chooses.
+    private property <bool> has-eject: root.item.ejects && root.accepts-drops;
     // A row is the theme's row height (at the density chosen, THEME-07); a drive's has its
     // name, its bar and its space line: 24px more, and at least what those take (two lines of
     // text, the bar and the spaces, 16px).
@@ -358,6 +364,24 @@ component TreeItem inherits Rectangle {
                         }
                     }
                 }
+                // So does the button that takes the drive out. A right press on it is one on the row.
+                if root.has-eject: ToolButton {
+                    x: parent.width - self.width - 4px;
+                    y: (parent.height - self.height) / 2;
+                    icon: "eject";
+                    // It takes a press while the drive goes as well: a note says then that it does.
+                    label: root.item.ejecting ? Tr.sidebar-ejecting : Tr.command-eject;
+                    busy: root.item.ejecting;
+                    clicked => {
+                        root.eject-wanted();
+                    }
+                    moved => {
+                        root.pointed(-2);
+                    }
+                    right-pressed => {
+                        root.menu-wanted(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
+                    }
+                }
             }
         }
 
@@ -377,7 +401,8 @@ component TreeItem inherits Rectangle {
             HorizontalLayout {
                 x: 24px + root.indent;
                 width: parent.width - self.x;
-                padding-right: 10px;
+                // The texts end before the button, which is in front of them.
+                padding-right: root.has-eject ? 40px : 10px;
                 spacing: 10px;
 
                 Icon {
@@ -392,7 +417,7 @@ component TreeItem inherits Rectangle {
                     alignment: center;
                     spacing: 4px;
 
-                    Text {
+                    name := Text {
                         accessible-role: none;
                         text: root.item.label;
                         color: root.item.dimmed ? Theme.on-glass : Theme.text;
@@ -539,6 +564,8 @@ export component Sidebar inherits Rectangle {
     callback favorite-menu-wanted(index: int, x: length, y: length);
     callback blank-menu-wanted(x: length, y: length);
     callback folder-menu-wanted(index: int, x: length, y: length);
+    // The button of row `index` of the list (its place in it) that takes its drive out.
+    callback eject-wanted(index: int);
     // A left or middle press on the part of the list that is no row: the window gives the
     // panes the keys, as at a click on a row.
     callback blank-pressed();
@@ -759,6 +786,9 @@ export component Sidebar inherits Rectangle {
                         root.folder-menu-wanted(i, x, y);
                     }
                 }
+                eject-wanted => {
+                    root.eject-wanted(i);
+                }
             }
         }
     }
@@ -817,6 +847,7 @@ export component TreeBox inherits FocusScope {
     callback favorite-menu-wanted(index: int, x: length, y: length);
     callback blank-menu-wanted(x: length, y: length);
     callback folder-menu-wanted(index: int, x: length, y: length);
+    callback eject-wanted(index: int);
     callback blank-pressed();
 
     public function scroll-to(index: int) {
@@ -909,6 +940,9 @@ export component TreeBox inherits FocusScope {
         }
         folder-menu-wanted(index, x, y) => {
             root.folder-menu-wanted(index, x, y);
+        }
+        eject-wanted(index) => {
+            root.eject-wanted(index);
         }
         blank-pressed => {
             root.blank-pressed();

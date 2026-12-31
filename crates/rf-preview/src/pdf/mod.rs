@@ -35,6 +35,7 @@ use outline::Places;
 pub use outline::{Heading, Link, Target};
 pub(crate) use reader::serve;
 pub use reader::{Opened, Reader};
+pub use rf_vfs::Password;
 pub use words::{PageWords, Place};
 
 /// The longest file that is read, which is held in memory.
@@ -83,27 +84,6 @@ pub enum NoPage {
     Stopped,
 }
 
-/// What opens a locked file. It is never told: not to a log, and not by `Debug`.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Password(String);
-
-impl Password {
-    pub fn new(text: String) -> Password {
-        Password(text)
-    }
-
-    /// The password itself, for another reader of the file.
-    pub fn text(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Password {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Password")
-    }
-}
-
 /// The size of a page as it is shown: cut and turned as the file says, in points (1/72 inch).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PageSize {
@@ -142,7 +122,7 @@ pub fn read(bytes: Arc<Vec<u8>>, password: Option<&Password>) -> Result<Document
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > LONGEST {
         return Err(NoPdf::TooLarge);
     }
-    let word = password.map_or("", |password| password.0.as_str());
+    let word = password.map_or("", Password::text);
     let opened = guarded(|| {
         let pdf = Pdf::new_with_password(bytes, word)?;
         let sizes = pdf.pages().iter().map(size_of).collect();

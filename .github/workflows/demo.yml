@@ -199,13 +199,14 @@ jobs:
           # running): retry a few times before giving up.
           # "No space left on device" means the runner's disk or the volume that hdiutil makes: at
           # first it works out the size of that volume itself, which can be too small for what goes
-          # in, and then it is told one with room to spare (UDZO packs the empty part to nothing).
+          # in, and then it is told one with room to spare (the empty part packs to nothing).
+          # ULMO packs with LZMA, which macOS opens since 10.15: a third smaller than with zlib (UDZO).
           # What the disk has left is said each time, to tell the two apart.
           made=0
           room=
           for attempt in 1 2 3 4 5; do
             df -h dist
-            if hdiutil create -volname "Raccoon Finder" ${room:+-size "$room"} -srcfolder "$stage" -ov -format UDZO "dist/$dmg"; then
+            if hdiutil create -volname "Raccoon Finder" ${room:+-size "$room"} -srcfolder "$stage" -ov -format ULMO "dist/$dmg"; then
               made=1
               break
             fi

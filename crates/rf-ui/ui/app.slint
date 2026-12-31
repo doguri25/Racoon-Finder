@@ -50,6 +50,7 @@ import {
 } from "dialogs.slint";
 import { ConflictDialog, ConflictView } from "conflict-dialog.slint";
 import { PackDialog, PackView } from "pack-dialog.slint";
+import { ConvertDialog, ConvertView } from "convert-dialog.slint";
 import { SearchDialog, SearchView } from "search-dialog.slint";
 import { BatchDialog, BatchView, BatchRule, BatchField, BatchFieldKind, BatchRow, BatchRowKind } from "batch-dialog.slint";
 import { PasswordDialog, PasswordView } from "password.slint";
@@ -88,6 +89,8 @@ export enum DialogKind {
     password,
     // What to make an archive as.
     pack,
+    // The pages or the password that a way of 바꾸기 needs.
+    convert,
     // Where to copy or move the items to.
     pick,
     // Which rows to select by a pattern of their names.
@@ -246,6 +249,7 @@ export component MainWindow inherits Window {
     in property <PickView> pick-view;
     in property <PasswordView> password-view;
     in property <PackView> pack-view;
+    in property <ConvertView> convert-view;
     in property <PatternView> pattern-view;
     in property <SearchView> search-view;
     in property <BatchView> batch-view;
@@ -565,6 +569,10 @@ export component MainWindow inherits Window {
     callback pack-chosen(name: string, value: int);
     callback pack-elsewhere();
     callback pack-accepted();
+    // The window that asks what a way of 바꾸기 needs: a field's text, 암호 표시, its button.
+    callback convert-edited(field: int, text: string);
+    callback convert-shown(on: bool);
+    callback convert-accepted();
     // The pattern window (패턴으로 선택): its field changed, 와일드카드 or 정규식 was chosen, 대소문자
     // 무시 turned on or off, 선택 바꾸기 or 선택에 더하기 chosen, 선택 (or Enter) with the field's text.
     callback pattern-edited(text: string);
@@ -688,7 +696,7 @@ export component MainWindow inherits Window {
     callback favorite-command(tree: int, index: int, name: string);
     callback favorites-blank-command(tree: int, name: string);
     // An item of the menu of row `index` of tree `tree`'s list that is no favorite (add-this; of
-    // the trash's: open, open-other, empty-trash).
+    // the trash's: open, open-other, empty-trash), or its button (eject).
     callback row-command(tree: int, index: int, name: string);
     // A drag with the payload `data` is over `place`: row `index` of pane `side`'s list (-1
     // below the rows), tab `index` of pane `side`, row `index` of tree `side`, or the gap
@@ -1768,6 +1776,10 @@ export component MainWindow inherits Window {
                     folder-menu-wanted(index, x, y) => {
                         root.open-app-menu("add-folder:0:\{index}", x, y, 0px);
                     }
+                    eject-wanted(index) => {
+                        root.row-command(0, index, "eject");
+                        keys.focus();
+                    }
                 }
 
                 Rectangle {
@@ -1874,6 +1886,10 @@ export component MainWindow inherits Window {
                         folder-menu-wanted(index, x, y) => {
                             root.open-app-menu("add-folder:0:\{index}", x, y, 0px);
                         }
+                        eject-wanted(index) => {
+                            root.row-command(0, index, "eject");
+                            keys.focus();
+                        }
                     }
                     pane-tree-right := TreeBox {
                         number: 1;
@@ -1927,6 +1943,10 @@ export component MainWindow inherits Window {
                         }
                         folder-menu-wanted(index, x, y) => {
                             root.open-app-menu("add-folder:1:\{index}", x, y, 0px);
+                        }
+                        eject-wanted(index) => {
+                            root.row-command(1, index, "eject");
+                            keys.focus();
                         }
                     }
 
@@ -2838,6 +2858,24 @@ export component MainWindow inherits Window {
             }
             accepted => {
                 root.pack-accepted();
+            }
+            cancelled => {
+                root.dialog-cancelled();
+            }
+        }
+        if root.dialog == DialogKind.convert: ConvertDialog {
+            width: min(max(480px, 480px * Theme.font-body / 14px), parent.width - 48px);
+            x: (parent.width - self.width) / 2;
+            y: max(0px, (parent.height - self.height) / 2);
+            view: root.convert-view;
+            edited(field, text) => {
+                root.convert-edited(field, text);
+            }
+            show(on) => {
+                root.convert-shown(on);
+            }
+            accepted => {
+                root.convert-accepted();
             }
             cancelled => {
                 root.dialog-cancelled();

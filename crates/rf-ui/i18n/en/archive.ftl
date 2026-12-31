@@ -2,6 +2,8 @@
 
 # The window that asks for a password. $name: the archive's name.
 archive-password = Enter the password of the archive “{ $name }”.
+# A locked PDF or document that Convert reads. $name: its file's name.
+document-password = Enter the password of the document “{ $name }”.
 # A file with an archive's name that the app cannot read. $name: the file's name.
 archive-not-read = “{ $name }” can't be opened here, so it opens in its own app
 # A file asked to open as an archive that cannot be read as one. $name: the file's name.

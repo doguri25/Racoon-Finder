@@ -12,6 +12,19 @@ pack-nothing = 압축할 항목을 선택해 주세요
 
 ## 창이 아직 만들 수 없는 까닭. 단추 위에 한 줄로 보인다.
 
+# 바꾸기 (CONV): 바꿀 것이 없을 때, 그리고 쪽이나 암호를 묻는 창의 단추가 꺼진 까닭.
+convert-nothing = 바꿀 수 있는 파일을 선택해 주세요
+convert-wrong-no-pages = 뽑을 쪽을 적어 주세요
+convert-wrong-pages = 쪽은 ‘1-3, 5’처럼 적어 주세요
+convert-wrong-no-password = 걸 암호를 적어 주세요
+# 바꾼 파일의 이름에서 원래 이름의 뒤에 붙는 말. 확장자는 그 뒤에 온다: ‘보고서_쪽 1-3,5.pdf’, ‘사진 외 4개.pdf’.
+# $pages: 적은 쪽, $count: 첫 파일 말고 몇 개를 더 묶었는지.
+convert-name-smaller = _줄임
+convert-name-table = _엑셀용
+convert-name-pages = _쪽 { $pages }
+convert-name-locked = _암호
+convert-name-unlocked = _암호 해제
+convert-name-more = 외 { $count }개
 pack-wrong-no-name = 압축 파일의 이름을 적어 주세요
 # 지난번에 끝내지 못한 압축을 다시 할 때. 암호는 어디에도 적어 두지 않는다.
 pack-wrong-no-password = 암호를 걸던 압축 파일이므로 암호를 다시 적어 주세요

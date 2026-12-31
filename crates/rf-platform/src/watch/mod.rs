@@ -21,7 +21,7 @@ mod records;
 mod windows;
 
 #[cfg(windows)]
-pub(crate) use self::windows::let_go_below;
+pub(crate) use self::windows::{LetGo, let_go_below, let_go_of};
 #[cfg(windows)]
 use self::windows::{Watcher as Backend, start};
 

@@ -182,7 +182,9 @@ impl Jobs {
                 }
             })?;
         let resolver = Arc::new(UiResolver::new(on_question));
-        let config = EngineConfig::new(vfs, Arc::clone(&resolver) as _).with_journal(journal_dir);
+        let config = EngineConfig::new(vfs, Arc::clone(&resolver) as _)
+            .with_journal(journal_dir)
+            .with_converter(Arc::new(rf_convert::Files));
         let lanes = Arc::clone(&config.lanes);
         let (engine, events) = JobEngine::start(config);
         // The bridge waits for it; it ends only after this.
@@ -528,6 +530,8 @@ pub struct RecentRow {
 /// The line of `finished` in 최근 완료.
 fn recent_row(finished: &Finished) -> RecentRow {
     let report = &finished.report.0;
+    // How fast the bytes of a source are converted tells nobody anything.
+    let has_speed = report.done.bytes > 0 && finished.work != JobWork::Convert;
     RecentRow {
         title: words::outcome(report.outcome, finished.work),
         detail: words::job_detail(&report.spec),
@@ -536,7 +540,7 @@ fn recent_row(finished: &Finished) -> RecentRow {
             items(report.done),
             report.skipped,
             report.failures.len(),
-            (report.done.bytes > 0).then(|| report.average_speed()),
+            has_speed.then(|| report.average_speed()),
             report.elapsed,
         ),
         details: finished.has_details(),
@@ -625,6 +629,10 @@ pub fn log_error(folder: &Path, error: io::Error) -> rf_core::ErrorKind {
 /// How many speed samples a job keeps for its graph: its last minute, a sample a second.
 pub const SPEED_SAMPLES: usize = 60;
 
+/// After how many samples without a byte a job says neither its speed nor the time left: what it said
+/// last no longer holds.
+const STILL: usize = 5;
+
 /// The time between two speed samples.
 pub const SPEED_SAMPLE_EVERY: Duration = Duration::from_secs(1);
 
@@ -682,6 +690,11 @@ impl SpeedSamples {
         }
         self.last = Some((now, bytes_done));
         true
+    }
+
+    /// Whether nothing moved in the last [`STILL`] samples.
+    fn are_still(&self) -> bool {
+        self.ring.len() >= STILL && self.ring.iter().rev().take(STILL).all(|rate| *rate == 0)
     }
 
     /// The samples, the oldest first.
@@ -1275,7 +1288,16 @@ fn row(job: &Tracked, queued: usize) -> JobRow {
         // Nothing moves while it is paused: no speed, and no time left.
         words::job_progress(items(*done), items(*total), 0, None, queued)
     } else {
-        let told = words::job_progress(items(*done), items(*total), *bytes_per_sec, *eta, queued);
+        let is_still = job.speeds.are_still();
+        // How fast the bytes of a source are converted tells nobody anything.
+        let speed = if is_still || job.work == JobWork::Convert {
+            0
+        } else {
+            *bytes_per_sec
+        };
+        // Before the speed is measured there is no time left either.
+        let eta = eta.filter(|_| !is_still && *bytes_per_sec > 0);
+        let told = words::job_progress(items(*done), items(*total), speed, eta, queued);
         if *checking {
             words::job_checking(&told)
         } else {
@@ -1296,7 +1318,7 @@ fn row(job: &Tracked, queued: usize) -> JobRow {
             .as_ref()
             .map(words::job_current)
             .unwrap_or_default(),
-        speeds: (total.bytes > 0).then(|| job.speeds.samples()),
+        speeds: (total.bytes > 0 && job.work != JobWork::Convert).then(|| job.speeds.samples()),
         queued: None,
     }
 }
@@ -1458,6 +1480,75 @@ mod tests {
         // The job that waits has the row after it.
         assert_eq!(rows.row_id(1), Some(JobId(2)));
         assert_eq!(rows.row_id(2), None);
+    }
+
+    #[test]
+    fn a_job_that_stands_still_says_no_time_left() {
+        let at = |bytes, of: JobRows| {
+            let mut rows = of;
+            let mut event = progress_at(1, bytes, 400, None);
+            if let JobEvent::Progress { progress, .. } = &mut event {
+                progress.bytes_per_sec = 2 * 1024 * 1024;
+                progress.eta = Some(Duration::from_secs(20));
+            }
+            rows.apply(event);
+            rows
+        };
+        let told = |rows: &JobRows| rows.rows()[0].progress.clone();
+        let mut rows = JobRows::default();
+        rows.track(started(1, copy_spec()));
+        rows.apply(state(1, JobState::Running));
+        rows = at(100, rows);
+        let begun = Instant::now();
+        let mut seconds = 0;
+        let mut look = |rows: &mut JobRows, count| {
+            for _ in 0..count {
+                rows.sample_speeds(begun + Duration::from_secs(seconds));
+                seconds += 1;
+            }
+        };
+        look(&mut rows, 5);
+        assert!(
+            told(&rows).ends_with("2 MB/s · 남은 시간 약 20초"),
+            "{}",
+            told(&rows)
+        );
+        look(&mut rows, 1);
+        assert!(!told(&rows).contains(" · "), "{}", told(&rows));
+        // It goes on.
+        rows = at(200, rows);
+        look(&mut rows, 1);
+        assert!(
+            told(&rows).ends_with("2 MB/s · 남은 시간 약 20초"),
+            "{}",
+            told(&rows)
+        );
+    }
+
+    /// The bytes of a source that is converted say how far it is, but no speed that means anything.
+    #[test]
+    fn a_job_that_converts_says_no_speed() {
+        let spec = JobSpec::Convert(rf_jobs::ConvertSpec {
+            sources: vec![VPath::local(std::env::temp_dir().join("a.png")).unwrap()],
+            what: rf_vfs::convert::What::Pdf,
+            together: false,
+            tail: String::new(),
+            lock: rf_vfs::Lock::None,
+            errors: rf_jobs::ErrorPolicy::Continue,
+        });
+        let mut rows = JobRows::default();
+        rows.track(started(1, spec));
+        rows.apply(state(1, JobState::Running));
+        let mut event = progress_at(1, 100, 400, None);
+        if let JobEvent::Progress { progress, .. } = &mut event {
+            progress.bytes_per_sec = 2 * 1024 * 1024;
+            progress.eta = Some(Duration::from_secs(20));
+        }
+        rows.apply(event);
+        let shown = rows.rows();
+        assert_eq!(shown[0].progress, "0 / 4 항목 · 남은 시간 약 20초");
+        assert!((shown[0].fraction - 0.25).abs() < 1e-6);
+        assert_eq!(shown[0].speeds, None);
     }
 
     #[test]

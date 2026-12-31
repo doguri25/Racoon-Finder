@@ -31,10 +31,11 @@ use slint::{
 
 use crate::collections::collection_at;
 use crate::controller::{self, Controller};
+use crate::convert::{ConvertAsk, ConvertDraft, ConvertField};
 use crate::dialogs::{
     Confirm, ConflictChoice, ConflictQuestion, Counting, ErrorChoice, ErrorQuestion, Failures,
-    Modal, NameCheck, NameDialog, PasswordDialog, PatternDialog, PreflightQuestion, Recovery,
-    SearchDialog,
+    Modal, NameCheck, NameDialog, PasswordDialog, PasswordFor, PatternDialog, PreflightQuestion,
+    Recovery, SearchDialog,
 };
 use crate::facts::Known;
 use crate::format::{
@@ -71,8 +72,8 @@ use crate::tree::{NodeId, Tree, TreeRowData};
 use crate::windows::WindowId;
 use crate::words;
 use crate::{
-    ColumnView, CompareKeys, CompareWindow, ConfirmView, ConflictView, Crumb, DialogKind,
-    DragPointer, DropAt, DropPlace, DupsKeys, DupsWindow, ErrorView, FactRow, FileRow,
+    ColumnView, CompareKeys, CompareWindow, ConfirmView, ConflictView, ConvertView, Crumb,
+    DialogKind, DragPointer, DropAt, DropPlace, DupsKeys, DupsWindow, ErrorView, FactRow, FileRow,
     FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, ItemMenu, JobGraph, JobRowView,
     JobTray, JobWindow, LinkEntry, MainWindow, MessageView, NameView, NoticeWindow, PackView,
     PaneView, PasswordView, PatternView, PdfKeys, PdfWindow, PhotoKeys, PhotoWindow, PickTarget,
@@ -1233,6 +1234,8 @@ pub struct TreeRows {
     revision: Cell<Option<u64>>,
     /// The group of recent folders the rows hold.
     recent: RefCell<RecentBlock>,
+    /// The top folders of the volumes that are being ejected.
+    ejecting: RefCell<Vec<VPath>>,
     /// Where the group starts among the rows (the row of the tree it lies before), and how many
     /// rows it has (none while it is empty).
     block: Cell<(usize, usize)>,
@@ -1299,15 +1302,14 @@ impl TreeRows {
         let data = tree.rows();
         let mut rows = tree_rows(&data, places);
         {
-            let recent = self.recent.borrow();
-            for (shown, row) in rows.iter_mut().zip(&data) {
-                let gone = row
-                    .root
-                    .and_then(|root| places.get(root))
-                    .is_some_and(|place| {
-                        place.kind.is_favorite() && recent.missing_favorites.contains(&place.path)
-                    });
-                shown.1.dimmed = gone;
+            let (recent, ejecting) = (self.recent.borrow(), self.ejecting.borrow());
+            for ((_, shown), row) in rows.iter_mut().zip(&data) {
+                let Some(place) = row.root.and_then(|root| places.get(root)) else {
+                    continue;
+                };
+                shown.dimmed =
+                    place.kind.is_favorite() && recent.missing_favorites.contains(&place.path);
+                shown.ejecting = shown.ejects && ejecting.contains(&place.path);
             }
         }
         self.hold_recent(&mut rows, recent_slot(&data, places));
@@ -1325,6 +1327,14 @@ impl TreeRows {
     pub fn set_recent(&self, block: RecentBlock) {
         if *self.recent.borrow() != block {
             *self.recent.borrow_mut() = block;
+            self.revision.set(None);
+        }
+    }
+
+    /// Makes the drives at `roots` those that are being ejected, from the next [`TreeRows::sync`] on.
+    pub fn set_ejecting(&self, roots: &[VPath]) {
+        if *self.ejecting.borrow() != roots {
+            *self.ejecting.borrow_mut() = roots.to_vec();
             self.revision.set(None);
         }
     }
@@ -1537,6 +1547,7 @@ pub fn tree_rows(rows: &[TreeRowData], places: &[Place]) -> Vec<(NodeId, TreeRow
                 is_trash: place
                     .is_some_and(|p| p.kind == PlaceKind::Shell(rf_vfs::ShellPlace::Trash)),
                 ejects: place.is_some_and(|place| place.ejects.is_some()),
+                ejecting: false,
                 icon: place
                     .map_or("folder", |place| place_icon(place.kind))
                     .into(),
@@ -1584,6 +1595,7 @@ pub fn found_rows(tree: &Tree, found: &[NodeId]) -> Vec<(NodeId, TreeRow)> {
                 is_collection: false,
                 is_trash: false,
                 ejects: false,
+                ejecting: false,
                 icon: "folder".into(),
                 info: info.into(),
                 fill: 0.0,
@@ -3352,6 +3364,7 @@ pub fn dialog_kind(modal: Option<&Modal>, quitting: bool) -> DialogKind {
         Some(Modal::Preflight(_)) => DialogKind::Preflight,
         Some(Modal::Password(_)) => DialogKind::Password,
         Some(Modal::Pack(_)) => DialogKind::Pack,
+        Some(Modal::Convert(_)) => DialogKind::Convert,
         Some(Modal::Pick(_)) => DialogKind::Pick,
         Some(Modal::Pattern(_)) => DialogKind::Pattern,
         Some(Modal::Search(_)) => DialogKind::Search,
@@ -3760,9 +3773,14 @@ pub fn name_view(dialog: &NameDialog, serial: i32) -> NameView {
 /// The window that asks for the password of an archive (ARC-08). What is typed is not in it.
 pub fn password_view(dialog: &PasswordDialog) -> PasswordView {
     let name = dialog.archive.file_name().unwrap_or_default();
+    let document = matches!(dialog.asks, PasswordFor::Document(_));
     PasswordView {
         serial: dialog.serial,
-        message: words::archive_password(&name.to_string_lossy()).into(),
+        message: if document {
+            words::document_password(&name.to_string_lossy()).into()
+        } else {
+            words::archive_password(&name.to_string_lossy()).into()
+        },
         warning: if dialog.wrong {
             words::error_kind(ErrorKind::PasswordWrong).into()
         } else {
@@ -3770,6 +3788,7 @@ pub fn password_view(dialog: &PasswordDialog) -> PasswordView {
         },
         trying: dialog.trying,
         keep: dialog.keep,
+        once: document,
     }
 }
 
@@ -3867,6 +3886,32 @@ pub fn pack_view(draft: &PackDraft) -> PackView {
         ok_enabled: problem.is_none(),
         problem: problem
             .map(|problem| words::pack_problem(&problem))
+            .unwrap_or_default()
+            .into(),
+    }
+}
+
+/// The window that asks what a way of 바꾸기 needs: its texts, and why its button is off.
+pub fn convert_view(draft: &ConvertDraft) -> ConvertView {
+    let problem = draft.problem();
+    let wrong = problem.filter(|problem| problem.warns());
+    let (lock, shown) = match draft.ask {
+        ConvertAsk::Pages(_) => (false, false),
+        ConvertAsk::Lock { shown, .. } => (true, shown),
+    };
+    ConvertView {
+        serial: draft.serial,
+        items: words::pack_items(&draft.sources).into(),
+        lock,
+        texts: ModelRc::from(ConvertField::ALL.map(|field| SharedString::from(draft.text(field)))),
+        wrong: ModelRc::from(
+            ConvertField::ALL.map(|field| wrong.is_some_and(|wrong| wrong.field() == field)),
+        ),
+        shown,
+        warns: wrong.is_some(),
+        ok_enabled: problem.is_none(),
+        problem: problem
+            .map(words::convert_problem)
             .unwrap_or_default()
             .into(),
     }

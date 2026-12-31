@@ -22,13 +22,14 @@ use rf_jobs::{
 };
 use rf_platform::desktop::AppMenuWords;
 use rf_platform::dnd::DropEffect;
-use rf_platform::eject::EjectError;
+use rf_platform::eject::{EjectError, Ejected};
 use rf_platform::player::NoPlay;
 use rf_platform::shell::App;
 use rf_platform::{KnownFolder, LinkKind};
 use rf_preview::media::{Media, MediaKind};
 use rf_preview::pdf::{NoPage, NoPdf};
 use rf_update::{UpdateError, Version};
+use rf_vfs::convert::NotMade;
 use rf_vfs::{PackFormat, ShellPlace};
 
 mod batch;
@@ -40,6 +41,7 @@ pub use compare::*;
 pub use dups::*;
 
 use crate::collections::{Added, BadName, LONGEST_NAME, MOST_COLLECTIONS, MOST_IN_ALL, MOST_ITEMS};
+use crate::convert::ConvertProblem;
 use crate::format::{
     Rounding, format_moment, format_play_time, format_size, format_size_rounded, grouped,
     short_path, style,
@@ -82,6 +84,8 @@ pub enum JobWork {
     Unpack,
     /// Making an archive (`JobSpec::Pack`).
     Pack,
+    /// Making files of another kind (`JobSpec::Convert`).
+    Convert,
     /// A copy of a file of an archive made for its app to open (`TransferSpec::to_open`).
     Open,
     /// A delete that sends the items to the trash.
@@ -147,6 +151,7 @@ impl JobWork {
             JobKind::Create => JobWork::Create,
             JobKind::Link => JobWork::Link,
             JobKind::Pack => JobWork::Pack,
+            JobKind::Convert => JobWork::Convert,
             JobKind::Sync => JobWork::Sync,
             JobKind::Undo => JobWork::Undo,
             JobKind::Restore => JobWork::Restore,
@@ -154,7 +159,7 @@ impl JobWork {
         }
     }
 
-    /// The work as the messages' `$work` selects it: `copy`, `move`, `unpack`, `pack`, `open`, `trash`,
+    /// The work as the messages' `$work` selects it: `copy`, `move`, `unpack`, `pack`, `convert`, `open`, `trash`,
     /// `delete`, `rename`, `compose`, `create`, `link`, `sync`, `dupes`, `hardlink`,
     /// `restore`, `undo`, `redo`, `other`.
     fn arg(self) -> FluentValue<'static> {
@@ -163,6 +168,7 @@ impl JobWork {
             JobWork::Move => "move",
             JobWork::Unpack => "unpack",
             JobWork::Pack => "pack",
+            JobWork::Convert => "convert",
             JobWork::Open => "open",
             JobWork::Trash => "trash",
             JobWork::Delete => "delete",
@@ -189,6 +195,11 @@ impl JobWork {
         t(key, &all)
     }
 
+    /// Whether it makes files that are the answer to a command: they are chosen in the list then.
+    pub fn makes_files(self) -> bool {
+        matches!(self, JobWork::Unpack | JobWork::Pack | JobWork::Convert)
+    }
+
     /// The name of the work on its own, as a recovered job's line starts: `복사`, `이동`.
     pub fn noun(self) -> &'static str {
         t_static(match self {
@@ -196,6 +207,7 @@ impl JobWork {
             JobWork::Move => "job-noun-move",
             JobWork::Unpack => "job-noun-unpack",
             JobWork::Pack => "job-noun-pack",
+            JobWork::Convert => "job-noun-convert",
             JobWork::Open => "job-noun-open",
             JobWork::Trash => "job-noun-trash",
             JobWork::Delete => "job-noun-delete",
@@ -344,6 +356,55 @@ pub fn pack_problem(problem: &PackProblem) -> String {
     words.to_owned()
 }
 
+/// The notice of 바꾸기 for items that it is not for (they changed since its menu opened).
+pub fn nothing_to_convert() -> &'static str {
+    t_static("convert-nothing")
+}
+
+/// What the name of a file that was made smaller has at its end.
+pub fn name_of_smaller() -> &'static str {
+    t_static("convert-name-smaller")
+}
+
+/// What the name of a table that was written the way Excel reads it right has at its end.
+pub fn name_of_table() -> &'static str {
+    t_static("convert-name-table")
+}
+
+/// What the name of a file made of the pages `pages` of another has at its end.
+pub fn name_of_pages(pages: &str) -> String {
+    t("convert-name-pages", &[("pages", pages.into())])
+}
+
+/// What the name of a file that was locked with a password has at its end, or of one whose password was
+/// taken off.
+pub fn name_of_locked(locked: bool) -> &'static str {
+    if locked {
+        t_static("convert-name-locked")
+    } else {
+        t_static("convert-name-unlocked")
+    }
+}
+
+/// What comes after the name of the first of several files in the name of the one that is made of it and
+/// `others` more.
+pub fn name_of_more(others: usize) -> String {
+    t("convert-name-more", &[("count", others.into())])
+}
+
+/// Why the window that asks for pages or a password cannot start its job yet.
+pub fn convert_problem(problem: ConvertProblem) -> String {
+    if let Some(problem) = problem.of_pack() {
+        return pack_problem(&problem);
+    }
+    match problem {
+        ConvertProblem::NoPages => t_static("convert-wrong-no-pages"),
+        ConvertProblem::NoPassword => t_static("convert-wrong-no-password"),
+        _ => t_static("convert-wrong-pages"),
+    }
+    .to_owned()
+}
+
 /// Why that window offers no choice of how small for `format`; empty when it does.
 pub fn pack_no_strength(format: PackFormat) -> &'static str {
     match format {
@@ -479,6 +540,11 @@ pub fn archive_vanished(name: &str, to_parent: bool) -> String {
 /// What the window that asks for the password of the archive `name` is about.
 pub fn archive_password(name: &str) -> String {
     t("archive-password", &[("name", name.into())])
+}
+
+/// The same of a document that 바꾸기 reads.
+pub fn document_password(name: &str) -> String {
+    t("document-password", &[("name", name.into())])
 }
 
 /// The notice when a command would change an archive whose list is still being read: whether it
@@ -1107,6 +1173,7 @@ pub fn failure_reason(reason: &FailureReason) -> String {
         FailureReason::LinkNotLocal => "failure-link-not-local",
         FailureReason::LinkNeedsPrivilege => "failure-link-needs-privilege",
         FailureReason::LinkTargetMissing => "failure-link-target-missing",
+        FailureReason::PartlyConverted => "failure-convert-partly",
         FailureReason::ChangedSinceLinked => "failure-changed-since-linked",
         FailureReason::LeftAside => "failure-left-aside",
         FailureReason::TempLeftBehind => "failure-temp-left-behind",
@@ -1114,12 +1181,32 @@ pub fn failure_reason(reason: &FailureReason) -> String {
         FailureReason::OriginalFolderGone => "failure-original-folder-gone",
         FailureReason::LeftTheTrash => "failure-left-the-trash",
         FailureReason::RestoreNeverReplaces => "failure-restore-never-replaces",
+        FailureReason::NotConverted(why) => not_made(why),
         FailureReason::Issue(issue) => {
             return issue_and(issue, refused_because(issue));
         }
         _ => "failure-unknown",
     })
     .to_owned()
+}
+
+/// Why a file was not made into another kind (CONV): the message's key. A refusal of the disk and a
+/// cancel are told as those of any job are, and never come as this.
+fn not_made(why: &NotMade) -> &'static str {
+    match why {
+        NotMade::Broken => "failure-convert-broken",
+        NotMade::TooLarge => "failure-convert-too-large",
+        NotMade::TooMuch => "failure-convert-too-much",
+        NotMade::Password => "failure-convert-password",
+        NotMade::Locked => "failure-convert-locked",
+        NotMade::Nothing => "failure-convert-nothing",
+        NotMade::NotSmaller => "failure-convert-not-smaller",
+        NotMade::NoCodec => "failure-convert-no-codec",
+        NotMade::NoFont => "failure-convert-no-font",
+        NotMade::NoValues => "failure-convert-no-values",
+        NotMade::NoProgram => "failure-convert-no-program",
+        NotMade::Io { .. } | NotMade::Cancelled => "failure-unknown",
+    }
 }
 
 /// The [`issue_kind`] fact of `issue`, then what it meant (`consequence`), as one line.
@@ -1795,8 +1882,8 @@ pub fn journal_error() -> &'static str {
 
 /// What the job panel shows under a job's bar: `3 / 12 항목 · 48 MB/s · 남은 시간 약 20초 ·
 /// 대기 중인 작업 1개`. Each part shows only when it is known: the items once the plan has
-/// counted them, the speed once it is measured, the time left once the speed is, and the
-/// queue when jobs wait in it.
+/// counted them, the speed once it is measured (never, of a job whose speed tells nobody
+/// anything), the time left, and the queue when jobs wait in it.
 pub fn job_progress(
     done_items: u64,
     total_items: u64,
@@ -1819,9 +1906,9 @@ pub fn job_progress(
             "job-speed",
             &[("speed", format_size(bytes_per_sec).into())],
         ));
-        if let Some(eta) = eta.filter(|eta| !eta.is_zero()) {
-            parts.push(time_left(eta));
-        }
+    }
+    if let Some(eta) = eta.filter(|eta| !eta.is_zero()) {
+        parts.push(time_left(eta));
     }
     if queued > 0 {
         parts.push(t("job-progress-queued", &[("count", count(queued))]));
@@ -2166,6 +2253,7 @@ fn detail(spec: &JobSpec, folder: impl Fn(&VPath) -> String) -> String {
             let names: Vec<&VPath> = pack.sources.iter().collect();
             format!("{} → {}", items_named(&names), folder(&pack.target))
         }
+        JobSpec::Convert(convert) => items_named(&convert.sources.iter().collect::<Vec<_>>()),
         // The two folders, and which way it goes.
         JobSpec::Sync(sync) => {
             let made = sync.work.copies.iter().map(|copy| &copy.to);
@@ -2334,9 +2422,28 @@ pub fn eject_under_way() -> &'static str {
     t_static("eject-under-way")
 }
 
-/// The drive `name` has been ejected.
-pub fn eject_done(name: &str) -> String {
-    t("eject-done", &[("name", name.into())])
+/// The drive `name` is being ejected: what waits is written to it, so that it is not to be unplugged.
+pub fn eject_going(name: &str) -> String {
+    t("eject-going", &[("name", name.into())])
+}
+
+/// The drive `name` stays, for this app was started from it.
+pub fn eject_runs_here(name: &str) -> String {
+    t("eject-runs-here", &[("name", name.into())])
+}
+
+/// The drive `name` has been ejected, and what the user can do with it now.
+pub fn eject_done(name: &str, ejected: Ejected) -> String {
+    let done = match ejected {
+        Ejected::Free => "eject-done",
+        Ejected::Unmounted => "eject-gone",
+    };
+    t(done, &[("name", name.into())])
+}
+
+/// Nobody knows whether all is written to the drive `name`, whose ejection has no answer.
+pub fn eject_unfinished(name: &str) -> String {
+    t("eject-unfinished", &[("name", name.into())])
 }
 
 /// Why the drive `name` was not ejected.
@@ -2347,6 +2454,8 @@ pub fn eject_failed(name: &str, error: &EjectError) -> String {
             t("eject-in-use-by", &[name, ("program", program.into())])
         }
         EjectError::InUse { by: None } => t("eject-in-use", &[name]),
+        EjectError::Stays => t("eject-stays", &[name]),
+        EjectError::Unfinished => t("eject-unfinished", &[name]),
         EjectError::Other(error) => {
             let kind = rf_core::error::io_kind(error.kind());
             t("eject-failed", &[name, ("reason", error_kind(kind).into())])
@@ -2507,6 +2616,7 @@ pub fn undone(record: &UndoRecord) -> String {
             CopiedBy::Copy => JobWork::Copy,
             CopiedBy::Unpack => JobWork::Unpack,
             CopiedBy::Pack => JobWork::Pack,
+            CopiedBy::Convert => JobWork::Convert,
         },
         UndoRecord::Moved { .. } => JobWork::Move,
         UndoRecord::Trashed { .. } => JobWork::Trash,
@@ -2601,20 +2711,20 @@ pub fn failure_line(failure: &ItemFailure) -> String {
     }
 }
 
+/// The name of a file that a job made at `path`, or all of the path when no pane shows its folder.
+fn named(path: &VPath, shown: bool) -> String {
+    if shown {
+        name_of(path)
+    } else {
+        path.to_string()
+    }
+}
+
 /// The notice of an archive that a job made: its name, with its folder unless that is `shown`, and how
 /// many items are not in it.
 pub fn packed(outputs: &[VPath], left_out: usize, shown: bool) -> String {
-    let named = |path: &VPath| {
-        if shown {
-            name_of(path)
-        } else {
-            path.to_string()
-        }
-    };
-    let name = (
-        "name",
-        outputs.first().map(named).unwrap_or_default().into(),
-    );
+    let first = outputs.first().map(|path| named(path, shown));
+    let name = ("name", first.unwrap_or_default().into());
     match outputs.len() {
         _ if left_out > 0 => t("job-packed-without", &[("count", count(left_out)), name]),
         0 | 1 => t("job-packed", &[name]),
@@ -2629,6 +2739,50 @@ pub fn pack_refused(failure: &ItemFailure) -> String {
         "job-pack-refused",
         &[("reason", item_failure(failure).into())],
     )
+}
+
+/// The notice of the files that a job made of `sources` files (CONV), and how many of these
+/// (`failures`) it could not: `만들었습니다: 보고서.pdf`, with its folder unless that is `shown`. When it
+/// made none, why, of one; `None` when there are several reasons, which the list tells. Of `partly`
+/// sources something is not in what was made.
+pub fn converted(
+    outputs: &[VPath],
+    failures: &[&ItemFailure],
+    sources: usize,
+    partly: usize,
+    shown: bool,
+) -> Option<String> {
+    let made = ("count", count(outputs.len()));
+    Some(match (outputs, failures) {
+        ([], [one]) => {
+            let why = item_failure(one);
+            let why = match &one.source {
+                Some(source) if sources > 1 => format!("{}: {why}", name_of(source)),
+                _ => why,
+            };
+            t("job-convert-refused", &[("reason", why.into())])
+        }
+        ([], _) => return None,
+        ([one], []) if partly > 0 => t(
+            "job-converted-partly",
+            &[("name", named(one, shown).into())],
+        ),
+        ([one], []) => t("job-converted", &[("name", named(one, shown).into())]),
+        (_, []) if partly > 0 => t(
+            "job-converted-many-partly",
+            &[made, ("partly", count(partly))],
+        ),
+        (_, []) => t("job-converted-many", &[made]),
+        _ => t(
+            "job-converted-without",
+            &[made, ("failed", count(failures.len()))],
+        ),
+    })
+}
+
+/// The title of the window of items that were made without something of their sources.
+pub fn partly_title() -> &'static str {
+    t_static("job-partly-title")
 }
 
 /// The title of the window of failed items.
@@ -2761,12 +2915,7 @@ pub fn history_action(record: &UndoRecord, redo: bool) -> String {
                 .first()
                 .map(|item| folder_of(&item.path))
                 .unwrap_or_default();
-            let head = t_static(match by {
-                CopiedBy::Copy => "history-copy",
-                CopiedBy::Unpack => "history-unpack",
-                CopiedBy::Pack => "history-pack",
-            });
-            put(head, format!("{} → {into}", items(&made)))
+            put(copied_by(*by), format!("{} → {into}", items(&made)))
         }
         (UndoRecord::Copied { created, .. }, true) => put(
             t_static("history-to-trash"),
@@ -2803,6 +2952,16 @@ pub fn history_action(record: &UndoRecord, redo: bool) -> String {
         // A record added after this was written.
         _ => t_static("history-other").to_owned(),
     }
+}
+
+/// What the row of a record that `by` left begins with.
+fn copied_by(by: CopiedBy) -> &'static str {
+    t_static(match by {
+        CopiedBy::Copy => "history-copy",
+        CopiedBy::Unpack => "history-unpack",
+        CopiedBy::Pack => "history-pack",
+        CopiedBy::Convert => "history-convert",
+    })
 }
 
 /// What the row of a record that `by` left begins with.
@@ -6066,11 +6225,12 @@ mod tests {
         }
     }
 
-    const WORKS: [JobWork; 17] = [
+    const WORKS: [JobWork; 18] = [
         JobWork::Copy,
         JobWork::Move,
         JobWork::Unpack,
         JobWork::Pack,
+        JobWork::Convert,
         JobWork::Link,
         JobWork::Trash,
         JobWork::Delete,
@@ -6208,9 +6368,13 @@ mod tests {
             job_progress(3, 12, 48 * 1024 * 1024, Some(Duration::from_secs(20)), 1),
             "3 / 12 항목 · 48 MB/s · 남은 시간 약 20초 · 대기 중인 작업 1개"
         );
-        // Before the speed is measured there is no time left either.
+        // One that has no speed to tell can still say how long it takes.
         assert_eq!(
             job_progress(0, 12, 0, Some(Duration::from_secs(20)), 0),
+            "0 / 12 항목 · 남은 시간 약 20초"
+        );
+        assert_eq!(
+            job_progress(0, 12, 0, Some(Duration::ZERO), 0),
             "0 / 12 항목"
         );
         assert_eq!(job_progress(0, 0, 0, None, 2), "대기 중인 작업 2개");

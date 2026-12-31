@@ -7,7 +7,7 @@ use std::time::Instant;
 use rf_core::{Os, VPath};
 use rf_jobs::{JobId, JobSpec, TransferMode, TransferOptions, TransferSpec, UndoRecord};
 use rf_platform::DiskId;
-use rf_platform::eject::EjectError;
+use rf_platform::eject::{EjectError, Ejected};
 use rf_vfs::{NameFolding, ShellPlace};
 
 use super::deep::{a_file, found, run};
@@ -309,9 +309,8 @@ fn the_tabs_go_home_once_the_drive_went() {
     // It did not go: everything is where it was, and it can be asked for again.
     let it = std::slice::from_ref(&usb);
     state.let_go_of(it);
-    let row = tree_row(&state, &usb);
-    assert_eq!(state.eject_tree_row(LEFT, row), [], "it is being ejected");
     assert_eq!(state.ejected(it, &[]), []);
+    let row = tree_row(&state, &usb);
     assert_eq!(places(&state), before);
     assert_eq!(state.eject_tree_row(LEFT, row), [ejects("USB", "usb")]);
 
@@ -370,7 +369,116 @@ fn the_answer_says_which_program_holds_the_drive() {
     );
     let late = EjectError::Other(std::io::ErrorKind::TimedOut.into());
     assert!(said(&mut state, late).starts_with("‘USB’을(를) 꺼내지 못했습니다: "));
-    let effects = state.eject_said("USB", Ok(()));
-    let [(_, text, ..)] = toasts(&effects).try_into().expect("one toast");
-    assert_eq!(text, "‘USB’을(를) 꺼냈습니다");
+    assert_eq!(
+        said(&mut state, EjectError::Stays),
+        "‘USB’을(를) 꺼내지 못했습니다: 드라이브가 디스크를 내놓지 않았습니다"
+    );
+    for (ejected, says) in [
+        (Ejected::Free, "‘USB’을(를) 꺼냈으니 이제 빼도 됩니다"),
+        // An image, or a share: nothing that could be unplugged.
+        (Ejected::Unmounted, "‘USB’을(를) 꺼냈습니다"),
+    ] {
+        let effects = state.eject_said("USB", Ok(ejected));
+        let [(_, text, ..)] = toasts(&effects).try_into().expect("one toast");
+        assert_eq!(text, says);
+    }
+}
+
+/// The one note that stays among `effects`: its token and what it says.
+fn note(effects: &[Effect]) -> (u64, String) {
+    let [Effect::Busy { token, text }] = effects else {
+        panic!("a note that stays: {effects:?}");
+    };
+    (*token, text.clone())
+}
+
+#[test]
+fn a_drive_that_takes_long_says_that_it_is_going() {
+    const GOING: &str = "‘USB’을(를) 꺼내는 중이니 아직 빼지 마세요";
+    let mut state = with_drives();
+    let usb = [folder("usb")];
+    let row = tree_row(&state, &usb[0]);
+    // It went before the note was due.
+    assert_eq!(state.eject_goes_on(&usb, "USB"), []);
+    assert_eq!(state.ejecting(), []);
+
+    state.let_go_of(&usb);
+    assert_eq!(state.ejecting(), usb);
+    let (token, text) = note(&state.eject_goes_on(&usb, "USB"));
+    assert_eq!(text, GOING);
+    // It says itself again in another language, and goes with the answer.
+    let again = Effect::Busy {
+        token,
+        text: GOING.to_owned(),
+    };
+    assert!(state.reword().contains(&again));
+    assert_eq!(state.ejected(&[folder("card")], &[]), []);
+    assert_eq!(state.ejected(&usb, &[]), [Effect::NotBusy(token)]);
+    assert_eq!(state.ejected(&usb, &[]), []);
+
+    // Whoever asks a second time is told, by the button or the menu, also when the note was closed.
+    state.let_go_of(&usb);
+    let (first, _) = note(&state.eject_goes_on(&usb, "USB"));
+    state.toast_closed(first);
+    assert!(
+        !state
+            .reword()
+            .iter()
+            .any(|effect| matches!(effect, Effect::Busy { .. }))
+    );
+    let (second, text) = note(&state.eject_tree_row(LEFT, row));
+    assert_eq!(text, GOING);
+    assert_ne!(first, second);
+    state.row_menu(LEFT, 1);
+    let (third, text) = note(&state.eject_chosen());
+    assert_eq!(text, GOING);
+    assert_eq!(state.ejected(&usb, &usb), [Effect::NotBusy(third)]);
+}
+
+/// The system does not say that it has written all: that stays until the user closes it.
+#[test]
+fn a_drive_that_may_still_be_written_to_is_not_to_be_unplugged() {
+    let mut state = with_drives();
+    let usb = [folder("usb")];
+    state.let_go_of(&usb);
+    let (going, _) = note(&state.eject_goes_on(&usb, "USB"));
+    assert_eq!(state.ejected(&usb, &usb), [Effect::NotBusy(going)]);
+    let (token, text) = note(&state.eject_said("USB", Err(EjectError::Unfinished)));
+    let says = "‘USB’에 파일을 다 썼는지 확인하지 못했으니 아직 빼지 마세요";
+    assert_eq!(text, says);
+    let again = Effect::Busy { token, text };
+    assert!(state.reword().contains(&again));
+    // The next answer takes its place, and another language does not bring it back.
+    state.eject_said("USB", Ok(Ejected::Free));
+    assert!(!state.reword().contains(&again));
+}
+
+#[test]
+fn a_volume_that_the_list_does_not_know_is_named_too() {
+    let state = with_drives();
+    assert_eq!(state.eject_name("USB", &[]), "USB");
+    let more = [folder("card"), folder("새 볼륨")];
+    assert_eq!(state.eject_name("USB", &more), "USB, 카드, 새 볼륨");
+}
+
+#[test]
+fn the_drive_that_the_app_runs_from_stays() {
+    let program = std::env::current_exe().expect("the test's own program");
+    let folder_of = VPath::local(program.parent().expect("a folder")).expect("a local path");
+    let mut state = with_drives();
+    let [computer, _] = shell_places();
+    state.set_places(&[
+        computer,
+        Place {
+            path: folder_of.clone(),
+            ..drive("앱", "app", Some("disk 6"))
+        },
+    ]);
+    let row = tree_row(&state, &folder_of);
+    let said = "이 앱이 ‘앱’에서 실행되고 있어 꺼낼 수 없습니다";
+    assert_eq!(
+        state.eject_tree_row(LEFT, row),
+        [Effect::Notice(said.to_owned())]
+    );
+    assert_eq!(state.eject_waits(&[folder("usb")], "USB"), None);
 }

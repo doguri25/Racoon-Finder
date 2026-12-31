@@ -25,6 +25,7 @@ use rf_vfs::TrashItem;
 
 use crate::batch::Batch;
 use crate::collections::{BadName, Kept};
+use crate::convert::ConvertDraft;
 use crate::i18n::Spoken;
 use crate::pack::PackDraft;
 use crate::pick::Picker;
@@ -51,6 +52,8 @@ pub enum Modal {
     Password(PasswordDialog),
     /// What to make an archive as (압축하기…, ARC-03).
     Pack(Box<PackDraft>),
+    /// The pages or the password that a way of 바꾸기 needs (CONV).
+    Convert(Box<ConvertDraft>),
     /// Where to copy or move the items to (PICK).
     Pick(Box<Picker>),
     /// Which rows to select by a pattern of their names (NAV-15).
@@ -79,6 +82,7 @@ impl Modal {
             | Modal::Preflight(_)
             | Modal::Password(_)
             | Modal::Pack(_)
+            | Modal::Convert(_)
             | Modal::Pick(_)
             | Modal::Pattern(_)
             | Modal::Search(_)
@@ -94,7 +98,7 @@ impl Modal {
             Modal::Error(question) => Some(question.id),
             Modal::Preflight(question) => Some(question.id),
             Modal::Password(dialog) => match dialog.asks {
-                PasswordFor::Job(id) => Some(id),
+                PasswordFor::Job(id) | PasswordFor::Document(id) => Some(id),
                 PasswordFor::List(_) | PasswordFor::Unpack { .. } => None,
             },
             Modal::Name(_)
@@ -102,6 +106,7 @@ impl Modal {
             | Modal::Failures(_)
             | Modal::Recovery(_)
             | Modal::Pack(_)
+            | Modal::Convert(_)
             | Modal::Pick(_)
             | Modal::Pattern(_)
             | Modal::Search(_)
@@ -115,7 +120,7 @@ impl Modal {
 /// it is told once, with 확인.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PasswordDialog {
-    /// The archive's file.
+    /// The archive's file, or the document's.
     pub archive: VPath,
     pub asks: PasswordFor,
     /// The one given just before was wrong.
@@ -135,6 +140,9 @@ pub enum PasswordFor {
     List(VPath),
     /// A job, with this question.
     Job(QuestionId),
+    /// A job that reads a document (바꾸기, CONV), with this question: it alone has the password, which
+    /// is not kept.
+    Document(QuestionId),
     /// The look into archives to unpack, `asked` for, before the job: the list at `path` is locked.
     Unpack { path: VPath, asked: Unpack },
 }

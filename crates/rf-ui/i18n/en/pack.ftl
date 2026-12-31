@@ -13,6 +13,19 @@ pack-nothing = Select the items to pack
 
 ## Why the window cannot make its archive yet, in one line above the buttons.
 
+# Convert (CONV): with nothing to convert, and why the button of the window that asks for pages or a password is off.
+convert-nothing = Select files that can be converted
+convert-wrong-no-pages = Enter the pages to extract
+convert-wrong-pages = Enter pages like ‘1-3, 5’
+convert-wrong-no-password = Enter the password to lock with
+# What a converted file's name has after the name of the original, before its ending: “Report_pages 1-3,5.pdf”,
+# “Photo and 4 more.pdf”. $pages: the pages as they were typed, $count: how many files besides the first.
+convert-name-smaller = _smaller
+convert-name-table = _Excel
+convert-name-pages = _pages { $pages }
+convert-name-locked = _locked
+convert-name-unlocked = _unlocked
+convert-name-more = and { $count } more
 pack-wrong-no-name = Enter a name for the archive
 # When an archive that the last run didn't finish is made again. Its password is written nowhere.
 pack-wrong-no-password = This archive was to have a password, so enter it again

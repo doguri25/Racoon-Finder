@@ -184,6 +184,7 @@ shell-blocked =
         [flat_view] show everything below
         [search] search
         [pack] pack
+        [convert] convert
         [collect] add to a collection
        *[favorite] add to Favorites
     } in { $place ->
@@ -199,6 +200,7 @@ shell-blocked =
             [share] Copy it to a folder first.
             [link] Copy it to a folder first.
             [pack] Copy it to a folder first.
+            [convert] Copy it to a folder first.
             [collect] Copy it to a folder first.
            *[other] Only the inside of a ZIP or 7z in a folder, not split, can be changed.
         }
@@ -262,11 +264,20 @@ copy-kept-copy-changed = Not deleted: the copy has changed
 copy-kept-copy-missing = The copy is already gone
 copy-kept-copy-unknown = Not deleted: the copy couldn't be checked
 
-## Eject (an external disk of This PC and of the sidebar, macOS). $name: the disk's name, $program: the name of the program that uses it, $reason: why (errors.ftl).
+## Eject (an external disk, a memory card or a disk image of This PC and of the sidebar). $name: the disk's name, $program: the name of the program that uses it, $reason: why (errors.ftl).
 
 eject-after-job = “{ $name }” can be ejected once the job that uses its files has finished
 eject-under-way = The job didn't start because its disk is being ejected
-eject-done = “{ $name }” was ejected
+# While ejecting takes its time, and when a disk that is being ejected is to be ejected again.
+eject-going = “{ $name }” is being ejected, so don't remove it yet
+# The app was started from that disk.
+eject-runs-here = “{ $name }” can't be ejected while this app is running from it
+eject-done = “{ $name }” was ejected and can be removed now
+# What there is nothing to remove of: a disk image, a shared folder of another computer.
+eject-gone = “{ $name }” was ejected
 eject-in-use-by = Couldn't eject “{ $name }”: { $program } is using it
 eject-in-use = Couldn't eject “{ $name }”: another program is using it
+eject-stays = Couldn't eject “{ $name }”: the drive didn't let go of the disk
+# The system hasn't said that it is done, and may still be writing.
+eject-unfinished = Couldn't check that everything was written to “{ $name }”, so don't remove it yet
 eject-failed = Couldn't eject “{ $name }”: { $reason }

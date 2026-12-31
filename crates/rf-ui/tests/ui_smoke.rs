@@ -9,7 +9,7 @@ use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot};
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
 use rf_core::{Cloud, Entry, EntryKind, Facts, Missing, Moment, Os, Tag, TagColor, VPath};
 use rf_platform::shell::WindowPoint;
-use rf_platform::{DiskSpace, KnownFolder};
+use rf_platform::{DiskId, DiskSpace, KnownFolder};
 use rf_ui::batch::{Batch, BatchModels, Chosen, Look, Planned, RuleKind, plan};
 use rf_ui::facts::{Known, Stamp, Told};
 use rf_ui::i18n::{Lang, Localizer, OS_ARG, os_arg};
@@ -29,14 +29,14 @@ use rf_ui::tree::Tree;
 use rf_ui::ui_bridge::{self, FileRows, PaneModels, RecentBlock, RecentFolder, RowSlot, TreeRows};
 use rf_ui::{
     CompareChoice, CompareDoes, CompareKind, CompareRow, CompareSign, CompareWindow, ConfirmView,
-    ConflictView, DialogKind, DocumentPlace, DragPointer, DropPlace, DupsChoice, DupsKeys, DupsRow,
-    DupsWindow, ErrorView, FactRow, FileRow, FolderMenuRow, FolderMenuView, HashRowView,
-    HistoryRowView, IconLines, ItemMenu, JobGraph, JobRowView, LinkEntry, MainWindow, MenuPlace,
-    MessageView, NameView, PackView, PaneView, PasswordView, PatternView, PdfArea, PdfHeadingView,
-    PdfPageView, PdfPicture, PdfSmallView, PdfWindow, PhotoAct, PhotoFact, PhotoWindow, PickTarget,
-    PickView, Playback, PlayerView, PreflightView, PreviewKind, PreviewLine, PreviewView,
-    PropertiesView, RecentRowView, RecoveryView, SearchView, StatusFit, TextLineView, TextWindow,
-    Theme, VisitEntry,
+    ConflictView, ConvertView, DialogKind, DocumentPlace, DragPointer, DropPlace, DupsChoice,
+    DupsKeys, DupsRow, DupsWindow, ErrorView, FactRow, FileRow, FolderMenuRow, FolderMenuView,
+    HashRowView, HistoryRowView, IconLines, ItemMenu, JobGraph, JobRowView, LinkEntry, MainWindow,
+    MenuPlace, MessageView, NameView, PackView, PaneView, PasswordView, PatternView, PdfArea,
+    PdfHeadingView, PdfPageView, PdfPicture, PdfSmallView, PdfWindow, PhotoAct, PhotoFact,
+    PhotoWindow, PickTarget, PickView, Playback, PlayerView, PreflightView, PreviewKind,
+    PreviewLine, PreviewView, PropertiesView, RecentRowView, RecoveryView, SearchView, StatusFit,
+    TextLineView, TextWindow, Theme, VisitEntry,
 };
 use rf_vfs::VisibilityFilter;
 use slint::language::DragAction;
@@ -3062,6 +3062,7 @@ fn the_password_window_gives_what_was_typed_and_whether_to_keep_it() {
             warning: warning.into(),
             trying,
             keep: true,
+            once: false,
         });
         window.set_dialog(DialogKind::Password);
         slint::platform::update_timers_and_animations();
@@ -11047,6 +11048,91 @@ fn the_sidebar_s_menus_show_where_the_right_press_was_and_say_what_was_chosen() 
     assert_eq!(calls.take(), ["blank 0 add-current"]);
 }
 
+/// A drive that the user takes away has a button at the end of its row, which does what 꺼내기 of the
+/// row's menu does, and nothing that a click on the row does; the row's name ends before it. A right
+/// press on the button is one on the row. No other row has one.
+#[test]
+fn a_drive_that_is_taken_away_has_a_button_for_it_in_its_row() {
+    use slint::platform::PointerEventButton;
+    const LONG: &str = "여행 사진과 영상을 모아 둔 아주 긴 이름의 외장 디스크";
+
+    let (window, _calls, tree_rows) = drop_window();
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_row_command(move |tree, i, name| record.note(format!("row {tree} {i} {name}")));
+    let record = calls.clone();
+    window.on_tree_clicked(move |tree, i| record.note(format!("clicked {tree} {i}")));
+    let buttons = || labelled(&window, "꺼내기", AccessibleRole::Button);
+    let (mut state, mut places) = favorites_state();
+    tree_rows.sync(state.tree(), state.places());
+    assert!(buttons().is_empty());
+    let name_of = |label: &str| {
+        let row = labelled(&window, label, AccessibleRole::ListItem).remove(0);
+        let at = centre(&row).y;
+        ElementHandle::find_by_element_id(&window, "TreeItem::name")
+            .find(|name| (centre(name).y - at).abs() < row.size().height / 2.0)
+            .expect("the name of the row")
+    };
+    let wide = name_of("USB").size().width;
+
+    places[3].label = LONG.to_owned();
+    places[3].ejects = Some(DiskId::new("8:1"));
+    state.set_places(&places);
+    tree_rows.sync(state.tree(), state.places());
+    assert_eq!(buttons().len(), 1);
+    let button = buttons().remove(0);
+    let row = labelled(&window, LONG, AccessibleRole::ListItem).remove(0);
+    let end_of = |element: &ElementHandle| element.absolute_position().x + element.size().width;
+    assert!(button.absolute_position().y >= row.absolute_position().y);
+    assert!(end_of(&button) <= end_of(&row));
+    let name = name_of(LONG);
+    assert!(name.size().width < wide, "{} {wide}", name.size().width);
+    assert!(end_of(&name) <= button.absolute_position().x);
+
+    // Its place in the list: 홈 0, 문서 1, 디스크 2.
+    button_at(&window, centre(&button), PointerEventButton::Left);
+    assert_eq!(calls.take(), ["row 0 3 eject"]);
+    button.invoke_accessible_default_action();
+    assert_eq!(calls.take(), ["row 0 3 eject"]);
+    button_at(&window, centre(&row), PointerEventButton::Left);
+    assert_eq!(calls.take(), ["clicked 0 3"]);
+    button_at(&window, centre(&button), PointerEventButton::Right);
+    assert_eq!(shown_menu(&window).as_deref(), Some("사이드바 폴더 메뉴"));
+    choose_item(&window, "꺼내기");
+    assert_eq!(calls.take(), ["row 0 3 eject"]);
+
+    // While it goes the button says so, and a press on it is still one: it is answered.
+    tree_rows.set_ejecting(std::slice::from_ref(&places[3].path));
+    tree_rows.sync(state.tree(), state.places());
+    assert!(buttons().is_empty());
+    let going = labelled(&window, "꺼내는 중", AccessibleRole::Button);
+    assert_eq!(going.len(), 1);
+    button_at(&window, centre(&going[0]), PointerEventButton::Left);
+    assert_eq!(calls.take(), ["row 0 3 eject"]);
+    tree_rows.set_ejecting(&[]);
+    tree_rows.sync(state.tree(), state.places());
+    assert_eq!(buttons().len(), 1);
+}
+
+/// The folder picker only chooses: a drive there has no button that takes it out.
+#[test]
+fn the_picker_s_tree_takes_no_drive_out() {
+    let window = window();
+    let drive = rf_ui::TreeRow {
+        label: "USB".into(),
+        is_drive: true,
+        ejects: true,
+        ..rf_ui::TreeRow::default()
+    };
+    window.set_pick_view(PickView {
+        tree: ModelRc::new(slint::VecModel::from(vec![drive])),
+        ..pick_view()
+    });
+    window.set_dialog(DialogKind::Pick);
+    assert_eq!(labelled(&window, "USB", AccessibleRole::ListItem).len(), 1);
+    assert!(labelled(&window, "꺼내기", AccessibleRole::Button).is_empty());
+}
+
 /// What an empty collection says is read whole in a narrow pane.
 #[test]
 fn the_text_of_an_empty_collection_takes_the_lines_it_needs() {
@@ -16452,6 +16538,145 @@ fn the_menu_the_app_draws_stays_inside_the_window() {
         press(&window, Key::Escape);
     }
     assert!(menu_panels(&window).is_empty());
+}
+
+/// A window that notes each call of the window of 바꾸기 (CONV).
+fn convert_window() -> (MainWindow, Calls) {
+    let window = window();
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_convert_edited(move |field, text| record.note(format!("{field}: {text}")));
+    let record = calls.clone();
+    window.on_convert_shown(move |on| record.note(format!("shown {on}")));
+    let record = calls.clone();
+    window.on_convert_accepted(move || record.note("accepted"));
+    let record = calls.clone();
+    window.on_dialog_cancelled(move || record.note("cancelled"));
+    (window, calls)
+}
+
+/// Opens the window of 바꾸기 that asks for a password (`lock`) or for pages, with `texts` in its fields.
+fn ask_to_convert(window: &MainWindow, lock: bool, texts: [&str; 2], shown: bool) {
+    window.set_dialog(DialogKind::None);
+    slint::platform::update_timers_and_animations();
+    window.set_convert_view(ConvertView {
+        serial: window.get_convert_view().serial + 1,
+        items: "문서.pdf".into(),
+        lock,
+        texts: ModelRc::from(texts.map(SharedString::from)),
+        wrong: ModelRc::from([false; 2]),
+        shown,
+        ok_enabled: true,
+        ..ConvertView::default()
+    });
+    window.set_dialog(DialogKind::Convert);
+    slint::platform::update_timers_and_animations();
+}
+
+/// The window of 바꾸기 by the keys alone: Tab goes round what shows, and what the pages have no use for
+/// is passed by.
+#[test]
+fn the_convert_window_is_filled_by_the_keys() {
+    let (window, calls) = convert_window();
+    ask_to_convert(&window, false, ["1", ""], false);
+    let tab = |window: &MainWindow| {
+        press(window, Key::Tab);
+        slint::platform::update_timers_and_animations();
+    };
+    chord(&window, &["2"]);
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["0: 2", "accepted"]);
+    for call in ["cancelled", "accepted"] {
+        tab(&window);
+        press(&window, Key::Return);
+        assert_eq!(calls.take(), [call]);
+    }
+    tab(&window);
+    chord(&window, &["3"]);
+    press(&window, Key::Escape);
+    assert_eq!(calls.take(), ["0: 3", "cancelled"]);
+
+    ask_to_convert(&window, true, ["", ""], false);
+    chord(&window, &["a"]);
+    tab(&window);
+    chord(&window, &["b"]);
+    tab(&window);
+    chord(&window, &[" "]);
+    assert_eq!(calls.take(), ["0: a", "1: b", "shown true"]);
+    for call in ["cancelled", "accepted"] {
+        tab(&window);
+        press(&window, Key::Return);
+        assert_eq!(calls.take(), [call]);
+    }
+}
+
+/// The window of 바꾸기 fits the smallest window, shows only the fields it asks for, and a password as
+/// dots, to a screen reader too, until 암호 표시.
+#[test]
+fn the_convert_window_shows_what_it_asks_for() {
+    let field = |window: &MainWindow, label: &str| {
+        ElementHandle::find_by_accessible_label(window, label)
+            .find(|field| field.accessible_role() == Some(AccessibleRole::TextInput))
+    };
+    let said = |window: &MainWindow, label: &str| {
+        let value = field(window, label).and_then(|field| field.accessible_value());
+        value.map(|value| value.to_string())
+    };
+    let (window, _calls) = convert_window();
+    window.window().set_size(LogicalSize::new(900.0, 560.0));
+    ask_to_convert(&window, false, ["1-3", ""], false);
+    assert_eq!(said(&window, "쪽").as_deref(), Some("1-3"));
+    let gone = field(&window, "암호 확인");
+    assert!(gone.is_none_or(|field| field.size().height == 0.0 || field.size().width == 0.0));
+    for (shown, dots) in [(false, true), (true, false)] {
+        ask_to_convert(&window, true, ["secret", "secret"], shown);
+        for label in ["암호", "암호 확인"] {
+            let value = said(&window, label).expect("a value");
+            assert_eq!(!value.contains("secret"), dots, "{label}: {value}");
+            let field = field(&window, label).expect("the field");
+            let (at, size) = (field.absolute_position(), field.size());
+            assert!(at.x > 0.0 && at.x + size.width < 900.0 && size.width > 200.0);
+            assert!(at.y > 0.0 && at.y + size.height < 560.0 && size.height > 20.0);
+        }
+    }
+}
+
+/// The password of a document is for this once: the window has no 앱을 끝낼 때까지 기억, and Tab passes by
+/// where it is otherwise.
+#[test]
+fn the_password_of_a_document_is_not_kept() {
+    let window = window();
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_password_given(move |text, keep| record.note(format!("{text} {keep}")));
+    let record = calls.clone();
+    window.on_dialog_cancelled(move || record.note("cancelled"));
+    window.set_password_view(PasswordView {
+        serial: 1,
+        message: "문서".into(),
+        once: true,
+        ..PasswordView::default()
+    });
+    window.set_dialog(DialogKind::Password);
+    slint::platform::update_timers_and_animations();
+    let there = |text: &str| {
+        ElementHandle::find_by_accessible_label(&window, text)
+            .next()
+            .is_some()
+    };
+    assert!(there("암호 표시") && !there("앱을 끝낼 때까지 기억"));
+    chord(&window, &["a"]);
+    // 암호 표시, then 취소.
+    for _ in 0..2 {
+        press(&window, Key::Tab);
+        slint::platform::update_timers_and_animations();
+    }
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["cancelled"]);
+    press(&window, Key::Tab);
+    slint::platform::update_timers_and_animations();
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["a false"]);
 }
 
 /// The window that makes an archive as Rust shows it when it opens for `사진`.

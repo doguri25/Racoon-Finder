@@ -4,6 +4,7 @@ mod ahead;
 mod away;
 mod check;
 mod compose;
+mod convert;
 mod dedupe;
 mod delete;
 mod desk;
@@ -37,6 +38,7 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use rf_core::{Entry, EntryKind, Error, ErrorKind, FileId, Os, PathError, VPath, VolumeId};
+use rf_vfs::convert::Converter;
 use rf_vfs::{Provider, Vfs};
 
 use crate::conflict::{Conflict, ConflictAction};
@@ -61,6 +63,7 @@ use self::shortcuts::Shortcuts;
 
 pub use self::ahead::LargeFiles;
 pub use self::away::{Missing, Patience};
+pub(crate) use self::convert::{ROOM_DEPTH, clear_room};
 pub use self::partial::Checkpoints;
 pub(crate) use self::partial::remove_left;
 pub(crate) use self::rename::{let_go, settle_all, taken_back};
@@ -109,6 +112,7 @@ pub struct ExecEnv<'a> {
     checkpoints: Checkpoints,
     large_files: LargeFiles,
     patience: Patience,
+    converter: Option<&'a dyn Converter>,
 }
 
 impl<'a> ExecEnv<'a> {
@@ -125,7 +129,15 @@ impl<'a> ExecEnv<'a> {
             checkpoints: Checkpoints::default(),
             large_files: LargeFiles::default(),
             patience: Patience::default(),
+            converter: None,
         }
+    }
+
+    /// Has `converter` make files of another kind. Without one, a job that is to make some fails.
+    #[must_use]
+    pub fn converter(mut self, converter: Option<&'a dyn Converter>) -> Self {
+        self.converter = converter;
+        self
     }
 
     /// Looks for a drive that went away as `patience` says.
@@ -191,6 +203,7 @@ impl fmt::Debug for ExecEnv<'_> {
             .field("checkpoints", &self.checkpoints)
             .field("large_files", &self.large_files)
             .field("patience", &self.patience)
+            .field("converter", &self.converter)
             .finish_non_exhaustive()
     }
 }
@@ -256,6 +269,7 @@ fn run(ctx: &mut Ctx<'_>, spec: &JobSpec) {
         JobSpec::Create { parent, name, kind } => simple::run_create(ctx, parent, name, *kind),
         JobSpec::MakeLink { links } => link::run_make_links(ctx, links),
         JobSpec::Pack(pack) => pack::run_pack(ctx, pack),
+        JobSpec::Convert(convert) => convert::run_convert(ctx, convert),
         JobSpec::Sync(sync) => sync::run_sync(ctx, sync),
         JobSpec::Dedupe(dedupe) => dedupe::run_dedupe(ctx, dedupe),
         JobSpec::Undo(record) => undo::run_undo(ctx, record),
@@ -325,6 +339,8 @@ impl From<PathError> for Cause {
 pub(crate) struct Failed {
     pub stage: Stage,
     pub cause: Cause,
+    /// The item it is about, when that is not the source the step was run for. Boxed, as `target` is.
+    pub source: Option<Box<VPath>>,
     /// The path that was being written, when it is not the target the step was run for (a
     /// numbered name). The failure names it as its target. Boxed, so that every `Result` that
     /// fails with a `Failed` stays small.
@@ -341,6 +357,7 @@ impl Failed {
         Failed {
             stage,
             cause: Cause::Error(error),
+            source: None,
             target: None,
             reason: None,
             lost: None,
@@ -353,6 +370,7 @@ impl Failed {
         Failed {
             stage,
             cause: Cause::Issue(issue),
+            source: None,
             target: None,
             reason: None,
             lost: None,
@@ -396,9 +414,16 @@ impl Failed {
         self
     }
 
-    /// The record of this failure for a step on `source` and `target`; the path that was being
-    /// written, if one is named, is the target instead. The reason is the one given, else the
-    /// issue of a failure of an issue, else none.
+    /// Names `path` as the item it is about, whatever the step was run for.
+    #[must_use]
+    fn of(mut self, path: &VPath) -> Failed {
+        self.source = Some(Box::new(path.clone()));
+        self
+    }
+
+    /// The record of this failure for a step on `source` and `target`; the item it is about, if one is
+    /// named, is the source instead, and the path that was being written the target. The reason is the
+    /// one given, else the issue of a failure of an issue, else none.
     pub(crate) fn record(self, source: Option<&VPath>, target: Option<&VPath>) -> ItemFailure {
         let reason = self
             .reason
@@ -408,7 +433,7 @@ impl Failed {
                 Cause::Error(_) => None,
             });
         ItemFailure {
-            source: source.cloned(),
+            source: self.source.map(|path| *path).or_else(|| source.cloned()),
             target: self.target.map(|path| *path).or_else(|| target.cloned()),
             stage: self.stage,
             kind: self.cause.kind(),
@@ -434,6 +459,7 @@ impl<T> At<T> for Result<T, Cause> {
         self.map_err(|cause| Failed {
             stage,
             cause,
+            source: None,
             target: None,
             reason: None,
             lost: None,
@@ -747,6 +773,9 @@ pub(crate) struct Ctx<'e> {
     current: Option<VPath>,
     /// When the last progress event was sent; `None` before the first.
     last_progress: Option<Instant>,
+    /// The most bytes a progress event told as done, for a job whose progress is not to go back when it
+    /// does something again.
+    furthest: Option<u64>,
     meter: SpeedMeter,
     /// Every later failure is skipped without asking ("skip all").
     skip_failures: bool,
@@ -816,9 +845,13 @@ impl Leftovers {
     /// removed because of `error`: a `Stage::Write` warning that names it as its target, with
     /// the reason `TempLeftBehind`. A `NotFound` is nothing to note: the file is gone.
     pub(crate) fn note(&self, error: Error, source: Option<&VPath>, path: &VPath) {
-        if error.kind() == ErrorKind::NotFound {
-            return;
+        if error.kind() != ErrorKind::NotFound {
+            self.tell(error, source, path);
         }
+    }
+
+    /// [`note`](Self::note), whatever `error` says.
+    fn tell(&self, error: Error, source: Option<&VPath>, path: &VPath) {
         let failed = Failed::refused(Stage::Write, error, FailureReason::TempLeftBehind);
         self.0.borrow_mut().push(failed.record(source, Some(path)));
     }
@@ -924,6 +957,7 @@ impl<'e> Ctx<'e> {
             report,
             current: None,
             last_progress: None,
+            furthest: None,
             meter: SpeedMeter::new(SPEED_WINDOW),
             skip_failures: false,
             conflict_for_all: None,
@@ -1525,7 +1559,11 @@ impl<'e> Ctx<'e> {
     fn send_progress(&mut self) {
         let now = Instant::now();
         self.last_progress = Some(now);
-        let (done, planned) = (self.report.done, self.report.planned);
+        let (mut done, planned) = (self.report.done, self.report.planned);
+        if let Some(furthest) = &mut self.furthest {
+            *furthest = done.bytes.max(*furthest);
+            done.bytes = *furthest;
+        }
         let total = Totals {
             files: planned.files.max(done.files),
             dirs: planned.dirs.max(done.dirs),

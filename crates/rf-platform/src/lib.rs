@@ -4,6 +4,8 @@ pub mod asked;
 pub mod attrs;
 pub mod bounded;
 pub mod bundle;
+#[cfg(target_os = "linux")]
+mod bus;
 pub mod clipboard;
 pub mod clones;
 pub mod cloud;
@@ -16,6 +18,7 @@ pub mod disk;
 pub mod dnd;
 pub mod document;
 pub mod eject;
+pub mod ffmpeg;
 pub mod fileid;
 pub mod fsops;
 pub mod icons;

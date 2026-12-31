@@ -526,14 +526,21 @@ impl AppState {
         if text.is_empty() || dialog.trying {
             return Vec::new();
         }
-        self.archives.keep = keep;
-        dialog.keep = keep;
         let password = Password::new(text);
+        if !matches!(dialog.asks, PasswordFor::Document(_)) {
+            self.archives.keep = keep;
+            dialog.keep = keep;
+        }
         match &dialog.asks {
             PasswordFor::List(path) | PasswordFor::Unpack { path, .. } => {
                 let path = path.clone();
                 dialog.trying = true;
                 vec![Effect::Archive(ArchiveWork::Unlock { path, password })]
+            }
+            PasswordFor::Document(id) => {
+                let id = *id;
+                self.close();
+                vec![Effect::Job(JobEffect::AnswerPassword(id, Some(password)))]
             }
             PasswordFor::Job(id) => {
                 let (id, archive) = (*id, dialog.archive.clone());

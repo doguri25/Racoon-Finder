@@ -70,6 +70,8 @@ pub enum CopiedBy {
     Unpack,
     /// It made an archive.
     Pack,
+    /// It made files of another kind.
+    Convert,
 }
 
 impl CopiedBy {

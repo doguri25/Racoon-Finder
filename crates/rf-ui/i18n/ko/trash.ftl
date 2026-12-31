@@ -92,6 +92,7 @@ shell-blocked =
         [flat_view] 하위 항목을 모아 볼
         [search] 하위 폴더를 찾아볼
         [pack] 압축할
+        [convert] 바꿀
         [collect] 모음에 담을
        *[favorite] 즐겨찾기에 추가할
     } 수 없습니다. { $place ->
@@ -104,6 +105,7 @@ shell-blocked =
             [share] 먼저 폴더로 복사하세요.
             [link] 먼저 폴더로 복사하세요.
             [pack] 먼저 폴더로 복사하세요.
+            [convert] 먼저 폴더로 복사하세요.
             [collect] 먼저 폴더로 복사하세요.
            *[other] 폴더에 있는 ZIP과 7z(나뉜 것 제외)만 안을 고칠 수 있습니다.
         }
@@ -137,11 +139,20 @@ copy-kept-copy-changed = 복사본이 바뀌어 지우지 않았습니다
 copy-kept-copy-missing = 복사본이 이미 없습니다
 copy-kept-copy-unknown = 복사본을 확인할 수 없어 지우지 않았습니다
 
-## 꺼내기(내 PC와 사이드바의 외장 디스크, macOS). $name: 디스크의 이름, $program: 디스크를 쓰는 프로그램의 이름, $reason: 이유(errors.ftl).
+## 꺼내기(내 PC와 사이드바의 외장 디스크, 메모리 카드, 디스크 이미지). $name: 디스크의 이름, $program: 디스크를 쓰는 프로그램의 이름, $reason: 이유(errors.ftl).
 
 eject-after-job = ‘{ $name }’의 파일을 쓰는 작업이 끝나야 꺼낼 수 있습니다
 eject-under-way = 디스크를 꺼내는 중이라 그 디스크를 쓰는 작업을 시작하지 않았습니다
-eject-done = ‘{ $name }’을(를) 꺼냈습니다
+# 꺼내는 데 시간이 걸리는 동안, 그리고 꺼내는 중인 디스크를 다시 꺼내려 할 때.
+eject-going = ‘{ $name }’을(를) 꺼내는 중이니 아직 빼지 마세요
+# 앱이 그 디스크에서 실행되고 있을 때.
+eject-runs-here = 이 앱이 ‘{ $name }’에서 실행되고 있어 꺼낼 수 없습니다
+eject-done = ‘{ $name }’을(를) 꺼냈으니 이제 빼도 됩니다
+# 손으로 뺄 것이 없는 것: 디스크 이미지, 다른 컴퓨터의 공유 폴더.
+eject-gone = ‘{ $name }’을(를) 꺼냈습니다
 eject-in-use-by = ‘{ $name }’을(를) 꺼내지 못했습니다: { $program }에서 쓰고 있습니다
 eject-in-use = ‘{ $name }’을(를) 꺼내지 못했습니다: 다른 프로그램에서 쓰고 있습니다
+eject-stays = ‘{ $name }’을(를) 꺼내지 못했습니다: 드라이브가 디스크를 내놓지 않았습니다
+# 시스템이 꺼내기가 끝났다고 답하지 않을 때. 아직 쓰고 있을 수 있다.
+eject-unfinished = ‘{ $name }’에 파일을 다 썼는지 확인하지 못했으니 아직 빼지 마세요
 eject-failed = ‘{ $name }’을(를) 꺼내지 못했습니다: { $reason }

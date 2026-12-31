@@ -17,25 +17,20 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use serde::Serialize;
 use zbus::connection::{Builder, Connection};
-use zbus::zvariant::{DynamicDeserialize, DynamicType, OwnedValue};
+use zbus::zvariant::OwnedValue;
 
 use super::signals::{color_of, wants_less_motion};
+use crate::bus::{self, Service, call};
 
 /// How long the caller waits for an answer, with all that it takes.
 const LIMIT: Duration = Duration::from_secs(1);
-
-/// How long a call may take with nobody waiting for it any more: as long as programs commonly give
-/// one of D-Bus, and the bus a service to start. A portal that needs longer than [`LIMIT`] to start,
-/// as right after sign-in, is heard all the same, for whoever asks next.
-const GIVE_UP: Duration = Duration::from_secs(25);
 
 /// How the portal says that it has no setting of that name.
 const NOT_FOUND: &str = "org.freedesktop.portal.Error.NotFound";
 
 /// The settings portal. The bus starts it when it does not run yet, as for every app that asks.
-const PORTAL: Service = Service {
+const PORTAL: Service<'static> = Service {
     name: "org.freedesktop.portal.Desktop",
     path: "/org/freedesktop/portal/desktop",
     interface: "org.freedesktop.portal.Settings",
@@ -46,7 +41,7 @@ const APPEARANCE: &str = "org.freedesktop.appearance";
 const GNOME_INTERFACE: &str = "org.gnome.desktop.interface";
 
 /// The daemon of the power profiles, under its name of today and the one from before.
-const POWER_PROFILES: [Service; 2] = [
+const POWER_PROFILES: [Service<'static>; 2] = [
     Service {
         name: "org.freedesktop.UPower.PowerProfiles",
         path: "/org/freedesktop/UPower/PowerProfiles",
@@ -60,7 +55,7 @@ const POWER_PROFILES: [Service; 2] = [
 ];
 
 /// The bus itself.
-const THE_BUS: Service = Service {
+const THE_BUS: Service<'static> = Service {
     name: "org.freedesktop.DBus",
     path: "/org/freedesktop/DBus",
     interface: "org.freedesktop.DBus",
@@ -89,13 +84,6 @@ pub fn accent_color() -> Option<[u8; 3]> {
     ACCENT
         .ask(LIMIT, || zbus::block_on(accent(Builder::session())))
         .flatten()
-}
-
-/// An object of a service on a bus, and the interface it is asked by.
-struct Service {
-    name: &'static str,
-    path: &'static str,
-    interface: &'static str,
 }
 
 /// The bus, the service or the time gave no answer: which of them makes no difference to the caller.
@@ -168,32 +156,10 @@ impl<T: Clone + Send> Question<T> {
     }
 }
 
-/// A connection to `bus`, whose calls end after [`GIVE_UP`].
+/// A connection to `bus`. Its calls go on with nobody waiting for them any more: a portal that needs
+/// longer than [`LIMIT`] to start, as right after sign-in, is heard all the same, for whoever asks next.
 async fn connect(bus: zbus::Result<Builder<'static>>) -> Result<Connection, NoAnswer> {
-    Ok(bus?.method_timeout(GIVE_UP).build().await?)
-}
-
-/// What `service` answers to `method`.
-async fn call<T>(
-    bus: &Connection,
-    service: &Service,
-    interface: &str,
-    method: &str,
-    body: &(impl Serialize + DynamicType),
-) -> zbus::Result<T>
-where
-    T: for<'d> DynamicDeserialize<'d>,
-{
-    let answer = bus
-        .call_method(
-            Some(service.name),
-            service.path,
-            Some(interface),
-            method,
-            body,
-        )
-        .await?;
-    answer.body().deserialize()
+    Ok(bus::connect(bus, Some(bus::GIVE_UP)).await?)
 }
 
 /// The setting `key` of the portal; `None` where it says that there is none of that name, which is
@@ -264,31 +230,16 @@ async fn power_saver(bus: zbus::Result<Builder<'static>>) -> Result<bool, NoAnsw
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::os::unix::net::{UnixListener, UnixStream};
-    use std::path::PathBuf;
-    use std::process::{Child, Command, Stdio};
+    use std::os::unix::net::UnixListener;
     use std::sync::{Arc, mpsc};
     use std::time::Instant;
 
-    use tempfile::TempDir;
-    use zbus::object_server::Interface;
     use zbus::zvariant::Value;
 
     use super::*;
+    use crate::bus::private::{LONG, PrivateBus, leave, wait_until};
 
-    /// Longer than anything here takes that is not to hang.
-    const LONG: Duration = Duration::from_secs(20);
     const SHORT: Duration = Duration::from_millis(100);
-
-    /// Waits until `is_so`, on a machine that may be busy.
-    fn wait_until(what: &str, mut is_so: impl FnMut() -> bool) {
-        let start = Instant::now();
-        while !is_so() {
-            assert!(start.elapsed() < LONG, "{what}");
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
 
     /// A question of the test's own, which nobody has asked.
     fn question<T: Clone + Send>() -> &'static Question<T> {
@@ -373,56 +324,7 @@ mod tests {
         assert_eq!(zbus::block_on(power_saver(none())), Err(NoAnswer));
     }
 
-    /// A bus of the test's own, which starts nothing but what the test wrote for it.
-    struct PrivateBus {
-        daemon: Child,
-        dir: TempDir,
-    }
-
     impl PrivateBus {
-        fn start() -> PrivateBus {
-            let dir = tempfile::tempdir().expect("a folder");
-            let at = dir.path().display();
-            // The bus would start this daemon of the power profiles for whoever calls it.
-            fs::write(
-                dir.path().join("profiles.service"),
-                format!(
-                    "[D-BUS Service]\nName={}\nExec=/usr/bin/touch {at}/started\n",
-                    POWER_PROFILES[0].name
-                ),
-            )
-            .expect("written");
-            fs::write(
-                dir.path().join("bus.conf"),
-                format!(
-                    "<busconfig><type>session</type><listen>unix:path={at}/bus</listen>\
-                     <servicedir>{at}</servicedir><policy context=\"default\">\
-                     <allow send_destination=\"*\"/><allow receive_sender=\"*\"/>\
-                     <allow own=\"*\"/></policy></busconfig>"
-                ),
-            )
-            .expect("written");
-            let daemon = Command::new("dbus-daemon")
-                .arg("--nofork")
-                .arg(format!("--config-file={at}/bus.conf"))
-                .stdin(Stdio::null())
-                .spawn()
-                .expect("dbus-daemon");
-            let bus = PrivateBus { daemon, dir };
-            wait_until("the bus listens", || {
-                UnixStream::connect(bus.path("bus")).is_ok()
-            });
-            bus
-        }
-
-        fn path(&self, name: &str) -> PathBuf {
-            self.dir.path().join(name)
-        }
-
-        fn address(&self) -> String {
-            format!("unix:path={}", self.path("bus").display())
-        }
-
         /// What `asked` answers when `find` looks for it on this bus.
         fn ask<T, F>(
             &self,
@@ -448,33 +350,6 @@ mod tests {
             F: Future<Output = Result<T, NoAnswer>> + 'static,
         {
             self.ask(question(), LONG, find)
-        }
-
-        /// Puts `object` on the bus as `service`, until [`leave`].
-        fn serve(&self, service: &'static Service, object: impl Interface) -> Connection {
-            let address = self.address();
-            let served = question().ask(LONG, move || {
-                let bus = Builder::address(address.as_str()).and_then(|bus| {
-                    bus.method_timeout(LONG)
-                        .name(service.name)?
-                        .serve_at(service.path, object)
-                });
-                Ok(zbus::block_on(bus.expect("a service").build())?)
-            });
-            served.expect("on the bus")
-        }
-    }
-
-    /// Takes `service` off its bus, so that the next one can have its name.
-    fn leave(served: &Connection, service: &Service) {
-        let left = zbus::block_on(served.release_name(service.name));
-        assert!(left.expect("an answer"), "{}", service.name);
-    }
-
-    impl Drop for PrivateBus {
-        fn drop(&mut self) {
-            let _ = self.daemon.kill();
-            let _ = self.daemon.wait();
         }
     }
 
@@ -546,7 +421,7 @@ mod tests {
     #[test]
     #[ignore = "needs dbus-daemon"]
     fn the_portal_s_settings_are_read_over_a_real_bus() {
-        let bus = PrivateBus::start();
+        let bus = PrivateBus::start(None);
         // A bus without a portal.
         assert_eq!((bus.says(less_motion), bus.says(accent)), (None, None));
         // The settings, and what is found of motion and of the accent color.
@@ -597,7 +472,7 @@ mod tests {
     #[test]
     #[ignore = "needs dbus-daemon"]
     fn a_portal_that_is_busy_takes_nothing_back() {
-        let bus = PrivateBus::start();
+        let bus = PrivateBus::start(None);
         let settings = Arc::new(Mutex::new(vec![reduced(1), colored(BLUE)]));
         let (motion, color) = (question(), question());
         let busy = settings.lock().expect("settings");
@@ -622,7 +497,7 @@ mod tests {
     #[test]
     #[ignore = "needs dbus-daemon"]
     fn the_power_profile_is_read_over_a_real_bus_and_its_daemon_is_not_started() {
-        let bus = PrivateBus::start();
+        let bus = PrivateBus::start(Some(POWER_PROFILES[0].name));
         assert_eq!(bus.says(power_saver), Some(false));
         for (profile, is_saver) in [("power-saver", true), ("balanced", false)] {
             let daemon = bus.serve(&POWER_PROFILES[1], Profiles(profile));

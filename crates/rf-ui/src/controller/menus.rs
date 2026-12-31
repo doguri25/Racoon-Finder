@@ -718,6 +718,8 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
         encoding: name_encoding(window, side),
         unpack: unpack_title(window, side),
         pack: pack_title(window, side),
+        convert: crate::windows::with_window(window, |c| c.convert_offer(usize::from(side == 1)))
+            .flatten(),
         as_archive: menu.get_as_archive(),
         in_app: menu.get_in_app(),
         photos: menu.get_photos(),

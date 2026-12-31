@@ -31,6 +31,7 @@ jiff = "0.2.38"
 md-5 = { version = "0.11.0", default-features = false }
 opener = "0.9.0"
 rf-archive = { version = "0.13.0", path = "../rf-archive" }
+rf-convert = { version = "0.13.0", path = "../rf-convert" }
 rf-core = { version = "0.13.0", path = "../rf-core" }
 rf-ipc = { version = "0.13.0", path = "../rf-ipc" }
 rf-jobs = { version = "0.13.0", path = "../rf-jobs" }

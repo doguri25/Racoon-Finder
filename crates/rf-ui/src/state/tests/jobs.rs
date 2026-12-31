@@ -378,7 +378,7 @@ fn moved(from: &str) -> UndoRecord {
 }
 
 /// The token, text and button of the one toast among `effects`.
-fn the_toast(effects: &[Effect]) -> (u64, String, String) {
+pub(super) fn the_toast(effects: &[Effect]) -> (u64, String, String) {
     let toasts: Vec<(u64, String, String)> = effects
         .iter()
         .filter_map(|effect| match effect {

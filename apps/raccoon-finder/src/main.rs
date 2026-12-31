@@ -9,8 +9,9 @@
 //! the app runs), and `--quit`, which ends the app that runs ([`quit`]). Before any of them, the
 //! data of an install under the app's earlier names moves to the current ones ([`earlier`]).
 //! `--read-file` is for the app alone, which starts itself so for each file it reads apart
-//! ([`rf_preview::apart::begin`]), and so is `--show-document`, for each document that a program of
-//! the computer shows ([`rf_preview::document::begin`]).
+//! ([`rf_preview::apart::begin`]), and so are `--show-document`, for each document that a program of
+//! the computer shows ([`rf_preview::document::begin`]), and `--convert-files`, for files that are made
+//! into others ([`rf_convert::begin`]).
 
 #[cfg(test)]
 mod bundle_files;
@@ -35,7 +36,7 @@ use std::process::ExitCode;
 use rf_core::Os;
 use rf_platform::bounded::Counted;
 
-/// Counts nothing in the app: only the run of it that reads a PDF file is bounded.
+/// Counts nothing in the app: only the runs of it that read or convert a file are bounded.
 #[global_allocator]
 static ALLOCATOR: Counted = Counted;
 
@@ -67,11 +68,16 @@ const SETTINGS: [Setting; 2] = [
 )]
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    // The app starts itself to show a document or to read a file: that run does nothing else.
+    // The app starts itself to show a document, to read a file or to convert some: that run does
+    // nothing else.
     if let Some(exit) = rf_preview::document::begin(&args) {
         return exit;
     }
     if let Some(exit) = rf_preview::apart::begin(&args) {
+        return exit;
+    }
+    // After it: the drawings among the files that are converted are read by yet another run.
+    if let Some(exit) = rf_convert::begin(&args) {
         return exit;
     }
     // First of all, on every other path: nothing may read or make the app's folders before an

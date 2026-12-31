@@ -60,6 +60,28 @@ command-unpack-to = 위치를 골라 풀기…
 command-unpack-beside = 압축 파일 옆에 풀기
 # 압축 파일을 만드는 창을 연다 (ARC-03). 묻지 않고 만드는 항목은 pack.ftl의 pack-into.
 command-pack = 압축하기…
+# 파일을 다른 형식으로 바꾼다 (CONV): 하위 메뉴의 제목과 그 항목.
+command-convert = 바꾸기
+convert-one-pdf = PDF 하나로
+convert-pages-jpg = 쪽마다 JPG
+convert-pages-png = 쪽마다 PNG
+convert-pick = 쪽 뽑기…
+convert-merge = PDF 하나로 합치기
+convert-lock = 암호 걸기…
+convert-unlock = 암호 풀기
+convert-text = 글자만 (TXT)
+convert-csv = 엑셀용 CSV
+convert-sound = 소리만 MP3
+convert-gif = GIF (처음 15초)
+convert-smaller = 용량 줄이기
+convert-smaller-well = 보기 좋게
+convert-at-most-1 = 1 MB 이하
+convert-at-most-2 = 2 MB 이하
+convert-at-most-5 = 5 MB 이하
+convert-at-most-10 = 10 MB 이하
+# 하위 메뉴: 그림의 긴 변을 몇 픽셀로 줄일지 고른다.
+convert-sides = 긴 변 줄이기
+convert-no-program = FFmpeg을 설치하면 바꿀 수 있습니다
 command-quick-look = 빠른 보기
 command-show-photos = 사진 뷰어로 보기
 command-show-text = 텍스트 뷰어로 보기
@@ -437,6 +459,8 @@ sidebar-favorites = 즐겨찾기
 sidebar-collections = 모음
 # 내 PC와 드라이브 위의 머리 (내 PC 줄과 같은 말이 되지 않게).
 sidebar-drives = 드라이브
+# 드라이브 줄의 꺼내기 단추가 드라이브를 꺼내는 동안의 이름.
+sidebar-ejecting = 꺼내는 중
 # 즐겨찾기 사이에 끌어 놓을 자리의 표시.
 sidebar-insert-here = 끼워 넣을 자리
 
@@ -629,6 +653,13 @@ password-show = 암호 표시
 password-keep = 앱을 끝낼 때까지 기억
 password-trying = 암호를 확인하는 중…
 # 압축하기 창 (ARC-03). 암호 표시는 password-show.
+# PDF의 쪽을 뽑거나 암호를 거는 창 (CONV). 암호 칸의 말은 pack-password, pack-password-again, password-show를 쓴다.
+convert-pages-window = 쪽 뽑기
+convert-pages-field = 쪽
+convert-pages-hint = 1-3, 5
+convert-pages-start = 뽑기
+convert-lock-window = PDF에 암호 걸기
+convert-lock-start = 암호 걸기
 pack-window = 압축하기
 pack-name = 이름
 pack-folder = 위치

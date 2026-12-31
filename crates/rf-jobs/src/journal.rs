@@ -42,12 +42,12 @@ use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::SystemTime;
 
-use rf_core::{EntryKind, Error, VPath};
+use rf_core::{EntryKind, Error, ErrorKind, VPath};
 use rf_vfs::{CancelToken, Vfs};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::spawn_thread;
-use crate::exec::taken_back;
+use crate::exec::{ROOM_DEPTH, clear_room, taken_back};
 use crate::id::JobId;
 use crate::naming::temp_job;
 use crate::report::Outcome;
@@ -88,7 +88,8 @@ pub struct IncompleteJob {
     pub started: bool,
     /// The folders the job made temporary files in, in the order it first did.
     pub temp_dirs: Vec<VPath>,
-    /// The numbered names a transfer chose, each with the source it was for.
+    /// The numbered names a transfer chose, each with the source it was for; or the sources of which
+    /// files of another kind were made, each with the last of those.
     pub named: Vec<TransferItem>,
     /// The large files a transfer was in the middle of, as they were noted last; those of the runs
     /// before it that it had not got to are among them.
@@ -101,8 +102,8 @@ pub struct IncompleteJob {
     pub rings: Vec<Ring>,
     /// The items that a job that gives many names did not find.
     pub gone: Vec<VPath>,
-    /// The folders of `temp_dirs` that could not be looked through for what the job left there: their
-    /// drive is not there.
+    /// The folders of `temp_dirs` that could not be cleared of what the job left there: their drive is not
+    /// there, or something holds a file.
     pub unswept: Vec<VPath>,
 }
 
@@ -167,6 +168,12 @@ impl IncompleteJob {
         rings
     }
 
+    /// Whether the job had done all it was asked to when it was cut off, as far as the journal tells: there
+    /// is nothing to run it again for.
+    pub(crate) fn has_done_all(&self) -> bool {
+        matches!(self.clone().rest(), JobSpec::Convert(rest) if rest.sources.is_empty())
+    }
+
     /// What to submit to do the rest of the job: what it was asked to do, with what is known of this
     /// run and of the ones before it. A job that no worker had taken up is only asked for again.
     pub fn rest(self) -> JobSpec {
@@ -215,6 +222,13 @@ impl IncompleteJob {
             JobSpec::RenameMany { items, before } => {
                 many_names(items, before.unwrap_or_default(), self.rings, &self.gone)
             }
+            JobSpec::Convert(mut spec) => {
+                let made: HashSet<_> = self.named.iter().map(|item| &item.source).collect();
+                let is_whole = spec.together && !made.is_empty();
+                spec.sources
+                    .retain(|source| !is_whole && !made.contains(source));
+                JobSpec::Convert(spec)
+            }
             // An undo has no place for them, nor does it look for what is done already.
             JobSpec::Undo(UndoRecord::RenamedMany { items }) => {
                 many_names(taken_back(&items), Vec::new(), self.rings, &self.gone)
@@ -255,7 +269,8 @@ pub(crate) enum Record {
     /// The job is about to make its first temporary file in the folder `dir`. It is written
     /// durably before that file is made.
     TempDir { job: JobId, dir: VPath },
-    /// The transfer is about to put `source` at `target`, a numbered name it chose.
+    /// The transfer is about to put `source` at `target`, a numbered name it chose; or what was made of
+    /// `source` as a file of another kind has its place, the last of it at `target`.
     Named {
         job: JobId,
         source: VPath,
@@ -279,8 +294,9 @@ pub(crate) enum Record {
     /// The job did not find `items`, which were to get names. It is written durably before any other gets
     /// one, for that may be the name of one of these.
     Gone { job: JobId, items: Vec<VPath> },
-    /// The job is not to run again, but the first items of its rings may still be aside: it is over once
-    /// each has a name of its own.
+    /// The job is not to run again, but the first items of its rings may still be aside, or a file of its
+    /// own under a temporary name: it is over once each item has a name of its own and those files are
+    /// gone.
     LetGo { job: JobId },
     /// The job ended with `outcome`, or with `None` when the user dismissed it from the list of
     /// recovered jobs.
@@ -548,15 +564,17 @@ fn sync_entry(dir: &Path, file: &Path) -> io::Result<()> {
 
 /// Removes what `job` left in the folders `dirs`: each file or link there whose name is a
 /// temporary name of this job ([`temp_job`]), with `Provider::delete_leaf`, and nothing else.
-/// A folder stays whatever its name, and so does every item of another job or of the user.
-/// Returns how many items it removed, and the folders that could not be listed. An item that cannot
-/// be removed is skipped, and so is a large file the job was in the middle of
-/// (one of `partials`): it is gone on with, or goes when the job is dismissed.
+/// A folder stays whatever its name, but for one of a job that works in folders of its own (`rooms`),
+/// which goes with what is in it; and so does every item of another job or of the user.
+/// Returns how many items it removed, and the folders that could not be listed or in which an item could
+/// not be removed. A large file the job was in the middle of (one of `partials`) is skipped: it is gone on
+/// with, or goes when the job is dismissed.
 pub(crate) fn remove_orphans(
     vfs: &Vfs,
     job: JobId,
     dirs: &[VPath],
     partials: &[Partial],
+    rooms: bool,
 ) -> (usize, Vec<VPath>) {
     let mut removed = 0;
     let mut unswept = Vec::new();
@@ -565,6 +583,7 @@ pub(crate) fn remove_orphans(
             unswept.push(dir.clone());
             continue;
         };
+        let mut stays = false;
         let mut entries = Vec::new();
         let listed = provider.list(dir, &CancelToken::new(), &mut |batch| {
             entries.extend(batch);
@@ -574,7 +593,8 @@ pub(crate) fn remove_orphans(
             continue;
         }
         for entry in entries {
-            if entry.kind == EntryKind::Dir || temp_job(&entry.name) != Some(job) {
+            let is_dir = entry.kind == EntryKind::Dir;
+            if (is_dir && !rooms) || temp_job(&entry.name) != Some(job) {
                 continue;
             }
             let Ok(path) = dir.join(&entry.name) else {
@@ -583,7 +603,19 @@ pub(crate) fn remove_orphans(
             if partials.iter().any(|partial| partial.temp == path) {
                 continue;
             }
-            removed += usize::from(provider.delete_leaf(&path).is_ok());
+            let gone = if is_dir {
+                clear_room(&*provider, &path, ROOM_DEPTH)
+            } else {
+                provider.delete_leaf(&path)
+            };
+            match gone {
+                Ok(()) => removed += 1,
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(_) => stays = true,
+            }
+        }
+        if stays {
+            unswept.push(dir.clone());
         }
     }
     (removed, unswept)
@@ -1266,7 +1298,14 @@ mod tests {
 
     /// How many items of `job` are removed from its folders.
     fn swept(job: &IncompleteJob) -> usize {
-        remove_orphans(&Vfs::with_local(), job.id, &job.temp_dirs, &job.partials).0
+        remove_orphans(
+            &Vfs::with_local(),
+            job.id,
+            &job.temp_dirs,
+            &job.partials,
+            false,
+        )
+        .0
     }
 
     fn incomplete(id: JobId, dir: &Path) -> IncompleteJob {

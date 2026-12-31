@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::apart::{Bounds, Gone, Work, once};
 use crate::picture::decoder_limits;
 use crate::weight::Weight;
-use crate::{Limits, Picture, Pixels, Refused, cost, guarded, weight};
+use crate::{Limits, Picture, PictureKind, Pixels, Refused, cost, guarded, weight};
 
 /// The longest text of a drawing: past it, reading alone takes seconds.
 const LONGEST: u64 = 32 * 1024 * 1024;
@@ -33,16 +33,17 @@ const LONGEST: u64 = 32 * 1024 * 1024;
 const READING: f64 = 1e10;
 /// The long side of a drawing's pixels: a smaller one is drawn as large as this, since it has no
 /// pixels to lose, and a larger one no larger than `LARGE`.
-const SMALL: f32 = 1024.0;
-const LARGE: f32 = 4096.0;
+const SMALL: u32 = 1024;
+const LARGE: u32 = 4096;
 /// The least long side a drawing that takes much is drawn at.
 const LEAST: f32 = 256.0;
 /// The most pixels painting may touch: some seconds.
 const WORK: f64 = 1.5e9;
 /// How deep a drawing may be inside others.
 const NESTED: u32 = 2;
-/// How long a drawing may take.
+/// How long a drawing may take that somebody waits for, and one that is made into a file.
 const LATEST: Duration = Duration::from_secs(15);
+const LATEST_MADE: Duration = Duration::from_secs(60);
 /// The memory the program that reads a drawing may take beside what the drawing holds, which is told
 /// before and not quite right.
 const ROOM: u64 = 256 * 1024 * 1024;
@@ -64,14 +65,41 @@ pub fn finding_fonts() -> Duration {
 }
 
 pub fn read(bytes: &[u8], limits: Limits, cancel: &CancelToken) -> Result<Picture, Refused> {
+    drawn(bytes, limits, (SMALL, LARGE), LATEST, cancel)
+}
+
+/// Reads the picture `bytes` hold as [`read`](crate::read) does, but a drawing with a long side of
+/// `sides.0` pixels at least and `sides.1` at most: as many as it is to be printed with, or shown large.
+/// One that takes too much gets fewer.
+pub fn draw(
+    bytes: &[u8],
+    kind: PictureKind,
+    limits: Limits,
+    sides: (u32, u32),
+    cancel: &CancelToken,
+) -> Result<Picture, Refused> {
+    if kind.inside(bytes) == PictureKind::Svg {
+        drawn(bytes, limits, sides, LATEST_MADE, cancel)
+    } else {
+        crate::read(bytes, kind, limits, cancel)
+    }
+}
+
+fn drawn(
+    bytes: &[u8],
+    limits: Limits,
+    sides: (u32, u32),
+    latest: Duration,
+    cancel: &CancelToken,
+) -> Result<Picture, Refused> {
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > LONGEST {
         return Err(Refused::TooLarge);
     }
     let bounds = Bounds {
-        latest: LATEST,
+        latest,
         memory: limits.bytes.saturating_mul(2).saturating_add(ROOM),
     };
-    match once::<Answer>(Work::Drawing(limits), bytes.to_vec(), bounds, cancel) {
+    match once::<Answer>(Work::Drawing(limits, sides), bytes.to_vec(), bounds, cancel) {
         Ok((Ok(told), rgba)) => Ok(Picture {
             pixels: Pixels::sized(told.drawn, rgba).ok_or(Refused::Broken)?,
             width: told.own.0,
@@ -95,8 +123,8 @@ pub(crate) struct Told {
 }
 
 /// Draws what is in `bytes`, in the program that reads.
-pub(crate) fn serve(bytes: &[u8], limits: Limits) -> (Answer, Vec<u8>) {
-    match guarded(|| draw(bytes, limits)).unwrap_or(Err(Refused::Broken)) {
+pub(crate) fn serve(bytes: &[u8], limits: Limits, sides: (u32, u32)) -> (Answer, Vec<u8>) {
+    match guarded(|| paint(bytes, limits, sides)).unwrap_or(Err(Refused::Broken)) {
         Ok(Picture {
             pixels,
             width,
@@ -112,7 +140,7 @@ pub(crate) fn serve(bytes: &[u8], limits: Limits) -> (Answer, Vec<u8>) {
     }
 }
 
-fn draw(bytes: &[u8], limits: Limits) -> Result<Picture, Refused> {
+fn paint(bytes: &[u8], limits: Limits, (small, large): (u32, u32)) -> Result<Picture, Refused> {
     let unpacked;
     let text = if bytes.starts_with(&[0x1f, 0x8b]) {
         let mut out = Vec::new();
@@ -132,7 +160,8 @@ fn draw(bytes: &[u8], limits: Limits) -> Result<Picture, Refused> {
 
     let size = tree.size();
     let long = size.width().max(size.height());
-    let mut side = long.clamp(SMALL, LARGE);
+    let small = f32_of(small.min(large));
+    let mut side = long.clamp(small, f32_of(large));
     let drawn = loop {
         let scale = side / long;
         let (across, down) = (size.width() * scale, size.height() * scale);
@@ -147,7 +176,7 @@ fn draw(bytes: &[u8], limits: Limits) -> Result<Picture, Refused> {
             break drawn;
         }
         side /= 2.0;
-        if side < LEAST {
+        if side < LEAST.min(small) {
             return Err(Refused::TooLarge);
         }
     };

@@ -19,12 +19,17 @@ export component ToolButton inherits Rectangle {
     in property <string> keys;
     // What else the button does, after its name and key in its tooltip; empty for nothing.
     in property <string> note;
+    // What the button does is under way: it looks as one that is off, and takes a click all the same.
+    // Its `label` says what goes on.
+    in property <bool> busy;
     // In a theme of light the button is a pill of glass that floats over the light: one of the
     // window's toolbar, which has no bar there.
     in property <bool> floating;
     callback clicked();
     // A right press on the button, while it is on.
     callback right-pressed();
+    // The pointer moved over the button, which a row that the button is in does not see.
+    callback moved();
 
     private property <bool> floats: root.floating && Theme.lit;
 
@@ -50,10 +55,10 @@ export component ToolButton inherits Rectangle {
     }
     Icon {
         name: root.icon;
-        color: root.enabled ? Theme.text : Theme.disabled;
+        color: root.enabled && !root.busy ? Theme.text : Theme.disabled;
     }
     // Off, in a theme with marks: a dashed frame besides the dimmer color.
-    if Theme.marks && !root.enabled: DashedFrame { }
+    if Theme.marks && (!root.enabled || root.busy): DashedFrame { }
 
     touch := TouchArea {
         enabled: root.enabled;
@@ -63,6 +68,9 @@ export component ToolButton inherits Rectangle {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
                 root.right-pressed();
+            }
+            if (event.kind == PointerEventKind.move) {
+                root.moved();
             }
         }
     }

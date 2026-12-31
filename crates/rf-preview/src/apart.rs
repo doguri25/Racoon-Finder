@@ -28,9 +28,10 @@ use crate::{Limits, drawing, font, pdf};
 
 /// What the program is started with to read a file, followed by its version.
 const OPTION: &str = "--read-file";
-pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// What follows the option that a program is started with: it does nothing for another version.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// What it ends with when it is another version than the one that started it.
-pub(crate) const NOT_ME: u8 = 72;
+pub const NOT_ME: u8 = 72;
 /// The stack of the thread that reads: what is inside something else, a thousand deep, goes one call
 /// deeper each. Only what is used of it takes memory.
 pub const STACK: usize = 256 * 1024 * 1024;
@@ -89,13 +90,14 @@ pub fn read_with(program: PathBuf) {
     let _ = PROGRAM.set(program);
 }
 
-/// The program that reads files, and shows documents ([`document`](crate::document)).
-pub(crate) fn program() -> Option<&'static Path> {
+/// The program that reads files, shows documents ([`document`](crate::document)), and does whatever else
+/// is not to be done in the app; `None` when none is known.
+pub fn program() -> Option<&'static Path> {
     PROGRAM.get().map(PathBuf::as_path)
 }
 
 /// `program` started with `option`, talked to over pipes.
-pub(crate) fn command(program: &Path, option: &str) -> Command {
+pub fn command(program: &Path, option: &str) -> Command {
     let mut command = Command::new(program);
     command
         .args([option, VERSION])
@@ -117,7 +119,8 @@ pub(crate) fn command(program: &Path, option: &str) -> Command {
 pub(crate) enum Work {
     /// To answer what is asked of a PDF file, which its password may open.
     Pdf(Option<String>),
-    Drawing(Limits),
+    /// To draw one, with a long side between these two.
+    Drawing(Limits, (u32, u32)),
     Font(Wish),
 }
 
@@ -129,7 +132,11 @@ struct Hello {
 }
 
 /// Writes `message`, with `bytes`.
-pub(crate) fn send(to: &mut impl Write, message: &impl Serialize, bytes: &[u8]) -> io::Result<()> {
+///
+/// # Errors
+///
+/// When nobody is at the other end.
+pub fn send(to: &mut impl Write, message: &impl Serialize, bytes: &[u8]) -> io::Result<()> {
     let message = postcard::to_stdvec(message).map_err(io::Error::other)?;
     let length = u32::try_from(message.len()).map_err(io::Error::other)?;
     let more = u64::try_from(bytes.len()).map_err(io::Error::other)?;
@@ -141,7 +148,11 @@ pub(crate) fn send(to: &mut impl Write, message: &impl Serialize, bytes: &[u8]) 
 }
 
 /// Reads what [`send`] wrote.
-pub(crate) fn hear<T: DeserializeOwned>(from: &mut impl Read) -> io::Result<(T, Vec<u8>)> {
+///
+/// # Errors
+///
+/// When nothing more comes, or something else.
+pub fn hear<T: DeserializeOwned>(from: &mut impl Read) -> io::Result<(T, Vec<u8>)> {
     hear_at_most(from, MOST_BYTES)
 }
 
@@ -184,7 +195,7 @@ fn serve(mut from: impl Read, to: impl Write, alone: bool) -> io::Result<()> {
     let mut desk = Desk { from, to, watch };
     match hello.work {
         Work::Pdf(password) => pdf::serve(&mut desk, bytes, password),
-        Work::Drawing(limits) => desk.answer(|| drawing::serve(&bytes, limits)),
+        Work::Drawing(limits, sides) => desk.answer(|| drawing::serve(&bytes, limits, sides)),
         Work::Font(wish) => desk.answer(|| font::serve(&bytes, &wish)),
     }
 }

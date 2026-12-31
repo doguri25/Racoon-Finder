@@ -8,14 +8,15 @@ use std::time::{Duration, SystemTime};
 use rf_core::{ErrorKind, VPath};
 use rf_platform::LinkKind;
 use rf_sync::Delete;
+use rf_vfs::convert::NotMade;
 use serde::{Deserialize, Serialize};
 
 use crate::copies::CopyFound;
 use crate::id::JobId;
 use crate::preflight::{Issue, IssueKind};
 use crate::spec::{
-    Alike, ConflictPolicy, DedupeSpec, DeleteCopiesSpec, DeleteSpec, JobKind, JobSpec, NewName,
-    SymlinkMode, SyncSpec, TransferItem, TransferMode, TransferSpec,
+    Alike, ConflictPolicy, ConvertSpec, DedupeSpec, DeleteCopiesSpec, DeleteSpec, JobKind, JobSpec,
+    NewName, SymlinkMode, SyncSpec, TransferItem, TransferMode, TransferSpec,
 };
 use crate::undo::{MovedItem, UndoRecord};
 
@@ -240,6 +241,8 @@ pub enum FailureReason {
     OnlyInTrash,
     /// `Write`: the file has as many names as its disk lets one have.
     NoMoreNames,
+    /// `Read`, `Unsupported`: no file of another kind was made of it, and why.
+    NotConverted(NotMade),
     /// `Undo`, `Unsupported`: an item a create job made is no longer of the kind it made, and is
     /// left in place.
     ChangedSinceCreated,
@@ -258,6 +261,9 @@ pub enum FailureReason {
     LinkNeedsPrivilege,
     /// `Create` warning, `NotFound`: the link was made, and what it points to is not there.
     LinkTargetMissing,
+    /// `Read` warning, `Unsupported`: a file of another kind was made, and something of its source is not
+    /// in it, or not as it was there (`rf_vfs::convert::Made::is_partial`).
+    PartlyConverted,
     /// `Undo`, `Unsupported`: what is at the path of a link a job made is no longer a link of that
     /// kind to that target (another item replaced it, or the link was pointed elsewhere), and is
     /// left in place; the target is never touched.
@@ -278,8 +284,8 @@ pub enum FailureReason {
     /// there; nothing was done, and no other place can help. A retry cannot help.
     LeftTheTrash,
     /// `Write` warning: a temporary file of the job could not be removed and stays under its
-    /// temporary name (`.rf-….rfpart`), which the warning's target names; the job ended, so
-    /// crash recovery will not look for it.
+    /// temporary name (`.rf-….rfpart`), which the warning's target names. The next starts of the
+    /// app try it again.
     TempLeftBehind,
     /// `Rename`: an item that stepped aside for the names of others could get neither its new name nor its
     /// old one, and stays under the name of the app that the failure's source has (`.rf-….rfname`). The
@@ -342,6 +348,7 @@ impl FailureReason {
             Self::LinkNotLocal => "link_not_local",
             Self::LinkNeedsPrivilege => "link_needs_privilege",
             Self::LinkTargetMissing => "link_target_missing",
+            Self::PartlyConverted => "partly_converted",
             Self::ChangedSinceLinked => "changed_since_linked",
             Self::RestoreNeverReplaces => "restore_never_replaces",
             Self::TrashItemChanged => "trash_item_changed",
@@ -349,6 +356,7 @@ impl FailureReason {
             Self::LeftTheTrash => "left_the_trash",
             Self::LeftAside => "left_aside",
             Self::TempLeftBehind => "temp_left_behind",
+            Self::NotConverted(why) => why.name(),
             Self::Issue(issue) => issue.name(),
         }
     }
@@ -637,6 +645,8 @@ impl JobReport {
 ///   is not what was found any more, or whose file that stays is not. The retry is
 ///   `DedupeSpec::resumed`: where a link could not be put in the place of a file, that may not have come
 ///   back from the trash.
+/// - Files of another kind are made again of each source that failed, but not of one that would give the
+///   same answer (a damaged file); of all of them where one file was to be made of them.
 /// - Many names, and the undo of them, retry each name that was not given or given back, but not of an
 ///   item that was not there.
 /// - A rename, a create, an archive or any other undo is retried as it was asked, when it has any failure.
@@ -657,6 +667,7 @@ pub fn retry_spec(original: &JobSpec, failed: &[ItemFailure]) -> Option<JobSpec>
         JobSpec::MakeLink { links } => retry_links(links, failed),
         JobSpec::Sync(spec) => retry_sync(spec, failed),
         JobSpec::Dedupe(spec) => retry_dedupe(spec, failed),
+        JobSpec::Convert(spec) => retry_convert(spec, failed),
         JobSpec::RestoreFromTrash { items } => {
             let items: Vec<_> = items
                 .iter()
@@ -699,6 +710,36 @@ pub fn retry_spec(original: &JobSpec, failed: &[ItemFailure]) -> Option<JobSpec>
             (!failed.is_empty()).then(|| original.clone())
         }
     }
+}
+
+/// Making files of another kind again of what `failed`: of all of them where they were to be one. A source
+/// that would give the same answer is left out.
+fn retry_convert(spec: &ConvertSpec, failed: &[ItemFailure]) -> Option<JobSpec> {
+    let in_vain = |failure: &&ItemFailure| {
+        let Some(FailureReason::NotConverted(why)) = &failure.reason else {
+            return false;
+        };
+        matches!(
+            why,
+            NotMade::Broken
+                | NotMade::TooLarge
+                | NotMade::Nothing
+                | NotMade::NotSmaller
+                | NotMade::NoCodec
+                | NotMade::NoFont
+                | NotMade::NoValues
+        )
+    };
+    let again: HashSet<&VPath> = failed
+        .iter()
+        .filter(|failure| !in_vain(failure))
+        .filter_map(|failure| failure.source.as_ref())
+        .collect();
+    let mut spec = spec.clone();
+    if !spec.together {
+        spec.sources.retain(|source| again.contains(source));
+    }
+    (!again.is_empty() && !spec.sources.is_empty()).then_some(JobSpec::Convert(spec))
 }
 
 /// The name that the item of `failure` did not get, where it is now.

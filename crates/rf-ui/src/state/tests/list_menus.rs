@@ -3,7 +3,10 @@
 //! had them.
 
 use rf_archive::NameEncoding;
+use rf_convert::Kind;
+use rf_vfs::convert::PictureFormat;
 
+use crate::convert::ConvertOffer;
 use crate::i18n::{Lang, Localizer};
 use crate::state::list_menus::{
     DropMenuFacts, LIST_MENU_NAMES, ListMenuFacts, VisitLine, blank_menu, drop_menu,
@@ -443,6 +446,89 @@ fn items_have_the_ways_to_pack_them() {
     // The folder's menu has none: its items are chosen for that.
     let folder = blank(&facts, WINDOWS);
     assert!(folder.iter().all(|item| item.title != "압축하기…"));
+}
+
+/// The items of 바꾸기 ▸ for files of `kinds`.
+fn converts(kinds: &[Kind], media: bool) -> Vec<MenuItem> {
+    let facts = ListMenuFacts {
+        convert: ConvertOffer::of(kinds, PictureFormat::Jpeg, media),
+        ..ListMenuFacts::default()
+    };
+    let items = row(&facts, WINDOWS);
+    let folder = blank(&facts, WINDOWS);
+    assert!(folder.iter().all(|item| item.title != "바꾸기"));
+    match items.iter().find(|item| item.title == "바꾸기") {
+        Some(item) => item.children().expect("a submenu").to_vec(),
+        None => Vec::new(),
+    }
+}
+
+#[test]
+fn files_have_the_ways_to_convert_them() {
+    let photo = converts(&[Kind::Picture], false);
+    assert_eq!(
+        titles(&photo),
+        [
+            "JPG",
+            "PNG",
+            "WEBP",
+            "PDF",
+            "-",
+            "용량 줄이기",
+            "긴 변 줄이기"
+        ]
+    );
+    assert_eq!(
+        ids(&photo[..4]),
+        ["convert:jpg", "convert:png", "convert:webp", "convert:pdf"]
+    );
+    let sizes = photo[5].children().expect("the sizes");
+    assert_eq!(
+        titles(sizes),
+        [
+            "보기 좋게",
+            "10 MB 이하",
+            "5 MB 이하",
+            "2 MB 이하",
+            "1 MB 이하"
+        ]
+    );
+    let sides = photo[6].children().expect("the sides");
+    assert_eq!(
+        titles(sides),
+        ["2560 px (JPG)", "1920 px (JPG)", "1280 px (JPG)"]
+    );
+    let photos = converts(&[Kind::Picture; 3], false);
+    assert_eq!(photos[3].title, "PDF 하나로");
+
+    let pdf = ["쪽마다 JPG", "쪽마다 PNG", "글자만 (TXT)", "-"];
+    let one = converts(&[Kind::Pdf], false);
+    assert_eq!(titles(&one[..4]), pdf);
+    assert_eq!(
+        titles(&one[4..]),
+        ["쪽 뽑기…", "암호 걸기…", "암호 풀기", "-", "용량 줄이기"]
+    );
+    let two = converts(&[Kind::Pdf; 2], false);
+    assert_eq!(titles(&two)[5], "PDF 하나로 합치기");
+    assert_eq!(
+        titles(&converts(&[Kind::Workbook], false)),
+        ["PDF", "쪽마다 JPG", "쪽마다 PNG", "엑셀용 CSV"]
+    );
+}
+
+/// Without a program for them, sounds and videos have one line that says what is missing.
+#[test]
+fn sounds_and_videos_say_what_converts_them() {
+    let missing = converts(&[Kind::Video], false);
+    assert_eq!(titles(&missing), ["FFmpeg을 설치하면 바꿀 수 있습니다"]);
+    assert!(!missing[0].is_selectable());
+    assert_eq!(
+        titles(&converts(&[Kind::Video], true))[..3],
+        ["MP4", "소리만 MP3", "GIF (처음 15초)"]
+    );
+    assert_eq!(titles(&converts(&[Kind::Sound], true))[0], "MP3");
+    assert_eq!(converts(&[Kind::Archive], true), []);
+    assert_eq!(converts(&[Kind::Picture, Kind::Sound], false), []);
 }
 
 /// 풀어진 이름 합치기… is beside 이름 바꾸기, for what has such a name or may have one in it.

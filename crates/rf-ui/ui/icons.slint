@@ -6,7 +6,7 @@ import { Theme } from "theme.slint";
 
 export component Icon inherits Path {
     // One of: logo, back, forward, up, new-folder, copy, move, delete, rename, undo,
-    // list-view, select, search, folder, file, link, drive, computer, collection, restore, star, plus, close,
+    // list-view, select, search, folder, file, link, drive, eject, computer, collection, restore, star, plus, close,
     // pause, play, speaker, speaker-off, check, unpack, by-folder,
     // sort-up, sort-down, chevron-right, chevron-down, warning, pin, cloud, checked, cut, hidden, those of the
     // photo viewer (minus, fit, actual, turn-left, turn-right, info, full-screen,
@@ -136,6 +136,9 @@ export component Icon inherits Path {
         }
         if (name == "drive") {
             return "M5 6h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z M7 14h.01M11 14h6";
+        }
+        if (name == "eject") {
+            return "M12 5l7 9H5z M5 18.5h14";
         }
         if (name == "computer") {
             // A screen on its stand: 내 PC.

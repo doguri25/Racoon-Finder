@@ -2,6 +2,7 @@
 //! filtering.
 
 pub mod cancel;
+pub mod convert;
 pub mod filter;
 pub mod local;
 mod names;

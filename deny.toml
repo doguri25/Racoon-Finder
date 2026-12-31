@@ -12,7 +12,13 @@ all-features = true
 [advisories]
 yanked = "deny"
 unmaintained = "workspace"
-ignore = []
+ignore = [
+    # quick-xml 0.38 reads crafted XML slowly, or into too much memory. Only citationberg has it, which
+    # typst-library reads the styles of citations with (through hayagriva). office2pdf writes no citations,
+    # so nothing of a document gets there, and the program that converts it has bounded memory and time.
+    { id = "RUSTSEC-2026-0194", reason = "no file reaches it: only citation styles are read with it" },
+    { id = "RUSTSEC-2026-0195", reason = "no file reaches it: only citation styles are read with it" },
+]
 
 [licenses]
 # Only GPL-3.0-compatible licenses (PRD 8.5). Anything not listed, and any crate
@@ -27,6 +33,9 @@ allow = [
     "CC0-1.0",
     "GPL-3.0-only",
     "GPL-3.0-or-later",
+    # The licence of the JPEG library, which translations of it to Rust keep. It asks for a sentence that
+    # names the group; scripts/licenses.py writes it into LICENSES.txt.
+    "IJG",
     "ISC",
     "LGPL-2.1-or-later",
     "LGPL-3.0-or-later",

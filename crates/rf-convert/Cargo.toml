@@ -1,0 +1,64 @@
+[package]
+name = "rf-convert"
+description = "Makes files of another kind out of files: pictures, PDF files, documents, tables, songs and videos, each in a program of its own."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Not used here: rhwp hashes with it, and `pure` has it compile no C, as rf-ui says.
+blake3 = { version = "1.8.7", features = ["pure"] }
+bytemuck = "1.25.2"
+# What an SVG in a 한글 document holds and names is read as `usvg` does, which draws it for rhwp: with the
+# same version of this and of roxmltree.
+data-url = "0.3.2"
+roxmltree = "0.20.0"
+# How the encoding of a table is read, once rf-search has told it.
+encoding_rs = "0.8.42"
+# The fonts of this computer, and with skrifa what is in them: the versions rf-preview has.
+fontdb = "0.24.0"
+# The keys that lock a PDF file.
+getrandom = "0.4.3"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
+# Chooses the 256 colors of a small PNG. Without its threads.
+imagequant = { version = "4.4.1", default-features = false }
+# Takes PDF files apart and writes them. Without its threads, and without what tells it the time.
+lopdf = { version = "0.48.0", default-features = false }
+# Turns the colors of a phone's photo into those every program shows. The version `image` brings.
+moxcms = "0.8.1"
+# DOCX, PPTX and XLSX files as PDF, laid out by Typst: all of it in Rust, without its own fonts.
+office2pdf = { version = "0.12.1", default-features = false }
+# What `image` writes a PNG with, which does not let one choose the palette.
+png = "0.18.1"
+# Reads the parts of a workbook. The version `wayland-scanner` brings.
+quick-xml = "0.41.0"
+# Reads, writes and draws 한글 documents (HWP, HWPX). Without its defaults it has no network in it.
+rhwp = { version = "0.9.3", default-features = false }
+serde = { version = "1.0.229", features = ["derive"] }
+skrifa = "0.50.0"
+# Reads how much of each ink a TIFF has, which `image` does not give. The version `image` brings.
+tiff = "0.11.3"
+# WEBP with loss, all of it in Rust, which `image` does not write.
+webp-lossy = { version = "0.2.0", features = ["vp8l"] }
+# DOCX, PPTX and XLSX files are zips. The version and the unpacker of `rf-archive`.
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Reads how much of each ink a JPEG has. The version `image` brings.
+zune-jpeg = "0.5.15"
+# Which files are archives.
+rf-archive = { version = "0.13.0", path = "../rf-archive" }
+rf-core = { version = "0.13.0", path = "../rf-core" }
+rf-platform = { version = "0.13.0", path = "../rf-platform" }
+rf-preview = { version = "0.13.0", path = "../rf-preview" }
+rf-search = { version = "0.13.0", path = "../rf-search" }
+rf-vfs = { version = "0.13.0", path = "../rf-vfs" }
+
+[dev-dependencies]
+flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
+kamadak-exif = "0.6.2"
+tempfile = "3.27.0"

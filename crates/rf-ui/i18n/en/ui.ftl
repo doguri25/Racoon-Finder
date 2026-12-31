@@ -62,6 +62,28 @@ command-unpack-beside = Unpack Beside Archive
 # Opens the window that makes an archive (ARC-03). The item that asks nothing is pack-into in
 # pack.ftl.
 command-pack = Pack…
+# Makes files of another kind (CONV): the title of the submenu, and its items.
+command-convert = Convert
+convert-one-pdf = One PDF
+convert-pages-jpg = Each Page as JPG
+convert-pages-png = Each Page as PNG
+convert-pick = Extract Pages…
+convert-merge = Merge Into One PDF
+convert-lock = Lock with Password…
+convert-unlock = Remove Password
+convert-text = Text Only (TXT)
+convert-csv = CSV for Excel
+convert-sound = Sound Only (MP3)
+convert-gif = GIF (First 15 Seconds)
+convert-smaller = Reduce File Size
+convert-smaller-well = Keep It Looking Good
+convert-at-most-1 = 1 MB or Less
+convert-at-most-2 = 2 MB or Less
+convert-at-most-5 = 5 MB or Less
+convert-at-most-10 = 10 MB or Less
+# A submenu: how many pixels the long side of a picture is to have.
+convert-sides = Shrink the Long Side
+convert-no-program = Install FFmpeg to Convert These
 command-quick-look = Quick Look
 command-show-photos = View in Photo Viewer
 command-show-text = View in Text Viewer
@@ -474,6 +496,8 @@ sidebar-favorites = Favorites
 sidebar-collections = Collections
 # The head over This PC (or Computer) and the drives: not the name of its first row.
 sidebar-drives = Drives
+# The name of the Eject button in a drive's row while the drive is being ejected.
+sidebar-ejecting = Ejecting
 # Where a dragged favorite would go, between the others.
 sidebar-insert-here = Insertion Point
 
@@ -671,6 +695,13 @@ password-show = Show password
 password-keep = Remember until the app quits
 password-trying = Checking the password…
 # The window that makes an archive (ARC-03). Show password is password-show.
+# The window that takes pages out of a PDF, or locks one (CONV). The words of its password fields are pack-password, pack-password-again and password-show.
+convert-pages-window = Extract Pages
+convert-pages-field = Pages
+convert-pages-hint = 1-3, 5
+convert-pages-start = Extract
+convert-lock-window = Lock PDF with Password
+convert-lock-start = Lock
 pack-window = Pack
 pack-name = Name
 pack-folder = Location

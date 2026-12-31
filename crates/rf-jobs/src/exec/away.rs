@@ -197,7 +197,7 @@ impl Ctx<'_> {
         }
         self.wait_until_there()?;
         for left in unswept {
-            remove_orphans(self.env.vfs, left.job, &left.folders, partials);
+            remove_orphans(self.env.vfs, left.job, &left.folders, partials, false);
         }
         Ok(())
     }
@@ -224,6 +224,7 @@ impl Ctx<'_> {
                 note(&pack.target);
                 pack.sources.iter().for_each(note);
             }
+            JobSpec::Convert(convert) => convert.sources.iter().for_each(note),
             JobSpec::Sync(sync) => {
                 let work = &sync.work;
                 for copy in &work.copies {
