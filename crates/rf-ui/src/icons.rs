@@ -1080,19 +1080,25 @@ mod tests {
         let (_held, gate) = mpsc::channel::<()>();
         let gate = Mutex::new(gate);
         let source: IconSource = Arc::new(move |want: &IconWant| {
-            match number(want) {
-                0 => {
+            match folder_of(want).and_then(Path::to_str) {
+                Some("0") => {
                     let _ = gate.lock().map(|gate| gate.recv());
                 }
-                1 => panic!("the system's code broke"),
+                Some("1") => panic!("the system's code broke"),
                 _ => {}
             }
             (Came::None, true)
         });
-        let pool = IconPool::with(source, 1, Duration::from_millis(100));
-        pool.want((0..4).map(want).collect());
+        let pool = IconPool::with(source, 1, Duration::from_millis(300));
+        // Each in a folder of its own: where the trace of the panic takes longer to write than the pool
+        // waits, that one hangs too, and with two of one folder the rest of it fails.
+        let apart = |n: usize| IconWant {
+            of: IconOf::Item(Path::new(&n.to_string()).join("icon")),
+            ..want(n)
+        };
+        pool.want((0..4).map(apart).collect());
         let mut came = all(&pool);
-        came.sort_by_key(|ready| number(&ready.want));
+        came.sort_by(|a, b| folder_of(&a.want).cmp(&folder_of(&b.want)));
         let failed: Vec<bool> = came
             .iter()
             .map(|ready| matches!(ready.came, Came::Failed))
