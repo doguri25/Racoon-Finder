@@ -28,8 +28,13 @@ trash-empty-sized =
     휴지통의 항목 { $count }개({ $size })를 모두 영구 삭제할까요?
     되돌릴 수 없습니다.
 trash-already-empty = 휴지통이 비어 있습니다
-# 비우기가 끝난 뒤. $count: 확인 창이 센 항목의 수(그 뒤에 들어온 항목은 남는다).
-trash-emptied = 휴지통을 비웠습니다(항목 { $count }개)
+# 비우려고 휴지통을 읽는 동안 휴지통 비우기…를 다시 눌렀을 때.
+trash-reading = 휴지통을 읽는 중입니다. 다 읽으면 비울지 묻습니다
+# 비우기가 끝난 뒤. $count: 지운 항목의 수(확인 창이 뜬 뒤에 들어온 항목은 남는다). 0: 그사이 다른 앱이 모두 비웠다.
+trash-emptied = { $count ->
+        [0] 휴지통을 비웠습니다
+       *[other] 휴지통을 비웠습니다(항목 { $count }개)
+    }
 # 휴지통 목록 위의 띠.
 trash-note = 항목 { $count }개
 trash-note-sized = 항목 { $count }개 · { $size }

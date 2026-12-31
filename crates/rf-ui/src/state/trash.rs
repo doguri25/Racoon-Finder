@@ -24,7 +24,13 @@
 //!   sidebar's 휴지통 ([`AppState::trash_row_command`]) and from Finder's key on macOS, while the
 //!   panes show folders. The trash is read first, by the pane that shows it or for the question
 //!   alone ([`EmptyAsk`]), and the question counts what was read: just that is deleted, whatever
-//!   comes to the trash while the question waits.
+//!   comes to the trash while the question waits. Asked again while the trash is read, it goes on
+//!   with that read and says so.
+//! - **An item goes out of the trash once.** 모두 복원 leaves out the items that a job takes out
+//!   already ([`JobRows::leaving_trash`](crate::jobs::JobRows::leaving_trash)), and is off while a job
+//!   of 모두 복원 or 휴지통 비우기… goes on ([`AppState::clears_trash`]). No command acts on the row
+//!   of an item that a job took out, until the list is read again and the row goes
+//!   ([`Tab::forget_trashed`](crate::pane::Tab::forget_trashed)).
 //! - **The trash cannot be watched**: every tab that shows it lists it again after a job of the
 //!   app's that changes it ends ([`changes_trash`]), when the window comes to the front
 //!   ([`AppState::window_focused`]), and on F5. A row may still be stale (another app emptied
@@ -34,12 +40,12 @@
 //!   with the bar of how full each is; opening one goes to its top folder. F5 there finds the
 //!   drives again ([`Effect::FindPlaces`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::Path;
 
 use rf_core::{EntryKind, ErrorKind, VPath};
-use rf_jobs::{FailureReason, JobReport, JobSpec, Outcome, UndoRecord};
+use rf_jobs::{FailureReason, JobId, JobReport, JobSpec, Outcome, UndoRecord};
 use rf_vfs::{Capabilities, ShellPlace, SortSpec, TrashItem, drive_name};
 
 use super::jobs::submit;
@@ -47,6 +53,7 @@ use super::{AppState, Effect, RIGHT, ToastAction};
 use crate::dialogs::{Confirm, Modal};
 use crate::facts::Known;
 use crate::format::{folder_label, shell_place_at};
+use crate::jobs::Started;
 use crate::keys::Command;
 use crate::loader::{LoadEvent, LoadRequest};
 use crate::pane::{LoadStatus, Pane, Tab, next_generation};
@@ -83,9 +90,12 @@ enum EmptyAsk {
 pub(super) struct TrashWork {
     /// The listing 휴지통 비우기… waits for, to ask with the items as they are then.
     empty: Option<EmptyAsk>,
+    /// The job one of them submitted, with how many items of the trash it leaves there, until the
+    /// engine starts it ([`AppState::trash_job_started`]), or another when it was not let start.
+    submitted: Option<(JobSpec, usize)>,
     /// Their jobs that have not ended, each with how many items of the trash it leaves there:
     /// their ends say so.
-    jobs: Vec<(JobSpec, usize)>,
+    jobs: HashMap<JobId, usize>,
 }
 
 /// What the place of the shell `folder` is lets commands do there, as its provider's capability
@@ -122,6 +132,35 @@ pub fn changes_trash(spec: &JobSpec) -> bool {
             true
         }
         _ => false,
+    }
+}
+
+/// Where in the trash the items were that the job of `report` took out of it, as far as the report
+/// tells: not for a delete that was stopped, nor for an undo.
+fn taken_out(report: &JobReport) -> HashSet<&Path> {
+    match (&report.spec, &report.undo) {
+        (_, Some(UndoRecord::Restored { items })) => items
+            .iter()
+            .filter_map(|item| item.location.as_ref()?.as_local())
+            .collect(),
+        (JobSpec::DeleteFromTrash { items }, _)
+            if matches!(
+                report.outcome,
+                Outcome::Completed | Outcome::CompletedWithErrors
+            ) =>
+        {
+            let failed: HashSet<&Path> = report
+                .failures
+                .iter()
+                .filter_map(|failure| failure.source.as_ref()?.as_local())
+                .collect();
+            items
+                .iter()
+                .map(|item| item.location.as_path())
+                .filter(|place| !failed.contains(place))
+                .collect()
+        }
+        _ => HashSet::new(),
     }
 }
 
@@ -220,11 +259,17 @@ impl AppState {
         }
     }
 
-    /// A job of `spec` ended: when it changes the trash ([`changes_trash`]), which cannot be
-    /// watched, the tabs that show the trash list it again, so that what it did shows.
-    pub(super) fn trash_changed(&mut self, spec: &JobSpec) -> Vec<Effect> {
-        if self.quitting || !changes_trash(spec) {
+    /// The job of `report` ended: when it changes the trash ([`changes_trash`]), which cannot be
+    /// watched, the tabs that show the trash list it again, so that what it did shows. Until then no
+    /// command acts on the rows of what it took out.
+    pub(super) fn trash_changed(&mut self, report: &JobReport) -> Vec<Effect> {
+        if self.quitting || !changes_trash(&report.spec) {
             return Vec::new();
+        }
+        let gone = taken_out(report);
+        if !gone.is_empty() {
+            let tabs = self.panes.iter_mut().flat_map(Pane::tabs_mut);
+            tabs.for_each(|tab| tab.forget_trashed(&gone));
         }
         self.relist_shell(ShellPlace::Trash)
     }
@@ -469,11 +514,14 @@ impl AppState {
     /// it holds now, by the pane on screen that shows it, whose list then shows what the question
     /// counts, or else for the question alone, and the panes stay where they are. The question
     /// opens when that listing comes ([`AppState::empty_listed`], [`AppState::empty_event`]);
-    /// asked again before that, it waits for the newer listing and opens once. Nothing is deleted
+    /// asked again before that, it goes on with that read, and a notice says so. Nothing is deleted
     /// before its button is pressed, and nothing is asked over another window.
     pub(super) fn empty_trash(&mut self) -> Vec<Effect> {
         if self.modal.is_some() || self.quitting {
             return Vec::new();
+        }
+        if self.reads_to_empty() {
+            return vec![Effect::Notice(words::reading_trash().to_owned())];
         }
         let (ask, request) = if let Some(side) = self.trash_side() {
             let request = self.tab_mut(side).reload();
@@ -497,14 +545,32 @@ impl AppState {
         vec![Effect::Load(request)]
     }
 
+    /// Whether the listing 휴지통 비우기… waits for is on its way: not once the tab that read it
+    /// closed or went elsewhere.
+    fn reads_to_empty(&self) -> bool {
+        match &self.trash_work.empty {
+            Some(EmptyAsk::Alone { .. }) => true,
+            Some(EmptyAsk::Tab(waits)) => {
+                let mut tabs = self.panes.iter().flat_map(Pane::tabs);
+                tabs.any(|tab| tab.generation() == *waits)
+            }
+            None => false,
+        }
+    }
+
     /// The generation of the listing 휴지통 비우기… reads for its question alone, which no tab
-    /// waits for ([`AppState::generations`]). None while the window waits behind the tray icon:
-    /// no question brings it back.
+    /// waits for ([`AppState::generations`]).
     pub(super) fn empty_generation(&self) -> Option<u64> {
         match &self.trash_work.empty {
-            Some(EmptyAsk::Alone { generation, .. }) if !self.folders_rest => Some(*generation),
+            Some(EmptyAsk::Alone { generation, .. }) => Some(*generation),
             _ => None,
         }
+    }
+
+    /// The window hides behind the tray icon: 휴지통 비우기… waits for no listing any more, as no
+    /// question brings the window back.
+    pub(super) fn drop_empty_ask(&mut self) {
+        self.trash_work.empty = None;
     }
 
     /// Takes `event` when it is of a listing no tab waits for: one of a list of the address bar,
@@ -535,9 +601,6 @@ impl AppState {
             _ => return Ok(Vec::new()),
         };
         self.trash_work.empty = None;
-        if self.folders_rest {
-            return Ok(Vec::new());
-        }
         Ok(match read {
             Err(ErrorKind::PrivacyDenied) => self.go_to(ShellPlace::Trash.path()),
             read => self.ask_to_empty(read),
@@ -581,52 +644,56 @@ impl AppState {
     /// The question of 휴지통 비우기… was answered yes: the job that deletes just the items it
     /// counted, whose end says that the trash was emptied ([`AppState::emptied_text`]).
     pub(super) fn empty_confirmed(&mut self, spec: JobSpec) -> Effect {
-        self.keep_trash_job(&spec, 0);
+        self.trash_work.submitted = Some((spec.clone(), 0));
         submit(spec, None)
     }
 
-    /// Keeps that `spec` is a job of 휴지통 비우기… or 모두 복원, which leaves `stay` items of the
-    /// trash there, until it ends ([`AppState::trash_job_ended`]).
-    fn keep_trash_job(&mut self, spec: &JobSpec, stay: usize) {
-        // One that was not let start has no end that takes it out.
-        self.trash_job_ended(spec);
-        self.trash_work.jobs.push((spec.clone(), stay));
-    }
-
-    /// What the end of a job of `spec` without failures says when 휴지통 비우기… submitted it;
-    /// nothing for 영구 삭제… of some items, which the list shows.
-    pub(super) fn emptied_text(&self, spec: &JobSpec) -> Option<String> {
-        let JobSpec::DeleteFromTrash { items } = spec else {
-            return None;
-        };
-        self.empties_trash(spec)
-            .then(|| words::trash_emptied(items.len()))
-    }
-
-    /// Whether 휴지통 비우기… submitted the job of `spec`, which has not ended.
-    pub fn empties_trash(&self, spec: &JobSpec) -> bool {
-        matches!(spec, JobSpec::DeleteFromTrash { .. })
-            && self.trash_work.jobs.iter().any(|(asked, _)| asked == spec)
-    }
-
-    /// A job of `spec` ended and was told of: when it is one of 휴지통 비우기… or 모두 복원,
-    /// what was kept to tell of it goes.
-    pub(super) fn trash_job_ended(&mut self, spec: &JobSpec) {
-        if let Some(at) = self
-            .trash_work
-            .jobs
-            .iter()
-            .position(|(asked, _)| asked == spec)
+    /// The engine started `started`: when 휴지통 비우기… or 모두 복원 submitted it, it is theirs
+    /// until it ends ([`AppState::trash_job_ended`]).
+    pub(super) fn trash_job_started(&mut self, started: &Started) {
+        if let Some((spec, stay)) = self.trash_work.submitted.take()
+            && started.spec.as_deref() == Some(&spec)
         {
-            self.trash_work.jobs.swap_remove(at);
+            self.trash_work.jobs.insert(started.id, stay);
         }
+    }
+
+    /// Whether 휴지통 비우기… submitted the job `started`, which the engine has started just now
+    /// ([`AppState::track`] comes after it).
+    pub fn empties_trash(&self, started: &Started) -> bool {
+        let submitted = self.trash_work.submitted.as_ref();
+        submitted.is_some_and(|(spec, _)| {
+            matches!(spec, JobSpec::DeleteFromTrash { .. }) && started.spec.as_deref() == Some(spec)
+        })
+    }
+
+    /// Whether a job of 모두 복원 or 휴지통 비우기… of this window goes on: 모두 복원 is off
+    /// meanwhile, as that job takes out what it would.
+    pub fn clears_trash(&self) -> bool {
+        !self.trash_work.jobs.is_empty()
+    }
+
+    /// What the end of the job of `report`, without failures, says when 휴지통 비우기… submitted it:
+    /// how many items it deleted, without those that another app took out meanwhile. Nothing for
+    /// 영구 삭제… of some items, which the list shows.
+    pub(super) fn emptied_text(&self, report: &JobReport) -> Option<String> {
+        let asked = matches!(report.spec, JobSpec::DeleteFromTrash { .. })
+            && self.trash_work.jobs.contains_key(&report.id);
+        asked.then(|| words::trash_emptied(report.done.files.saturating_add(report.done.dirs)))
+    }
+
+    /// The job `id` ended and was told of: when it is one of 휴지통 비우기… or 모두 복원, what was
+    /// kept to tell of it goes.
+    pub(super) fn trash_job_ended(&mut self, id: JobId) {
+        self.trash_work.jobs.remove(&id);
     }
 
     /// 모두 복원 of the strip and of the menu: every item of the trash that the active pane shows,
     /// whatever is chosen or a filter hides, goes back where it was, as 복원 puts them back
     /// ([`AppState::restore_items`]), in one job that one Ctrl+Z undoes. An item whose original
     /// place the trash does not keep (often on macOS) stays, and the end of the job says how many
-    /// do ([`AppState::restore_toast`]).
+    /// do ([`AppState::restore_toast`]). An item that a job takes out already is left to that job:
+    /// pressed twice, it restores once.
     fn restore_all(&mut self) -> Vec<Effect> {
         let side = self.active;
         if self.modal.is_some()
@@ -639,18 +706,27 @@ impl AppState {
         if all.is_empty() {
             return vec![Effect::Notice(words::trash_already_empty().to_owned())];
         }
-        let count = all.len();
-        let items: Vec<_> = all
-            .into_iter()
-            .filter_map(|item| Some((item.original.clone()?, item)))
-            .map(|(to, item)| (item, to))
-            .collect();
+        let leaving = self.jobs.leaving_trash();
+        let mut stay = 0;
+        let mut items = Vec::new();
+        for item in all {
+            if leaving.contains(item.location.as_path()) {
+                continue;
+            }
+            match item.original.clone() {
+                Some(to) => items.push((item, to)),
+                None => stay += 1,
+            }
+        }
         if items.is_empty() {
+            // The jobs that take the rest out tell of it.
+            if !leaving.is_empty() {
+                return Vec::new();
+            }
             return vec![Effect::Notice(words::restore_place_unknown().to_owned())];
         }
-        let stay = count - items.len();
         let spec = JobSpec::RestoreFromTrash { items };
-        self.keep_trash_job(&spec, stay);
+        self.trash_work.submitted = Some((spec.clone(), stay));
         vec![submit(spec, Some(side))]
     }
 
@@ -714,13 +790,7 @@ impl AppState {
         if gone.len() != report.failures.len() {
             return None;
         }
-        let asked = |(asked, _): &&(JobSpec, usize)| *asked == report.spec;
-        let stay = self
-            .trash_work
-            .jobs
-            .iter()
-            .find(asked)
-            .map_or(0, |(_, n)| *n);
+        let stay = self.trash_work.jobs.get(&report.id).copied().unwrap_or(0);
         if !gone.is_empty() {
             let text = words::and_stay(words::restore_folders_gone(gone.len()), stay);
             return Some(self.toast(text, Some(ToastAction::RestoreElsewhere(gone))));

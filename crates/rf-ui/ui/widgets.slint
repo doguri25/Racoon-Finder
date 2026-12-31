@@ -86,8 +86,9 @@ export component TextButton inherits Rectangle {
     // In a theme of light the button is a pill of glass that floats over the light: one of the
     // window's toolbar, which has no bar there.
     in property <bool> floating;
-    // It has a frame at rest too, for a button that stands among text.
-    in property <bool> framed;
+    // It is on a raised ground, beside words: a frame tells it from them, and under the pointer it
+    // takes the ground of a list, as the raised one would not show.
+    in property <bool> on-raised;
     callback clicked();
 
     private property <bool> floats: root.floating && Theme.lit;
@@ -95,8 +96,8 @@ export component TextButton inherits Rectangle {
     height: self.floats ? 36px : 32px;
     horizontal-stretch: 0;
     border-radius: Theme.pill;
-    background: root.floats ? Theme.glass-bar : !root.enabled ? transparent : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.raised : transparent;
-    border-width: root.floats || (root.framed && (root.enabled || !Theme.marks)) ? 1px : 0px;
+    background: root.floats ? Theme.glass-bar : !root.enabled ? transparent : touch.pressed ? Theme.pressed : !touch.has-hover ? transparent : root.on-raised ? Theme.panel : Theme.raised;
+    border-width: root.floats || (root.on-raised && (root.enabled || !Theme.marks)) ? 1px : 0px;
     border-color: Theme.border;
     accessible-role: button;
     accessible-label: root.text;
@@ -283,7 +284,8 @@ component ToastButton inherits Rectangle {
     in property <string> label;
     callback clicked();
 
-    min-width: 32px;
+    // Never narrower than its words: a long message gives way instead.
+    min-width: max(32px, words.preferred-width);
     height: 32px;
     border-radius: Theme.radius;
     background: touch.pressed ? Theme.toast-pressed : touch.has-hover ? Theme.toast-hover : transparent;
@@ -293,7 +295,7 @@ component ToastButton inherits Rectangle {
         root.clicked();
     }
 
-    HorizontalLayout {
+    words := HorizontalLayout {
         padding-left: root.text != "" ? Theme.gap-m : 0;
         padding-right: root.text != "" ? Theme.gap-m : 0;
         alignment: center;
@@ -321,8 +323,8 @@ component ToastButton inherits Rectangle {
 }
 
 // Notice in the lower right corner: a message, an optional action (`action` is its
-// label; empty hides it) and a close button. `hovered` while the pointer is over it, its
-// buttons included.
+// label; empty hides it) and a close button. Where the message has no room in one line it goes on
+// in the next. `hovered` while the pointer is over it, its buttons included.
 export component Toast inherits Rectangle {
     in property <string> message;
     in property <string> action;
@@ -353,18 +355,31 @@ export component Toast inherits Rectangle {
                 text: root.message;
                 color: Theme.toast-text;
                 vertical-alignment: center;
+                wrap: word-wrap;
+                min-width: 0px;
+                horizontal-stretch: 1;
             }
-            if root.action != "": ToastButton {
-                text: root.action;
-                clicked => {
-                    root.action-clicked();
+            if root.action != "": VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+
+                ToastButton {
+                    text: root.action;
+                    clicked => {
+                        root.action-clicked();
+                    }
                 }
             }
-            ToastButton {
-                icon: "close";
-                label: Tr.toast-close;
-                clicked => {
-                    root.closed();
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+
+                ToastButton {
+                    icon: "close";
+                    label: Tr.toast-close;
+                    clicked => {
+                        root.closed();
+                    }
                 }
             }
         }

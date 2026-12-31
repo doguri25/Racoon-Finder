@@ -68,7 +68,7 @@ export component TrashStrip inherits Rectangle {
 
             TextButton {
                 height: 28px;
-                framed: true;
+                on-raised: true;
                 text: Tr.command-restore-all;
                 enabled: root.view.restores;
                 clicked => {
@@ -82,7 +82,7 @@ export component TrashStrip inherits Rectangle {
 
             TextButton {
                 height: 28px;
-                framed: true;
+                on-raised: true;
                 icon: "delete";
                 compact: root.tight;
                 text: Tr.command-empty-trash;

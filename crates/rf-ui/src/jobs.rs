@@ -23,7 +23,7 @@
 //! written here and not through the engine.
 
 use std::cell::OnceCell;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -1119,6 +1119,24 @@ impl JobRows {
     pub fn work_in(&self, folder: &VPath) -> bool {
         let specs = self.jobs.iter().filter_map(|job| job.spec.as_deref());
         specs.into_iter().any(|spec| spec.works_in(folder))
+    }
+
+    /// Where in the trash the items are that a job which has not ended takes out, of this window or
+    /// another one.
+    pub fn leaving_trash(&self) -> HashSet<&Path> {
+        let mut places = HashSet::new();
+        for spec in self.jobs.iter().filter_map(|job| job.spec.as_deref()) {
+            match spec {
+                JobSpec::RestoreFromTrash { items } => {
+                    places.extend(items.iter().map(|(item, _)| item.location.as_path()));
+                }
+                JobSpec::DeleteFromTrash { items } => {
+                    places.extend(items.iter().map(|item| item.location.as_path()));
+                }
+                _ => {}
+            }
+        }
+        places
     }
 
     /// Whether a job will end by itself: one that is not paused, does not wait for a drive that went

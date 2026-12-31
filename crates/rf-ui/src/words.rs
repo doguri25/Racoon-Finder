@@ -3054,10 +3054,15 @@ fn sized(key: &str, with_size: &str, n: usize, size: Option<u64>) -> String {
     }
 }
 
-/// The notice after 휴지통 비우기… deleted the `n` items its question counted: what came to the
-/// trash since stays, so it says how many went.
-pub fn trash_emptied(n: usize) -> String {
-    t("trash-emptied", &[("count", count(n))])
+/// The notice when 휴지통 비우기… is asked for again while it reads the trash for its question.
+pub fn reading_trash() -> &'static str {
+    t_static("trash-reading")
+}
+
+/// The notice after 휴지통 비우기… deleted `n` of the items its question counted: what came to the
+/// trash since stays, so it says how many went, or no number when others had taken them all.
+pub fn trash_emptied(n: u64) -> String {
+    t("trash-emptied", &[("count", number(n))])
 }
 
 /// What the strip above the trash's list says it holds: how many items, and their size when the

@@ -1054,3 +1054,90 @@ fn carry_out_view(window: &MainWindow, id: &MenuId) {
         window.invoke_app_menu_keys_later("back".into());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use rf_jobs::{JobEvent, JobId, JobReport, JobSpec, Outcome};
+    use rf_vfs::{ShellPlace, TrashItem, trash_entry};
+
+    use super::super::testkit::Bench;
+    use super::list_facts;
+    use crate::jobs::{JobEffect, Started};
+    use crate::loader::LoadEvent;
+    use crate::state::{AppState, Effect, LEFT};
+    use crate::words::JobWork;
+
+    /// What `go_to` the trash asks to load comes at once, as holding `item`.
+    fn list_trash(state: &mut AppState, item: &TrashItem) {
+        let effects = state.go_to(ShellPlace::Trash.path());
+        let [Effect::Load(request)] = effects.as_slice() else {
+            panic!("one listing: {effects:?}");
+        };
+        let generation = request.generation;
+        state.loaded(LoadEvent::TrashItems {
+            generation,
+            items: vec![item.clone()],
+        });
+        state.loaded(LoadEvent::Listed {
+            generation,
+            entries: vec![trash_entry(item)],
+        });
+    }
+
+    /// 모두 복원 is off in the strip above the trash's list, and in the menu of the list's empty
+    /// part, while a job clears the trash. (Nothing here reaches a worker or the engine, which would
+    /// work on the trash of the computer.)
+    #[test]
+    fn restore_all_is_off_until_the_job_that_clears_the_trash_ends() {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let bench = Bench::new(dir.path(), dir.path(), dir.path(), &[], (1280.0, 800.0));
+        let restores = || {
+            let strip = bench.window.get_left_pane().trash.restores;
+            assert_eq!(list_facts(&bench.window, 0).trash_restores, strip);
+            strip
+        };
+        let mut item = TrashItem::at(dir.path().join("Trash").join("files").join("a"), false);
+        item.original = Some(PathBuf::from(dir.path()).join("a"));
+        bench.controller().update(|state| {
+            list_trash(state, &item);
+            Vec::new()
+        });
+        assert!(restores());
+
+        let id = JobId(1);
+        let mut spec: Option<JobSpec> = None;
+        bench.controller().update(|state| {
+            let effects = state.trash_command("restore-all").expect("a command");
+            let [Effect::Job(JobEffect::Submit { spec: asked, .. })] = effects.as_slice() else {
+                panic!("one job: {effects:?}");
+            };
+            state.track(Started {
+                id,
+                spec: Some(Arc::new(asked.clone())),
+                work: JobWork::Restore,
+                origin: Some(LEFT),
+                via_history: false,
+            });
+            spec = Some(asked.clone());
+            Vec::new()
+        });
+        assert!(!restores());
+
+        // It was cancelled before it put anything back.
+        let mut report = JobReport::new(id, &spec.expect("the job"));
+        report.outcome = Outcome::Cancelled;
+        bench.controller().update(|state| {
+            let _ = state.job_event(JobEvent::Finished {
+                id,
+                report: Arc::new(report),
+            });
+            Vec::new()
+        });
+        assert!(restores());
+        bench.finish();
+    }
+}

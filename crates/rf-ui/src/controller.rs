@@ -5172,6 +5172,7 @@ impl Controller {
                 // A list of what is below the folder has a view that goes with it.
                 view.own_view = pane.active_tab().deep().is_none()
                     && state.views().own(pane.active_tab().location()).is_some();
+                view.trash.restores &= !state.clears_trash();
                 let chevron = state
                     .subfolders()
                     .filter(|list| list.side() == side)

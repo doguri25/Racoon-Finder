@@ -1752,6 +1752,14 @@ mod tests {
             ),
             "2 links created"
         );
+        // An emptying of what another app had taken out already says no number.
+        let emptied = |n: usize| {
+            let args = [("count", count(n)), (OS_ARG, os_arg(Os::Windows))];
+            en.text("trash-emptied", &args)
+        };
+        assert_eq!(emptied(0), "Recycle Bin emptied");
+        assert_eq!(emptied(1), "Recycle Bin emptied (1 item)");
+        assert_eq!(emptied(2), "Recycle Bin emptied (2 items)");
         // A work the messages do not know reads as the general one, in both languages.
         assert_eq!(en.text("job-done", &work("compress", Os::Other)), "Done");
         assert_eq!(

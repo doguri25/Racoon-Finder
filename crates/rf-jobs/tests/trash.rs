@@ -410,6 +410,69 @@ mod in_a_trash_of_its_own {
         JobEngine::start(EngineConfig::new(vfs, Arc::new(NonInteractive)))
     }
 
+    /// The names the trash holds, sorted.
+    fn in_bin(b: &Bin) -> Vec<String> {
+        let items = b.trash.list().unwrap().into_iter();
+        let mut names: Vec<_> = items
+            .map(|item| item.name.to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Items of the trash whose folder went there after them come back after it, in whatever order
+    /// they are asked for. The undo sends each to the trash by itself again, the folder last, and
+    /// not with them in it; so do the redo and its undo.
+    #[test]
+    fn what_was_in_a_trashed_folder_comes_back_after_it_and_leaves_before_it() {
+        let b = bin();
+        let work = b.home.join("work");
+        std::fs::create_dir_all(work.join("assets")).unwrap();
+        std::fs::write(work.join("assets/a.png"), "A").unwrap();
+        std::fs::write(work.join("assets/b.png"), "B").unwrap();
+        let mut items = Vec::new();
+        for path in ["assets/b.png", "assets", ""] {
+            let path = work.join(path);
+            let location = b.trash.move_to_trash(&v(&path)).unwrap().unwrap();
+            let item = b.item_at(&location);
+            let to = item.original.clone().unwrap();
+            items.push((item, to));
+        }
+        assert!(!work.exists());
+        let all = ["assets", "b.png", "work"];
+        assert_eq!(in_bin(&b), all);
+
+        let restored = run_with(
+            &JobSpec::RestoreFromTrash { items },
+            &b.vfs,
+            &NonInteractive,
+        );
+        let is_back = || {
+            assert_eq!(names(&work.join("assets")), ["a.png", "b.png"]);
+            assert_eq!(in_bin(&b), [] as [&str; 0]);
+        };
+        assert_eq!(restored.failures, []);
+        assert_eq!((restored.done.files, restored.done.dirs), (1, 2));
+        is_back();
+
+        let mut record = restored.undo.unwrap();
+        for _ in 0..2 {
+            let undone = run_with(&JobSpec::Undo(record), &b.vfs, &NonInteractive);
+            assert_eq!(undone.failures, []);
+            assert_eq!(undone.skipped, 0);
+            assert!(!work.exists());
+            assert_eq!(in_bin(&b), all);
+            let redone = run_with(
+                &JobSpec::Undo(undone.undo.unwrap()),
+                &b.vfs,
+                &NonInteractive,
+            );
+            assert_eq!(redone.failures, []);
+            is_back();
+            record = redone.undo.unwrap();
+        }
+    }
+
     #[test]
     fn a_restore_comes_back_and_its_undo_sends_it_to_the_trash_again() {
         let b = bin();
@@ -459,14 +522,11 @@ mod in_a_trash_of_its_own {
     #[test]
     fn an_item_goes_where_the_user_chose() {
         let b = bin();
-        let item = b.trashed("a.txt", "A");
+        let (item, stays) = (b.trashed("a.txt", "A"), b.trashed("b.txt", "B"));
         let chosen = b.home.join("chosen.txt");
-        let missing = b.home.join("no-such-folder").join("a.txt");
+        let missing = b.home.join("no-such-folder").join("b.txt");
         let spec = JobSpec::RestoreFromTrash {
-            items: vec![
-                (item.clone(), missing.clone()),
-                (item.clone(), chosen.clone()),
-            ],
+            items: vec![(stays, missing.clone()), (item, chosen.clone())],
         };
         let rep = run_with(&spec, &b.vfs, &NonInteractive);
         assert_eq!(rep.outcome, Outcome::CompletedWithErrors);
@@ -487,6 +547,7 @@ mod in_a_trash_of_its_own {
         assert_eq!(std::fs::read_to_string(&chosen).unwrap(), "A");
         assert_eq!(rep.outputs, [v(&chosen)]);
         assert!(!b.home.join("a.txt").exists());
+        assert_eq!(in_bin(&b), ["b.txt"]);
     }
 
     /// An item that left the trash (another app restored or deleted it) is said to be no longer

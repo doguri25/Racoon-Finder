@@ -85,9 +85,11 @@ pub(crate) fn tell_changed(ctx: &Ctx<'_>) {
 }
 
 /// Puts each `(item, to)` back from the trash, as one step under [`ERRORS`] (see
-/// [`restore_one`]); the plan counts the items. What came back goes to the outputs at the path it
-/// took, and the report's record sends it to the trash again (`UndoRecord::Restored`); `None`
-/// when nothing came back. A cancel stops the job between two items.
+/// [`restore_one`]); the plan counts the items. A folder goes back before what was in it and went
+/// to the trash by itself, which has no folder to go to until then; otherwise the order is that of
+/// `items`. What came back goes to the outputs at the path it took, and the report's record sends
+/// it to the trash again (`UndoRecord::Restored`); `None` when nothing came back. A cancel stops
+/// the job between two items.
 pub(crate) fn run_restore(ctx: &mut Ctx<'_>, items: &[(TrashItem, PathBuf)]) {
     let mut totals = Totals::default();
     for (item, _) in items {
@@ -96,7 +98,9 @@ pub(crate) fn run_restore(ctx: &mut Ctx<'_>, items: &[(TrashItem, PathBuf)]) {
     ctx.planned(totals);
     let trash = ShellPlace::Trash.path();
     let mut restored = Vec::new();
-    for (item, to) in items {
+    let mut in_order: Vec<_> = items.iter().collect();
+    in_order.sort_by_key(|(_, to)| to.components().count());
+    for (item, to) in in_order {
         let source = place_of(item);
         let target = VPath::local(to).ok();
         let back = ctx.attempt(ERRORS, source.as_ref(), target.as_ref(), |ctx| {

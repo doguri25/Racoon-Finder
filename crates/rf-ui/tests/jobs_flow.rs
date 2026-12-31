@@ -2211,6 +2211,80 @@ mod a_trash_of_its_own {
         assert!(!bin.home.join("a.txt").exists());
     }
 
+    /// The state with the trash, which holds the files `names` of the home folder, in the right
+    /// pane.
+    fn with_the_trash_open(harness: &mut Harness, bin: &Bin, names: &[&str]) -> AppState {
+        for name in names {
+            write(&bin.home.join(name), name);
+        }
+        let mut state = harness.open(&bin.home, &bin.other);
+        trash_through_the_window(harness, &mut state, names);
+        state.activate(RIGHT);
+        let effects = state.go_to(ShellPlace::Trash.path());
+        harness.carry_out(&mut state, effects);
+        harness.until(&mut state, "the trash's listing", |state| {
+            lists(state, RIGHT, names)
+        });
+        state
+    }
+
+    /// The texts of the toasts among `effects`.
+    fn toasts(effects: &[Effect]) -> Vec<&str> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Toast { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn restoring_everything_twice_at_once_restores_it_once() {
+        let bin = bin();
+        let mut harness = Harness::with_vfs(bin.vfs.clone());
+        let mut state = with_the_trash_open(&mut harness, &bin, &["a.txt", "b.txt"]);
+        // A double press: the second one comes while the job of the first runs.
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let effects = state.trash_command("restore-all").expect("a command");
+            seen.extend(harness.carry_out(&mut state, effects));
+        }
+        seen.extend(harness.run(&mut state, Vec::new()));
+        assert_eq!(toasts(&seen), ["항목 2개를 ‘home’ 폴더로 복원했습니다"]);
+        // And once more when it has ended, before the trash is read again.
+        let effects = state.trash_command("restore-all").expect("a command");
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Job(_))),
+            "{effects:?}"
+        );
+        assert_eq!(read(&bin.home.join("a.txt")), "a.txt");
+        assert_eq!(read(&bin.home.join("b.txt")), "b.txt");
+    }
+
+    #[test]
+    fn an_emptying_counts_the_items_it_deleted_itself() {
+        let bin = bin();
+        let mut harness = Harness::with_vfs(bin.vfs.clone());
+        for (others, told) in [
+            (1, "휴지통을 비웠습니다(항목 1개)"),
+            (2, "휴지통을 비웠습니다"),
+        ] {
+            let mut state = with_the_trash_open(&mut harness, &bin, &["a.txt", "b.txt"]);
+            ask_to_empty(&mut harness, &mut state);
+            // Another app deletes items while the question waits.
+            for item in bin.trash.list().expect("the trash").iter().take(others) {
+                bin.trash.delete_forever(item).expect("it goes");
+            }
+            let effects = state.confirm_accepted();
+            let seen = harness.run(&mut state, effects);
+            assert_eq!(toasts(&seen), [told]);
+            assert_eq!(in_bin(&bin), [] as [String; 0]);
+        }
+    }
+
     #[test]
     fn an_item_trashed_while_the_question_is_open_stays_in_the_trash() {
         let bin = bin();

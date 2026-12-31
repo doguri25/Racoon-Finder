@@ -158,8 +158,9 @@ impl AppState {
     }
 
     /// Follows the job the engine started for an [`Effect::Job`]. A move a drop submitted is
-    /// noted under its job, for the toast of its end (DND-07).
+    /// noted under its job, for the toast of its end (DND-07), as is one that clears the trash.
     pub fn track(&mut self, started: Started) {
+        self.trash_job_started(&started);
         if let Some(spec) = started.spec.as_deref().filter(|_| !started.via_history)
             && let Some(at) = self
                 .drag_submits
@@ -1053,7 +1054,7 @@ impl AppState {
         effects.extend(self.folders_changed(&touched));
         effects.extend(self.items_changed(&report, &listed));
         effects.extend(self.archives_changed(&report));
-        effects.extend(self.trash_changed(&report.spec));
+        effects.extend(self.trash_changed(&report));
         // A move a paste submitted empties the clipboard once it has moved everything.
         effects.extend(self.paste_ended(&report));
         let pasted_in = self.pasted_in(&report);
@@ -1287,7 +1288,7 @@ impl AppState {
                 (text, report.undo.clone().map(ToastAction::Undo))
             }
             (Outcome::Completed, JobWork::Redo) => (words::outcome(Outcome::Completed, work), None),
-            (Outcome::Completed, JobWork::Delete) => (self.emptied_text(&report.spec)?, None),
+            (Outcome::Completed, JobWork::Delete) => (self.emptied_text(report)?, None),
             // Where the items went, with the undo that sends them back to the trash.
             (Outcome::Completed, JobWork::Restore) => return self.restore_toast(report),
             (Outcome::Aborted, _) => (words::outcome(Outcome::Aborted, work), None),

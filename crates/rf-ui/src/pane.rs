@@ -22,6 +22,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -1007,6 +1008,17 @@ impl Tab {
     /// the trash, and until its first listing has come.
     pub fn trash_sum(&self) -> Option<&TrashSum> {
         self.trash_sum.as_ref()
+    }
+
+    /// The items that were at `gone` in the trash have left it: no command acts on their rows any
+    /// more, which stay until the next listing.
+    pub(crate) fn forget_trashed(&mut self, gone: &HashSet<&Path>) {
+        let before = self.trash.len();
+        self.trash
+            .retain(|_, item| !gone.contains(item.location.as_path()));
+        if self.trash.len() != before {
+            self.trash_sum = Some(TrashSum::of(&self.trash));
+        }
     }
 
     /// Takes the free space of the volume of request `generation`. `false`, and no change,

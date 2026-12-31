@@ -6,8 +6,8 @@ use std::ffi::OsString;
 use std::time::{Duration, SystemTime};
 
 use rf_jobs::{
-    Conflict, DeleteMethod, DeleteSpec, ErrorPolicy, FailureReason, ItemFailure, JobSpec, Outcome,
-    Stage, TrashedItem, UndoRecord,
+    Conflict, DeleteMethod, DeleteSpec, ErrorPolicy, FailureReason, ItemFailure, JobEvent, JobSpec,
+    Outcome, Stage, TrashedItem, UndoRecord,
 };
 use rf_platform::DiskSpace;
 use rf_vfs::{ShellPlace, TrashItem, trash_entry};
@@ -16,6 +16,7 @@ use super::jobs::finish;
 use super::*;
 use crate::dialogs::{ConfirmPurpose, ConflictChoice, ConflictQuestion, Modal};
 use crate::format::{folder_label, location_text};
+use crate::jobs::Started;
 use crate::pick::PickPurpose;
 use crate::places::{Place, shell_places};
 use crate::words::JobWork;
@@ -114,6 +115,17 @@ fn submitted(effects: &[Effect]) -> Vec<&JobSpec> {
             _ => None,
         })
         .collect()
+}
+
+/// The job `id` of `spec`, which the engine started for the left pane.
+fn started(id: u64, spec: &JobSpec) -> Started {
+    Started {
+        id: JobId(id),
+        spec: Some(Arc::new(spec.clone())),
+        work: JobWork::of(spec),
+        origin: Some(LEFT),
+        via_history: false,
+    }
 }
 
 fn confirm(state: &AppState) -> &crate::dialogs::Confirm {
@@ -523,25 +535,35 @@ fn emptying_from_a_folder_says_when_nothing_is_there_or_why_it_could_not_look() 
     );
 }
 
+/// 휴지통 비우기… pressed again while the trash is read for its question: it reads nothing anew, and
+/// says that it reads.
+fn ask_again(state: &mut AppState) {
+    let effects = state
+        .trash_command("empty-trash")
+        .expect("a command of the trash");
+    assert_eq!(effects.len(), 1, "{effects:?}");
+    assert_eq!(
+        notices(&effects),
+        ["휴지통을 읽는 중입니다. 다 읽으면 비울지 묻습니다"]
+    );
+}
+
 #[test]
-fn asking_twice_to_empty_the_trash_asks_once_and_a_window_that_shows_keeps_it_away() {
+fn asking_again_to_empty_the_trash_goes_on_with_its_read_and_a_window_that_shows_keeps_it_away() {
     let items = [item("a.txt", Some("docs"), Some(5))];
     let mut state = ready(vec![], vec![]);
-    let first = ask_to_empty(&mut state);
-    let second = ask_to_empty(&mut state);
-    let live = state.generations();
-    assert!(!live.contains(&first.generation) && live.contains(&second.generation));
-    // The first answer is nobody's any more.
-    assert_eq!(list_trash(&mut state, &first, &items), []);
-    assert_eq!(state.modal(), None);
-    list_trash(&mut state, &second, &items);
+    let request = ask_to_empty(&mut state);
+    ask_again(&mut state);
+    assert!(state.generations().contains(&request.generation));
+    list_trash(&mut state, &request, &items);
     assert_eq!(confirm(&state).title, "휴지통 비우기");
     // Under the question the key and the menus do nothing.
     assert_eq!(state.trash_command("empty-trash"), Some(Vec::new()));
     assert_eq!(state.dialog_cancelled(), []);
     assert_eq!(state.modal(), None);
 
-    // The window hides behind the tray icon while the trash is read: no question brings it back.
+    // The window hides behind the tray icon while the trash is read: no question brings it back,
+    // and the next time it shows the trash is read anew.
     state.set_tray(true);
     state.set_resident(true);
     let request = ask_to_empty(&mut state);
@@ -549,6 +571,21 @@ fn asking_twice_to_empty_the_trash_asks_once_and_a_window_that_shows_keeps_it_aw
     assert!(!state.generations().contains(&request.generation));
     assert_eq!(list_trash(&mut state, &request, &items), []);
     assert_eq!(state.modal(), None);
+    let _ = state.show_asked();
+    ask_to_empty(&mut state);
+}
+
+#[test]
+fn asking_again_reads_the_trash_anew_only_when_no_list_of_it_is_on_its_way() {
+    let mut state = in_trash(&[item("a.txt", Some("docs"), Some(5))]);
+    ask_to_empty(&mut state);
+    ask_again(&mut state);
+    // The tab went elsewhere, and its listing with it.
+    go(&mut state, folder("a"));
+    let request = ask_to_empty(&mut state);
+    list_trash(&mut state, &request, &[]);
+    assert_eq!(state.modal(), None);
+    ask_to_empty(&mut state);
 }
 
 #[test]
@@ -578,9 +615,9 @@ fn the_key_of_macos_empties_the_trash_from_any_place() {
         assert_eq!(notices(&effects), [""; 0]);
         assert_eq!(the_load(&effects).path, trash());
     };
-    let mut state = ready(vec![], vec![]);
-    empties(&mut state);
+    empties(&mut ready(vec![], vec![]));
     for place in [trash(), computer()] {
+        let mut state = ready(vec![], vec![]);
         let request = go(&mut state, place);
         let _ = state.loaded(LoadEvent::Listed {
             generation: request.generation,
@@ -617,12 +654,14 @@ fn an_emptying_that_ended_says_so_and_another_delete_from_the_trash_does_not() {
         let request = ask_to_empty(state);
         list_trash(state, &request, &items);
         assert_eq!(submitted(&state.confirm_accepted()), [&spec]);
-        // The light in the window goes out with it.
-        assert!(state.empties_trash(&spec));
     };
     let mut state = ready(vec![], vec![]);
-    assert!(!state.empties_trash(&spec));
+    // The light in the window goes out with an emptying alone.
+    let starts = started(1, &spec);
+    assert!(!state.empties_trash(&starts));
     emptied(&mut state);
+    assert!(state.empties_trash(&starts));
+    assert!(!state.empties_trash(&started(1, &JobSpec::DeleteFromTrash { items: vec![] })));
     let effects = finish(&mut state, 1, &spec, JobWork::Delete, |report| {
         report.outcome = Outcome::Completed;
         report.done.files = 2;
@@ -726,6 +765,89 @@ fn everything_with_a_known_place_goes_back_at_once_and_the_end_says_what_stays()
         toasts(&effects),
         told("항목 2개를 각각 원래 위치로 복원했습니다", "되돌리기")
     );
+}
+
+/// The jobs that 모두 복원 submits now.
+fn restored_at_once(state: &mut AppState) -> Vec<JobSpec> {
+    let effects = state
+        .trash_command("restore-all")
+        .expect("a command of the trash");
+    submitted(&effects).into_iter().cloned().collect()
+}
+
+/// The names of the items that the restore `spec` puts back.
+fn put_back(spec: &JobSpec) -> Vec<&str> {
+    let JobSpec::RestoreFromTrash { items } = spec else {
+        panic!("a restore: {spec:?}");
+    };
+    items
+        .iter()
+        .filter_map(|(item, _)| item.name.to_str())
+        .collect()
+}
+
+#[test]
+fn what_a_job_takes_out_of_the_trash_already_is_not_put_back_again() {
+    let items = ["a.txt", "b.txt", "c.txt"].map(|name| item(name, Some("docs"), Some(5)));
+    let mut state = in_trash(&items);
+    // 복원 of one item goes on, as it does while it asks about a name that is taken.
+    choose(&mut state, "b.txt");
+    let effects = state.trash_command("restore").expect("a command");
+    let one = submitted(&effects)[0].clone();
+    state.track(started(1, &one));
+    let rest = restored_at_once(&mut state);
+    assert_eq!(rest.len(), 1);
+    assert_eq!(put_back(&rest[0]), ["a.txt", "c.txt"]);
+    state.track(started(2, &rest[0]));
+    // A second press, as a double click makes it: nothing is left for it, and nothing to say.
+    assert_eq!(state.trash_command("restore-all"), Some(Vec::new()));
+
+    // It ended, with one of its items left in the trash; before the trash is read again only
+    // that one can go back.
+    let mut report = JobReport::new(JobId(2), &rest[0]);
+    report.outcome = Outcome::Completed;
+    report.skipped = 1;
+    report.undo = Some(UndoRecord::Restored {
+        items: vec![TrashedItem {
+            original: VPath::local(items[0].original.as_ref().expect("a place"))
+                .expect("a local path"),
+            location: VPath::local(&items[0].location).ok(),
+            stamp: None,
+        }],
+    });
+    let _ = state.job_event(JobEvent::Finished {
+        id: JobId(2),
+        report: Arc::new(report),
+    });
+    let rest = restored_at_once(&mut state);
+    assert_eq!(rest.len(), 1);
+    assert_eq!(put_back(&rest[0]), ["c.txt"]);
+}
+
+#[test]
+fn what_an_emptying_deleted_is_not_put_back_before_the_trash_is_read_again() {
+    let items = ["a.txt", "b.txt"].map(|name| item(name, Some("docs"), Some(5)));
+    let spec = JobSpec::DeleteFromTrash {
+        items: items.to_vec(),
+    };
+    let mut state = in_trash(&items);
+    // One item could not be deleted.
+    let _ = finish(&mut state, 1, &spec, JobWork::Delete, |report| {
+        report.outcome = Outcome::CompletedWithErrors;
+        report.done.files = 1;
+        report.failures.push(ItemFailure {
+            source: VPath::local(&items[1].location).ok(),
+            target: None,
+            stage: Stage::Delete,
+            kind: ErrorKind::PermissionDenied,
+            message: String::new(),
+            reason: None,
+        });
+    });
+    let _ = state.dialog_cancelled();
+    let rest = restored_at_once(&mut state);
+    assert_eq!(rest.len(), 1);
+    assert_eq!(put_back(&rest[0]), ["b.txt"]);
 }
 
 #[test]

@@ -391,10 +391,11 @@ impl Controller {
 
     /// A job started, in this window (`own`) or in another.
     pub(super) fn light_started(&self, started: &Started, own: bool) {
-        let empties = self.state.borrow().as_ref().is_some_and(|state| {
-            let spec = started.spec.as_deref();
-            spec.is_some_and(|spec| state.empties_trash(spec))
-        });
+        let state = self.state.borrow();
+        let empties = state
+            .as_ref()
+            .is_some_and(|state| state.empties_trash(started));
+        drop(state);
         let way = Way::of(started, own, empties);
         self.lamp.jobs.borrow_mut().push(way);
     }

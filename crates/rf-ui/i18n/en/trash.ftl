@@ -72,14 +72,27 @@ trash-already-empty = The { $os ->
         [windows] Recycle Bin
        *[other] Trash
     } is empty
-# Once it is emptied. $count: the items the question counted (what came since is still there).
-trash-emptied = { $os ->
+# Empty Trash pressed again while it is read for the question.
+trash-reading = Still reading the { $os ->
         [windows] Recycle Bin
        *[other] Trash
-    } emptied ({ $count ->
-        [one] 1 item
-       *[other] { $count } items
-    })
+    }. You'll be asked before it's emptied
+# Once it is emptied. $count: the items deleted (what came after the question is still there). 0:
+# another app had emptied it meanwhile.
+trash-emptied = { $count ->
+        [0] { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        } emptied
+        [one] { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        } emptied (1 item)
+       *[other] { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        } emptied ({ $count } items)
+    }
 # In the strip above its list.
 trash-note = { $count ->
         [one] 1 item

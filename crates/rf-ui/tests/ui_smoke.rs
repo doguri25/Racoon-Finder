@@ -12,7 +12,7 @@ use rf_platform::shell::WindowPoint;
 use rf_platform::{DiskSpace, KnownFolder};
 use rf_ui::batch::{Batch, BatchModels, Chosen, Look, Planned, RuleKind, plan};
 use rf_ui::facts::{Known, Stamp, Told};
-use rf_ui::i18n::{Lang, Localizer};
+use rf_ui::i18n::{Lang, Localizer, OS_ARG, os_arg};
 use rf_ui::keys::PanelKey;
 use rf_ui::loader::LoadEvent;
 use rf_ui::marks::{Item, Rows, ShownLines, Tones};
@@ -2370,6 +2370,74 @@ fn a_busy_notice_stays_until_its_work_is_done() {
     assert!(shown("항목 1개를 처리하지 못했습니다"));
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(9));
     assert!(!shown("항목 1개를 처리하지 못했습니다"));
+}
+
+/// The longest notices with a button fit the smallest window at the largest text, in both languages:
+/// their text wraps, and the button and the one that closes keep the whole of their room. A short
+/// notice is one line, as wide as it needs.
+#[test]
+fn a_long_notice_wraps_and_keeps_its_buttons_in_the_smallest_window() {
+    let window = window();
+    window.window().set_size(LogicalSize::new(900.0, 560.0));
+    // Where the notice `text` is, and in it its button `action` and the one that closes it.
+    let shown = |text: &str, action: &str, close: &str| {
+        window.invoke_show_toast(text.into(), action.into(), 3);
+        slint::platform::update_timers_and_animations();
+        let toast = edges(&labelled(&window, text, AccessibleRole::Text)[0]);
+        let buttons = [action, close].map(|name| {
+            labelled(&window, name, AccessibleRole::Button)
+                .iter()
+                .map(edges)
+                // The toolbar's 되돌리기 is far above.
+                .find(|(top, ..)| *top >= toast.0)
+                .expect("a button of the notice")
+        });
+        (toast, buttons)
+    };
+    for lang in [Lang::Ko, Lang::En] {
+        let words = Localizer::new(lang);
+        ui_bridge::speak_in(&window, &words);
+        // With the words of Windows, whose name of the trash is the longer one in English.
+        let args = [
+            ("count", rf_ui::i18n::count(12)),
+            (OS_ARG, os_arg(Os::Windows)),
+        ];
+        let say = |key: &str| words.text(key, &args);
+        let (stay, close) = (say("trash-stay"), say("toast-close"));
+        for (scale, key, action) in [100, 130].into_iter().flat_map(|scale| {
+            [
+                (scale, "trash-restored", "toast-undo"),
+                (scale, "trash-folders-gone", "trash-restore-elsewhere"),
+            ]
+        }) {
+            window.set_font_scale(scale);
+            let action = say(action);
+            let (_, whole) = shown("1", &action, &close);
+            let (two, _) = shown("1\n1", &action, &close);
+            let text = format!("{} · {stay}", say(key));
+            let ((top, left, right, bottom), buttons) = shown(&text, &action, &close);
+            let what = format!("{lang:?} {scale}%: {text}");
+            assert!(left >= 23.5 && right <= 876.5, "{what}: {left}..{right}");
+            // Two lines at most, both in the window.
+            let high = bottom - top;
+            assert!(top > 0.0 && bottom < 560.0, "{what}: {top}..{bottom}");
+            assert!(high <= two.3 - two.0 + 0.5, "{what}: {high} of {two:?}");
+            let mut from = left + 200.0;
+            for (button, whole) in buttons.into_iter().zip(whole) {
+                let (y, x, end, below) = button;
+                assert!(x >= from && end <= right, "{what}: {x}..{end}");
+                assert!(
+                    ((end - x) - (whole.2 - whole.1)).abs() < 0.5,
+                    "{what}: {x}..{end}"
+                );
+                assert!(
+                    ((y + below) - (top + bottom)).abs() < 1.0,
+                    "{what}: {y}..{below}"
+                );
+                from = end;
+            }
+        }
+    }
 }
 
 #[test]

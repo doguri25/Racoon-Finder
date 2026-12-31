@@ -11,6 +11,7 @@
 //!
 //! The report's undo record reverses what the undo did, so that a redo runs it.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::time::SystemTime;
@@ -19,6 +20,7 @@ use rf_core::{Entry, EntryKind, Error, ErrorKind, VPath};
 use rf_vfs::{Deleted, Provider, TrashStamp};
 
 use super::delete::{deleted_not_trashed, sent_stamp, trash_one};
+use super::rename::depth;
 use super::{At, Attempt, Ctx, Failed, Stopped, link, rename, repack, simple, sync, transfer};
 use crate::copies::{self, Compared};
 use crate::report::{FailureReason, Stage, Totals};
@@ -825,10 +827,13 @@ fn make_again(ctx: &mut Ctx<'_>, path: &VPath, kind: CreateKind) {
 /// trash location: `AlreadyExists` when the original place is taken (nothing is replaced),
 /// `NotFound` when the trash no longer holds the item or the original folder is gone, and
 /// `CrossesDevices` when the trash is on another volume. An item that is back already, as an undo that
-/// was cut off leaves it, is passed over (see [`is_back`]). The plan counts each item by what is
+/// was cut off leaves it, is passed over (see [`is_back`]). A folder goes back before what was in
+/// it and went to the trash by itself. The plan counts each item by what is
 /// at its trash location (a file when that cannot be told). What came back goes to the outputs,
 /// and the undo's record trashes it again (`UndoRecord::Restored`).
 fn restore(ctx: &mut Ctx<'_>, items: &[TrashedItem]) {
+    let mut items: Vec<_> = items.iter().collect();
+    items.sort_by_cached_key(|item| depth(&item.original));
     let kinds: Vec<bool> = items
         .iter()
         .map(|item| is_dir_at(ctx, item.location.as_ref()))
@@ -839,7 +844,7 @@ fn restore(ctx: &mut Ctx<'_>, items: &[TrashedItem]) {
     }
     ctx.planned(totals);
     let mut restored = Vec::new();
-    for (item, is_dir) in items.iter().zip(kinds) {
+    for (item, is_dir) in items.into_iter().zip(kinds) {
         let original = &item.original;
         let back = ctx.attempt(ERRORS, item.location.as_ref(), Some(original), |ctx| {
             ctx.check().at(Stage::Undo)?;
@@ -924,8 +929,9 @@ fn check_sent(provider: &dyn Provider, location: &VPath, sent: &TrashStamp) -> R
 }
 
 /// Sends each item an undo put back from the trash (`items`, at their original places) to the
-/// trash again, as [`trash_item`] does, whatever it holds now: the trash keeps it. The plan
-/// counts each item by what is at its place (a file when that cannot be told). The undo's
+/// trash again, as [`trash_item`] does, whatever it holds now: the trash keeps it. What is in a
+/// folder that goes too goes before it, so that each is an item of the trash by itself again. The
+/// plan counts each item by what is at its place (a file when that cannot be told). The undo's
 /// record puts back what went (`UndoRecord::Trashed`); `None` when nothing did.
 fn trash_again(ctx: &mut Ctx<'_>, items: &[TrashedItem], swaps: &mut Swaps<'_>) {
     let mut totals = Totals::default();
@@ -934,6 +940,8 @@ fn trash_again(ctx: &mut Ctx<'_>, items: &[TrashedItem], swaps: &mut Swaps<'_>) 
     }
     ctx.planned(totals);
     let mut trashed = Vec::new();
+    let mut items: Vec<_> = items.iter().collect();
+    items.sort_by_cached_key(|item| Reverse(depth(&item.original)));
     for item in items {
         let anything = |_: &Ctx<'_>, _: &dyn Provider, _: &Entry| Ok(());
         if trash_item(ctx, &item.original, anything, &mut trashed, swaps).is_break() {

@@ -139,6 +139,7 @@ impl AppState {
             .extend(over.filter(|modal| matches!(modal, Modal::Recovery(_))));
         self.drop_closed_picker();
         self.drop_closed_pattern();
+        self.drop_empty_ask();
         self.background = true;
         self.folders_rest = true;
         vec![Effect::ToTray]
