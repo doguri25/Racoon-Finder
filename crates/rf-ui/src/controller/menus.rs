@@ -45,6 +45,7 @@ use crate::state::pane_menus::{
 };
 use crate::state::sidebar_menus::{
     FavoriteMenuFacts, collection_menu, favorite_menu, favorites_blank_menu, row_add_menu,
+    trash_menu,
 };
 use crate::state::view_menu::{ViewMenuFacts, view_menu};
 use crate::ui_bridge;
@@ -573,7 +574,9 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
         About::AddFolder { tree, row } => {
             let row = usize::try_from(row).ok();
             let row = row.and_then(|row| tree_view(window, tree).row_data(row));
-            if row.as_ref().is_some_and(|row| row.is_collection) {
+            if row.as_ref().is_some_and(|row| row.is_trash) {
+                (word("trash-menu-name"), trash_menu(&word, &key))
+            } else if row.as_ref().is_some_and(|row| row.is_collection) {
                 (word("collection-menu-name"), collection_menu(&word, &key))
             } else {
                 let ejects = row.is_some_and(|row| row.ejects);
@@ -674,6 +677,7 @@ fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
         "rename" => shortcuts.get_rename(),
         "trash" => shortcuts.get_trash(),
         "delete-permanently" => shortcuts.get_delete_permanently(),
+        "empty-trash" => shortcuts.get_empty_trash(),
         "properties" => shortcuts.get_properties(),
         "system-menu" => shortcuts.get_system_menu(),
         "new-folder" => shortcuts.get_new_folder(),
@@ -708,6 +712,8 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
         deep: view.deep,
         scattered: menu.get_scattered(),
         can_restore: menu.get_can_restore(),
+        trash_empty: view.trash.empty,
+        trash_restores: view.trash.restores,
         can_eject: menu.get_can_eject(),
         encoding: name_encoding(window, side),
         unpack: unpack_title(window, side),
@@ -809,6 +815,9 @@ fn view_facts(window: &MainWindow) -> ViewMenuFacts {
         can_close_others: tab.can_close_others,
         can_close_right: tab.can_close_right,
         theme_choice: window.get_theme_choice(),
+        own_theme: crate::windows::with_window(window, super::Controller::own_theme_facts)
+            .unwrap_or_default(),
+        light_motion: window.get_light_motion(),
         density: window.get_density(),
         font_scale: window.get_font_scale(),
         language_choice: window.get_language_choice(),
@@ -971,6 +980,13 @@ fn carry_out_view(window: &MainWindow, id: &MenuId) {
             window.invoke_tab_command(side, tab, arg.into());
         }
         "theme" => window.invoke_theme_chosen(number()),
+        "theme-file" => {
+            crate::windows::with_window(window, |c| c.theme_file_chosen(arg));
+        }
+        "accent" => {
+            crate::windows::with_window(window, super::Controller::accent_chosen);
+        }
+        "motion" => window.invoke_motion_chosen(number()),
         "density" => window.invoke_density_chosen(number()),
         "scale" => window.invoke_font_scale_chosen(number()),
         "language" => window.invoke_language_chosen(number()),
@@ -989,6 +1005,9 @@ fn carry_out_view(window: &MainWindow, id: &MenuId) {
         // The File Explorer replacement is the app's, not the window's.
         "winx" => {
             crate::windows::with_active(|c| c.winx_chosen(arg, 0));
+        }
+        "system-explorer" => {
+            crate::windows::with_active(super::Controller::system_explorer_chosen);
         }
         "escape" | "win-e-opens" => {
             crate::windows::with_active(|c| c.winx_chosen(verb, number()));

@@ -78,6 +78,12 @@ settings-backed-up = 설정 파일을 읽을 수 없어 백업하고 기본값�
 
 winx-on = 이제 폴더를 탐색기 대신 이 앱에서 엽니다. 탈출 키를 누른 채 열면 이번만 탐색기로 엽니다
 winx-off = 탐색기 대체를 껐습니다. 폴더는 다시 탐색기에서 열립니다
+# 설정의 '기본 탐색기를 … 되돌리기'를 고른 뒤. 둘째는 되돌릴 것이 없었을 때.
+system-explorer-back = { $os ->
+        [macos] 이 앱은 이제 기본 탐색기가 아닙니다. 다른 앱이 정해 두지 않았으면 폴더는 Finder에서 열립니다(켜져 있는 앱은 다시 시작한 뒤부터)
+       *[other] 이 앱은 이제 기본 탐색기가 아닙니다. 다른 앱이 정해 두지 않았으면 폴더는 Windows 탐색기에서 열립니다
+    }
+system-explorer-already = 이 앱이 기본 탐색기로 설정되어 있지 않아 되돌릴 것이 없습니다
 winx-updated = 탐색기 대체를 새 설정으로 다시 등록했습니다
 # $reason: 영어로 된 오류 한 줄.
 winx-failed = 탐색기 대체를 바꾸지 못했습니다: { $reason }
@@ -113,3 +119,17 @@ resident-blocked = { $os ->
 resident-not-here = 로그인할 때 시작하는 설정은 Windows와 macOS에서만 쓸 수 있습니다
 # 알 수 없는 인자. 인자 이름과 종료 코드의 숫자는 옮기지 않는다.
 resident-usage = 사용법: --resident-setting on|off (종료 코드: 0 완료, 1 실패, 2 여기서 쓸 수 없음·인자 오류, 3 앱 실행 중)
+
+## 내 테마 (THEME-05)
+
+theme-file-taken = 내 테마로 바꿨습니다: { $name }
+theme-file-saved = 지금 테마를 저장했습니다: { $name }
+theme-file-not-saved = 테마를 저장하지 못했습니다: { $reason }
+theme-file-unread = 테마 파일을 쓸 수 없습니다: { $reason }
+theme-file-large = 테마 파일이라기에는 너무 큽니다
+theme-file-syntax = 테마 파일의 형식(TOML)이 아닙니다
+theme-file-missing = 테마 파일에 { $key } 항목이 없습니다
+theme-file-unknown = 테마 파일에 모르는 항목이 있습니다: { $key }
+theme-file-invalid = 테마 파일의 { $key } 값이 맞지 않습니다
+theme-file-faint = 테마 파일의 { $key } 색이 바탕과 너무 비슷해 읽기 어렵습니다
+theme-file-left = 내 테마 파일을 쓸 수 없어 빛의 테마로 보여 줍니다

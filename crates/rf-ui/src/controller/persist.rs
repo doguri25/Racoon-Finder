@@ -21,7 +21,7 @@ use super::{Controller, with};
 use crate::i18n;
 use crate::pane::ancestors;
 use crate::settings::{
-    Density, FontScale, Found, LanguageChoice, Look, Settings, ThemeChoice, WindowPlace,
+    Density, FontScale, Found, LanguageChoice, Look, Motion, Settings, ThemeChoice, WindowPlace,
     WindowSession,
 };
 use crate::state::{Placement, SavedPlace, Screen, job_placement, placement, viewer_placement};
@@ -240,18 +240,41 @@ pub(crate) fn theme_number(theme: ThemeChoice) -> i32 {
         ThemeChoice::Light => 1,
         ThemeChoice::Dark => 2,
         ThemeChoice::HighContrast => 3,
+        ThemeChoice::Glow => 4,
+        ThemeChoice::Aurora => 5,
+        ThemeChoice::Deep => 6,
+        ThemeChoice::Dusk => 7,
+        ThemeChoice::Firefly => 8,
+        ThemeChoice::Hologram => 9,
+        ThemeChoice::Dew => 10,
+        ThemeChoice::Moon => 11,
+        ThemeChoice::Dawn => 12,
+        ThemeChoice::Own => 13,
     }
 }
 
 /// The theme of the 보기 menu's number `choice`.
 pub(crate) fn theme_of(choice: i32) -> Option<ThemeChoice> {
-    match choice {
-        0 => Some(ThemeChoice::System),
-        1 => Some(ThemeChoice::Light),
-        2 => Some(ThemeChoice::Dark),
-        3 => Some(ThemeChoice::HighContrast),
-        _ => None,
+    ThemeChoice::ALL
+        .into_iter()
+        .find(|theme| theme_number(*theme) == choice)
+}
+
+/// The number the 보기 menu uses for how the light moves (`light-motion` of the window): 0 흐르게,
+/// 1 잔잔하게, 2 멈춤.
+pub(crate) fn motion_number(motion: Motion) -> i32 {
+    match motion {
+        Motion::Flowing => 0,
+        Motion::Calm => 1,
+        Motion::Still => 2,
     }
+}
+
+/// The motion of the 보기 menu's number `choice`.
+pub(crate) fn motion_of(choice: i32) -> Option<Motion> {
+    Motion::ALL
+        .into_iter()
+        .find(|motion| motion_number(*motion) == choice)
 }
 
 /// The number the 보기 menu uses for `density` (`density` of the windows): 0 촘촘하게, 1 보통,
@@ -1078,6 +1101,22 @@ impl Controller {
             own.set_theme_choice(theme_number(theme));
         }
         self.plan_save();
+        // A theme that takes the accent of the system may be the first one that does.
+        self.ask_accent();
+    }
+
+    /// The movement of the light chosen in 보기 ▸ 테마 ▸ 빛의 테마 (THEME-02). Only the main windows
+    /// have light.
+    pub(super) fn choose_motion(&self, motion: Motion) {
+        self.look.set(Look {
+            motion,
+            ..self.look.get()
+        });
+        if let Some(window) = self.window.upgrade() {
+            window.set_light_motion(motion_number(motion));
+        }
+        self.light_motion_chosen();
+        self.plan_save();
     }
 
     /// The language chosen in 보기 ▸ 테마 (I18N-01): the settings keep it, every window's menu
@@ -1172,14 +1211,19 @@ impl Controller {
         self.plan_save();
     }
 
-    /// The window came to the front: while the theme follows the system's setting, the
+    /// The window came to the front: while the theme gives way to the system's setting, the
     /// windows take their tokens again, so that a high contrast the system turned on or off
     /// meanwhile shows (Windows and macOS tell the window of a change between light and dark
     /// alone). The same tokens change nothing on the screen.
     pub(super) fn look_at_system_theme(&self) {
-        if self.look.get().theme != ThemeChoice::System {
-            return;
+        if self.look.get().theme.heeds_high_contrast() {
+            self.show_theme_again();
         }
+    }
+
+    /// The windows take the tokens of their theme again: something other than the choice of it
+    /// changed what it shows.
+    pub(super) fn show_theme_again(&self) {
         if let Some(window) = self.window.upgrade() {
             window.invoke_show_theme();
         }
@@ -1588,16 +1632,15 @@ mod tests {
         assert_eq!(whole_pixels(1e9), None);
         assert!((logical(900) - 900.0).abs() < f32::EPSILON);
         assert!((logical(u32::MAX) - 65535.0).abs() < f32::EPSILON);
-        for theme in [
-            ThemeChoice::System,
-            ThemeChoice::Light,
-            ThemeChoice::Dark,
-            ThemeChoice::HighContrast,
-        ] {
+        for theme in ThemeChoice::ALL {
             assert_eq!(theme_of(theme_number(theme)), Some(theme));
         }
-        assert_eq!(theme_of(4), None);
+        assert_eq!(theme_of(14), None);
         assert_eq!(theme_of(-1), None);
+        for motion in Motion::ALL {
+            assert_eq!(motion_of(motion_number(motion)), Some(motion));
+        }
+        assert_eq!(motion_of(3), None);
         // 보기 ▸ 테마's languages: the menu's numbers and the choices are one to one.
         for choice in [
             LanguageChoice::System,

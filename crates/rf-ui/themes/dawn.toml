@@ -1,0 +1,92 @@
+# 새벽: the first light, from rose to a pale sky.
+# docs/ux/themes.md says what each token means and which values a file may give it.
+
+[theme]
+scheme = "light"
+icon-style = "line"
+marks = false
+# How strong a cut item and a hidden item show (their opacity).
+dim-cut = 0.45
+dim-hidden = 0.55
+
+[color]
+bg = "#F8F0EC"
+panel = "#FFFFFF"
+raised = "#8A3A4A12"
+text = "#2B1B26"
+muted = "#614B58"
+faint = "#856F7B"
+disabled = "#8C7682"
+border = "#8A3A4A2B"
+pressed = "#8A3A4A24"
+folder = "#C2562B"
+warning = "#9A5200"
+accent = "#A93357"
+on-accent = "#FFFFFF"
+selection = "#FF9A7A4D"
+text-selection = "#FFD9CC"
+on-text-selection = "#2B1B26"
+code-letters = "#2C6A3A"
+code-number = "#8E440C"
+code-keyword = "#3352B4"
+code-tag = "#0F6478"
+toast-bg = "#4A2338"
+toast-text = "#FFFFFF"
+toast-link = "#FFD0B8"
+toast-hover = "#FFFFFF1F"
+toast-pressed = "#FFFFFF33"
+shadow = "#4A233833"
+shadow-small = "#00000029"
+shadow-toast = "#4A23384D"
+shadow-dialog = "#4A233866"
+scrim = "#4A233859"
+scrim-light = "#4A233833"
+
+[font]
+ui = ""
+list = ""
+mono = ""
+small = 12
+note = 13
+body = 14
+app-name = 15
+heading = 16
+title = 20
+
+[size]
+gap-xs = 4
+gap-s = 8
+gap-m = 12
+gap-l = 16
+row-height = 32
+radius = 10
+radius-large = 20
+
+# The light behind the panes, by what a folder holds, and the glass over it.
+[light]
+folder = "#FFB48A"
+picture = "#FF9DB4"
+video = "#E3A6F2"
+sound = "#FFD07A"
+document = "#9CC8FF"
+code = "#9FE6C4"
+archive = "#F6E27A"
+other = "#DCC9CC"
+glow-start = "#FF9A7A"
+glow-middle = "#FF7FA6"
+glow-end = "#8FB4FF"
+stream-start = "#FF9A7A"
+stream-middle = "#FF7FA6"
+stream-end = "#8FB4FF"
+glow-text = "#2B1B26"
+power = 0.84
+curtains = 0
+beams = 0
+number = 0
+motes = 1.0
+trail = 1.0
+glow-power = 0.7
+wash = 0.42
+pane = 0.5
+pane-active = 0.62
+bar = 0.6

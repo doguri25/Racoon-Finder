@@ -58,6 +58,8 @@ export struct TreeRow {
     is-drive: bool,
     // A collection, whose menu is its own.
     is-collection: bool,
+    // The trash, whose menu is its own.
+    is-trash: bool,
     // A drive that the user takes away: its menu has 꺼내기.
     ejects: bool,
     // The row's icon (`Icon.name`): a place's own (a drive, 내 PC's screen, 휴지통's bin, a
@@ -254,7 +256,7 @@ component TreeItem inherits Rectangle {
         width: parent.width - 16px;
         height: parent.height - root.head-height;
         border-radius: Theme.radius;
-        background: root.item.selected ? Theme.selection : root.item.dimmed && root.item.kind == RowKind.folder && !root.clickable ? transparent : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.raised : transparent;
+        background: root.item.selected ? Theme.band : root.item.dimmed && root.item.kind == RowKind.folder && !root.clickable ? transparent : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.raised : transparent;
         accessible-role: list-item;
         accessible-label: root.item.label;
         accessible-description: root.item.info;
@@ -383,7 +385,7 @@ component TreeItem inherits Rectangle {
                     width: 18px;
                     height: 18px;
                     name: root.item.icon != "" ? root.item.icon : root.item.is-drive ? "drive" : "folder";
-                    color: root.item.dimmed ? Theme.faint : root.item.icon == "folder" || root.item.icon == "" ? Theme.folder : Theme.text;
+                    color: root.item.dimmed ? Theme.on-glass : root.item.icon == "folder" || root.item.icon == "" ? Theme.folder : Theme.text;
                 }
                 VerticalLayout {
                     horizontal-stretch: 1;
@@ -393,7 +395,7 @@ component TreeItem inherits Rectangle {
                     Text {
                         accessible-role: none;
                         text: root.item.label;
-                        color: root.item.dimmed ? Theme.faint : Theme.text;
+                        color: root.item.dimmed ? Theme.on-glass : Theme.text;
                         font-weight: root.item.selected ? 600 : 400;
                         overflow: elide;
                     }
@@ -413,7 +415,7 @@ component TreeItem inherits Rectangle {
                         accessible-role: none;
                         text: root.item.info;
                         font-size: Theme.font-small;
-                        color: Theme.muted;
+                        color: root.item.selected || touch.has-hover ? Theme.on-band : Theme.muted;
                         overflow: elide;
                     }
                 }
@@ -422,7 +424,7 @@ component TreeItem inherits Rectangle {
                     accessible-role: none;
                     text: root.item.info;
                     font-size: Theme.font-small;
-                    color: Theme.faint;
+                    color: root.item.selected && Theme.lit ? Theme.text : Theme.on-glass;
                     horizontal-alignment: right;
                     vertical-alignment: center;
                     overflow: elide;
@@ -643,7 +645,7 @@ export component Sidebar inherits Rectangle {
         }
     }
 
-    background: Theme.panel;
+    background: Theme.glass-bar;
     // The frame is the accent while a drop on the empty part of the list would add the folder.
     border-width: behind.has-drag || root.outside-gap == -1 ? 2px : 1px;
     border-color: behind.has-drag || root.outside-gap == -1 ? Theme.accent : Theme.border;

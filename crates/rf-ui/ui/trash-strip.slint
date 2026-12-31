@@ -1,0 +1,103 @@
+// The strip above the trash's list (NAV-16): how much it holds, whatever a filter shows
+// (`words::trash_note`), with 모두 복원 and 휴지통 비우기…, each off while there is nothing for it.
+// The keys reach both in the menu of the list's empty part, and 휴지통 비우기… has a key of its own on
+// macOS. Where the whole note and both buttons have no room side by side, 모두 복원 goes, then the
+// note is cut, and 휴지통 비우기… is an icon where its words would leave the note no room at all (the
+// narrowest pane with the largest text).
+
+import { Theme } from "theme.slint";
+import { Shortcuts } from "shortcuts.slint";
+import { Tr } from "tr.slint";
+import { TextButton } from "widgets.slint";
+
+// What the strip says, as Rust makes it.
+export struct TrashView {
+    // The strip shows: from the first listing of the trash on, while there is no error in the place
+    // of its list.
+    shows: bool,
+    note: string,
+    // The trash holds nothing: no 휴지통 비우기….
+    empty: bool,
+    // It keeps where some of its items were: 모두 복원.
+    restores: bool,
+}
+
+export component TrashStrip inherits Rectangle {
+    in property <TrashView> view;
+    // restore-all or empty-trash.
+    callback command(name: string);
+
+    // What the note and the two buttons take, each with its spaces.
+    private property <length> whole: note-text.preferred-width + restore-words.preferred-width + empty-words.preferred-width + 18px + 4 * Theme.gap-m + 3 * Theme.gap-s + 14px + 6px;
+    // The words of 휴지통 비우기… do not fit beside the start of the note.
+    private property <bool> tight: root.width < empty-words.preferred-width + 18px + 2 * Theme.gap-m + 2 * Theme.gap-s + 14px + 6px + 48px;
+
+    // The one ground of the strip: a theme that draws strips in another way changes this line.
+    background: Theme.raised;
+    accessible-role: groupbox;
+    accessible-label: root.view.note;
+
+    restore-words := Text {
+        visible: false;
+        accessible-role: none;
+        text: Tr.command-restore-all;
+    }
+    empty-words := Text {
+        visible: false;
+        accessible-role: none;
+        text: Tr.command-empty-trash;
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 6px;
+        spacing: Theme.gap-s;
+
+        note-text := Text {
+            accessible-role: none;
+            text: root.view.note;
+            color: Theme.on-band;
+            vertical-alignment: center;
+            overflow: elide;
+            min-width: 0px;
+            horizontal-stretch: 1;
+        }
+        if root.width >= root.whole: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            TextButton {
+                height: 28px;
+                framed: true;
+                text: Tr.command-restore-all;
+                enabled: root.view.restores;
+                clicked => {
+                    root.command("restore-all");
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            TextButton {
+                height: 28px;
+                framed: true;
+                icon: "delete";
+                compact: root.tight;
+                text: Tr.command-empty-trash;
+                keys: Shortcuts.empty-trash;
+                enabled: !root.view.empty;
+                clicked => {
+                    root.command("empty-trash");
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - self.height;
+        height: 1px;
+        background: Theme.border;
+    }
+}

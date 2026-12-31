@@ -132,20 +132,189 @@ pub const MIN_COMPARE_WINDOW: (u32, u32) = (760, 520);
 /// That of the window that finds duplicate files, likewise (`DupsWindow`).
 pub const MIN_DUPS_WINDOW: (u32, u32) = (760, 520);
 
-/// The theme the windows show (`theme::builtin` gives its tokens): `theme = "system"`,
-/// `"light"`, `"dark"` or `"high-contrast"`. A build before 고대비 reads `"high-contrast"` as
-/// `"system"`, as it reads any value it does not know.
+/// The theme the windows show (`theme::builtin` gives its tokens). The file tells it with two
+/// keys ([`KeptTheme`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(from = "KeptTheme", into = "KeptTheme")]
 pub enum ThemeChoice {
-    /// As the system is set: high contrast while it asks for it, else light or dark.
-    #[default]
+    /// As the system is set, without light: high contrast while it asks for it, else light or
+    /// dark.
     System,
     Light,
     Dark,
     /// White on black with a yellow accent (THEME-01).
-    #[serde(rename = "high-contrast")]
     HighContrast,
+    /// 빛 (THEME-02): as the system is set, with light: [`ThemeChoice::Aurora`] or
+    /// [`ThemeChoice::Hologram`], and high contrast while the system asks for it.
+    #[default]
+    Glow,
+    Aurora,
+    Deep,
+    Dusk,
+    Firefly,
+    Hologram,
+    Dew,
+    Moon,
+    Dawn,
+    /// The theme of the user's own file (THEME-05).
+    Own,
+}
+
+/// How the settings file tells a [`ThemeChoice`]: `theme`, the key every version knows, says
+/// `"system"`, `"light"`, `"dark"` or `"high-contrast"`, and `theme_preset`, since the themes of
+/// light, which of those. A build before them shows the plain theme nearest to it, leaves
+/// `theme_preset` as it is, and changes `theme` when the user chooses there: the two no longer
+/// agree then, and `theme` counts. A file with neither key, or with `theme = "system"` alone (which
+/// every earlier build writes for who never chose), is 빛.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+struct KeptTheme {
+    #[serde(default, deserialize_with = "or_default")]
+    theme: PlainTheme,
+    #[serde(
+        default,
+        skip_serializing_if = "is_default",
+        deserialize_with = "or_default"
+    )]
+    theme_preset: ThemePreset,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum PlainTheme {
+    #[default]
+    System,
+    Light,
+    Dark,
+    HighContrast,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ThemePreset {
+    /// The key is not there, or says what this version does not know.
+    #[default]
+    None,
+    /// `theme` as it is: 시스템 설정 따르기, chosen since there is 빛.
+    Plain,
+    Aurora,
+    Deep,
+    Dusk,
+    Firefly,
+    Hologram,
+    Dew,
+    Moon,
+    Dawn,
+    Own,
+}
+
+impl From<KeptTheme> for ThemeChoice {
+    fn from(kept: KeptTheme) -> Self {
+        let preset = match kept.theme_preset {
+            ThemePreset::None => match kept.theme {
+                PlainTheme::System => Some(Self::Glow),
+                _ => None,
+            },
+            ThemePreset::Plain => None,
+            ThemePreset::Aurora => Some(Self::Aurora),
+            ThemePreset::Firefly => Some(Self::Firefly),
+            ThemePreset::Hologram => Some(Self::Hologram),
+            ThemePreset::Deep => Some(Self::Deep),
+            ThemePreset::Dusk => Some(Self::Dusk),
+            ThemePreset::Dawn => Some(Self::Dawn),
+            ThemePreset::Dew => Some(Self::Dew),
+            ThemePreset::Moon => Some(Self::Moon),
+            ThemePreset::Own => Some(Self::Own),
+        };
+        if let Some(preset) = preset
+            && KeptTheme::from(preset).theme == kept.theme
+        {
+            return preset;
+        }
+        match kept.theme {
+            PlainTheme::System => Self::System,
+            PlainTheme::Light => Self::Light,
+            PlainTheme::Dark => Self::Dark,
+            PlainTheme::HighContrast => Self::HighContrast,
+        }
+    }
+}
+
+impl From<ThemeChoice> for KeptTheme {
+    fn from(choice: ThemeChoice) -> Self {
+        let (theme, theme_preset) = match choice {
+            ThemeChoice::System => (PlainTheme::System, ThemePreset::Plain),
+            ThemeChoice::Light => (PlainTheme::Light, ThemePreset::None),
+            ThemeChoice::Dark => (PlainTheme::Dark, ThemePreset::None),
+            ThemeChoice::HighContrast => (PlainTheme::HighContrast, ThemePreset::None),
+            ThemeChoice::Glow => (PlainTheme::System, ThemePreset::None),
+            ThemeChoice::Aurora => (PlainTheme::Dark, ThemePreset::Aurora),
+            ThemeChoice::Firefly => (PlainTheme::Dark, ThemePreset::Firefly),
+            ThemeChoice::Hologram => (PlainTheme::Light, ThemePreset::Hologram),
+            ThemeChoice::Deep => (PlainTheme::Dark, ThemePreset::Deep),
+            ThemeChoice::Dusk => (PlainTheme::Dark, ThemePreset::Dusk),
+            ThemeChoice::Dawn => (PlainTheme::Light, ThemePreset::Dawn),
+            ThemeChoice::Dew => (PlainTheme::Light, ThemePreset::Dew),
+            ThemeChoice::Moon => (PlainTheme::Light, ThemePreset::Moon),
+            ThemeChoice::Own => (PlainTheme::System, ThemePreset::Own),
+        };
+        Self {
+            theme,
+            theme_preset,
+        }
+    }
+}
+
+impl ThemeChoice {
+    /// Every choice.
+    pub const ALL: [ThemeChoice; 14] = [
+        ThemeChoice::System,
+        ThemeChoice::Light,
+        ThemeChoice::Dark,
+        ThemeChoice::HighContrast,
+        ThemeChoice::Glow,
+        ThemeChoice::Aurora,
+        ThemeChoice::Deep,
+        ThemeChoice::Dusk,
+        ThemeChoice::Firefly,
+        ThemeChoice::Hologram,
+        ThemeChoice::Dew,
+        ThemeChoice::Moon,
+        ThemeChoice::Dawn,
+        ThemeChoice::Own,
+    ];
+
+    /// Whether it is dark or light as the system's own colors are.
+    #[must_use]
+    pub fn follows_system(self) -> bool {
+        matches!(self, ThemeChoice::System | ThemeChoice::Glow)
+    }
+
+    /// Whether 고대비 shows in its place while the system asks for high contrast. 밝게 and 어둡게
+    /// are the ones to choose against that.
+    #[must_use]
+    pub fn heeds_high_contrast(self) -> bool {
+        !matches!(self, ThemeChoice::Light | ThemeChoice::Dark)
+    }
+}
+
+/// How the light behind the panes moves (보기 ▸ 테마 ▸ 빛의 테마): `light_motion = "flowing"`,
+/// `"calm"` or `"still"`. A value this version does not know reads as `"flowing"`. The system's own
+/// wish for less motion, or to save power, weighs more ([`crate::light::stage`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Motion {
+    /// It sways slowly while the window is used, and tells of the work with streams and rings.
+    #[default]
+    Flowing,
+    /// It moves only when something happens.
+    Calm,
+    /// It changes at once and never moves.
+    Still,
+}
+
+impl Motion {
+    /// The three, in the order of the menu.
+    pub const ALL: [Motion; 3] = [Motion::Flowing, Motion::Calm, Motion::Still];
 }
 
 /// How much room the rows and the gaps take (보기 ▸ 테마 ▸ 표시 밀도, THEME-07): `density =
@@ -913,8 +1082,16 @@ pub struct Settings {
     /// [`SETTINGS_VERSION`].
     #[serde(default = "no_version", deserialize_with = "version_or_zero")]
     pub version: u32,
-    #[serde(deserialize_with = "or_default")]
+    /// Two keys of the file, `theme` and `theme_preset`.
+    #[serde(flatten)]
     pub theme: ThemeChoice,
+    /// How the light of a theme moves (THEME-02). Not written while it is the default.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub light_motion: Motion,
+    /// Whether 밝게 and 어둡게 take the system's accent color (THEME-06). Not written while they do
+    /// not.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub follow_accent: bool,
     /// The rows' and the gaps' room (THEME-07). A file without the key (0.4.0 and before), or
     /// with a value this version cannot read, is normal; not written while it is.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
@@ -1158,6 +1335,8 @@ impl Default for Settings {
         Settings {
             version: SETTINGS_VERSION,
             theme: ThemeChoice::default(),
+            light_motion: Motion::default(),
+            follow_accent: false,
             density: Density::default(),
             font_scale: FontScale::default(),
             language: LanguageChoice::default(),
@@ -2129,18 +2308,22 @@ pub struct Loaded {
 }
 
 impl Settings {
-    /// The theme, the density and the size of text.
+    /// The theme, how its light moves, whose accent color it has, the density and the size of text.
     pub fn look(&self) -> Look {
         Look {
             theme: self.theme,
+            motion: self.light_motion,
+            follow_accent: self.follow_accent,
             density: self.density,
             font_scale: self.font_scale,
         }
     }
 
-    /// Takes in the theme, the density and the size of text of `look`.
+    /// Takes in what `look` says.
     pub fn set_look(&mut self, look: Look) {
         self.theme = look.theme;
+        self.light_motion = look.motion;
+        self.follow_accent = look.follow_accent;
         self.density = look.density;
         self.font_scale = look.font_scale;
     }
@@ -2245,6 +2428,8 @@ impl Settings {
         let head = Settings {
             version: self.version.max(SETTINGS_VERSION),
             theme: self.theme,
+            light_motion: self.light_motion,
+            follow_accent: self.follow_accent,
             density: self.density,
             font_scale: self.font_scale,
             language: self.language,
@@ -2417,10 +2602,14 @@ fn parse(text: &str) -> Option<Settings> {
     doc.try_into().ok()
 }
 
-/// How the windows look by the settings: the theme, the density and the size of the text.
+/// How the windows look by the settings: the theme, how its light moves, whose accent color it has,
+/// the density and the size of the text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Look {
     pub theme: ThemeChoice,
+    pub motion: Motion,
+    /// Whether the plain themes take the system's accent color.
+    pub follow_accent: bool,
     pub density: Density,
     pub font_scale: FontScale,
 }
@@ -2718,7 +2907,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         assert_eq!(load(dir.path()), writable(Settings::default()));
         assert_eq!(backups(dir.path()), Vec::<String>::new());
-        assert_eq!(Settings::default().theme, ThemeChoice::System);
+        assert_eq!(Settings::default().theme, ThemeChoice::Glow);
         assert_eq!(first(&Settings::default()).window_size(), None);
     }
 
@@ -2726,14 +2915,14 @@ mod tests {
     fn the_theme_is_peeked_at_without_touching_the_file() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let file = dir.path().join(FILE_NAME);
-        assert_eq!(peek_look(dir.path()).theme, ThemeChoice::System);
+        assert_eq!(peek_look(dir.path()).theme, ThemeChoice::Glow);
         assert!(!file.exists());
         std::fs::write(&file, "theme = \"dark\"\nshow_hidden = true\n").expect("written");
         assert_eq!(peek_look(dir.path()).theme, ThemeChoice::Dark);
         // A broken file stays where it is, for the instance that runs to look at.
         let broken = "theme = \"dark\"\npanes = [[[[\n";
         std::fs::write(&file, broken).expect("written");
-        assert_eq!(peek_look(dir.path()).theme, ThemeChoice::System);
+        assert_eq!(peek_look(dir.path()).theme, ThemeChoice::Glow);
         assert_eq!(std::fs::read_to_string(&file).expect("read"), broken);
         assert_eq!(backups(dir.path()), Vec::<String>::new());
     }
@@ -4259,7 +4448,7 @@ mod tests {
         assert!(loaded.writable);
         assert_eq!(backups(dir.path()), Vec::<String>::new());
         let settings = loaded.settings;
-        assert_eq!(settings.theme, ThemeChoice::System);
+        assert_eq!(settings.theme, ThemeChoice::Glow);
         assert!(!first(&settings).show_hidden);
         assert_eq!(first(&settings).window, None);
         assert_eq!(first(&settings).active_pane, 1);
@@ -5009,7 +5198,7 @@ mod tests {
         assert_eq!(settings.version, 7);
         assert_eq!(
             settings.theme,
-            ThemeChoice::System,
+            ThemeChoice::Glow,
             "a theme it does not know"
         );
         assert!(first(&settings).show_hidden);
@@ -5019,7 +5208,7 @@ mod tests {
         assert!(text.contains("zoom = 3"), "{text}");
         assert!(text.contains("glow = 2"), "{text}");
         assert!(text.contains("[sparkle]"), "{text}");
-        assert_eq!(peek_look(dir.path()).theme, ThemeChoice::System);
+        assert_eq!(peek_look(dir.path()).theme, ThemeChoice::Glow);
     }
 
     #[test]
@@ -5551,6 +5740,81 @@ mod tests {
             let older: Older = toml::from_str(&format!("theme = \"{theme}\"\n")).expect("read");
             assert_eq!(older.theme, before);
         }
+    }
+
+    /// THEME-02: every choice comes back from the file; an older build reads the nearest plain theme
+    /// from `theme`, keeps `theme_preset` as it is, and counts once it changed `theme`.
+    #[test]
+    fn a_theme_of_light_round_trips_beside_the_word_an_older_build_knows() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        for theme in ThemeChoice::ALL {
+            let settings = Settings {
+                theme,
+                ..Settings::default()
+            };
+            settings.save(dir.path()).expect("saved");
+            assert_eq!(load(dir.path()), writable(settings.clone()), "{theme:?}");
+            assert_eq!(peek_look(dir.path()).theme, theme);
+            let text = std::fs::read_to_string(dir.path().join(FILE_NAME)).expect("read");
+            let word = match theme {
+                ThemeChoice::System | ThemeChoice::Glow | ThemeChoice::Own => "system",
+                ThemeChoice::Light
+                | ThemeChoice::Hologram
+                | ThemeChoice::Dew
+                | ThemeChoice::Moon
+                | ThemeChoice::Dawn => "light",
+                ThemeChoice::HighContrast => "high-contrast",
+                _ => "dark",
+            };
+            assert!(text.contains(&format!("theme = \"{word}\"\n")), "{text}");
+            // What the older build does when the user chooses 고대비, or 밝게, there.
+            for (now, chosen) in [
+                ("high-contrast", ThemeChoice::HighContrast),
+                ("light", ThemeChoice::Light),
+            ] {
+                if word != now {
+                    let there = format!("theme = \"{word}\"");
+                    let edited = text.replace(&there, &format!("theme = \"{now}\""));
+                    std::fs::write(dir.path().join(FILE_NAME), edited).expect("written");
+                    assert_eq!(load(dir.path()).settings.theme, chosen, "{theme:?} {now}");
+                }
+            }
+        }
+    }
+
+    /// Who never chose a theme gets 빛, and who chose one keeps it: also from a file with a
+    /// preset, or a motion, of a later version.
+    #[test]
+    fn who_never_chose_a_theme_gets_the_light() {
+        let read = |text: &str| {
+            let dir = tempfile::tempdir().expect("a temp dir");
+            std::fs::write(dir.path().join(FILE_NAME), text).expect("written");
+            load(dir.path()).settings.look()
+        };
+        assert_eq!(read("version = 3\n").theme, ThemeChoice::Glow);
+        assert_eq!(
+            read("version = 3\ntheme = \"system\"\n").theme,
+            ThemeChoice::Glow
+        );
+        assert_eq!(read("version = 3\ntheme = 7\n").theme, ThemeChoice::Glow);
+        assert_eq!(
+            read("version = 3\ntheme = \"light\"\n").theme,
+            ThemeChoice::Light
+        );
+        assert_eq!(
+            read("version = 3\ntheme = \"dark\"\n").theme,
+            ThemeChoice::Dark
+        );
+        let later = "version = 3\ntheme = \"dark\"\ntheme_preset = \"ember\"\n";
+        assert_eq!(read(later).theme, ThemeChoice::Dark);
+        assert_eq!(
+            read("version = 3\nlight_motion = \"wild\"\n").motion,
+            Motion::Flowing
+        );
+        assert_eq!(
+            read("version = 3\nlight_motion = \"still\"\n").motion,
+            Motion::Still
+        );
     }
 
     /// THEME-07: the density and the size of the text are added keys: they round-trip, a file

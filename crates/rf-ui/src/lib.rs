@@ -26,10 +26,12 @@ pub mod icons;
 pub mod instance;
 pub mod jobs;
 pub mod keys;
+pub mod light;
 pub mod loader;
 pub mod marks;
 pub mod notify;
 pub mod open;
+pub mod own_theme;
 pub mod pack;
 pub mod pane;
 mod path_key;
@@ -204,8 +206,7 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
         Ok(instance::Start::Shown) => return Ok(()),
         Ok(instance::Start::Running) => {
             // The look of the instance that runs, read only: that one writes the settings.
-            let look = settings::peek_look(paths.config_dir());
-            show_notice(words::already_running(), look)?;
+            show_notice(words::already_running(), look_before_start(&paths))?;
             return Err(RunError::AlreadyRunning);
         }
         Err(error) => return Err(RunError::Lock(error)),
@@ -223,13 +224,12 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     let stop = requests
         .as_ref()
         .map_or_else(instance::RequestStop::new, instance::RequestWatch::stopper);
-    let server = endpoint
-        .as_ref()
-        .and_then(|endpoint| controller::serve_requests(endpoint, stop.clone()));
+    let server = controller::serve_requests(endpoint.as_ref(), stop.clone());
     // Read here, on the main thread, before the window shows: it is one small local file, read
     // once, and the window needs its size and theme before its first frame.
     let loaded = settings::load(paths.config_dir());
     controller::write_by(loaded.settings.format);
+    let own_theme_left = controller::own_theme::at_start(paths.config_dir(), loaded.settings.theme);
     let saver = config_file::Saver::new(paths.config_dir().to_owned(), loaded.writable);
     let window = ui_bridge::new_main_window()?;
     window.set_app_title(rf_core::identity::DISPLAY_NAME.into());
@@ -254,6 +254,7 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
         log_dir: rf_core::VPath::local(paths.log_dir()).ok(),
         cache_dir: paths.cache_dir().to_owned(),
         settings_backup: loaded.backup,
+        own_theme_left,
         notification_app_id: rf_platform::desktop::notification_app_id(paths.mode()),
         removal_offer: removal::detect(&paths, exe.as_deref()),
         winx: winx::detect(&paths, exe.as_deref()),
@@ -433,7 +434,7 @@ pub fn report_startup_failure(error: &RunError) {
     };
     let message = format!("{}: {reason}", words::startup_failed());
     let look = rf_core::AppPaths::detect()
-        .map(|paths| settings::peek_look(paths.config_dir()))
+        .map(|paths| look_before_start(&paths))
         .unwrap_or_default();
     if show_notice(&message, look).is_ok() {
         return;
@@ -451,6 +452,14 @@ fn io_kind(path: &std::path::Path, source: &std::io::Error) -> rf_core::ErrorKin
         Ok(path) => rf_core::Error::io("lock", path, std::io::Error::from(source.kind())).kind(),
         Err(_) => rf_core::ErrorKind::Other,
     }
+}
+
+/// How a window looks before there is a main one: as the settings say, read only, with the user's own
+/// theme when that is chosen.
+fn look_before_start(paths: &rf_core::AppPaths) -> settings::Look {
+    let look = settings::peek_look(paths.config_dir());
+    controller::own_theme::at_start(paths.config_dir(), look.theme);
+    look
 }
 
 /// Shows `message` in a small window of its own, in the theme, the density and the size of text

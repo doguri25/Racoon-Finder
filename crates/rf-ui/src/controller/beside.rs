@@ -150,6 +150,7 @@ impl Controller {
         controller.places.replace(self.places.borrow().clone());
         windows::insert(id, Some(&window), Rc::clone(&controller));
         super::connect(&window, id);
+        window.invoke_show_theme();
         watch_winit_events(&window, id);
         if !screens.is_empty() {
             controller.place_window(&screens);
@@ -317,6 +318,7 @@ impl Controller {
             self.early.borrow_mut().push(Early::Started(started));
             return;
         }
+        self.light_started(&started, false);
         if let Some(state) = self.state.borrow_mut().as_mut() {
             state.track_other(started);
         }
@@ -382,14 +384,18 @@ impl Controller {
         if self.look.get() == look {
             return;
         }
-        self.look.set(look);
+        let moves_so = self.look.replace(look).motion == look.motion;
         let theme = persist::theme_number(look.theme);
         let density = persist::density_number(look.density);
         let percent = i32::from(look.font_scale.percent());
         if let Some(window) = self.window.upgrade() {
             window.set_theme_choice(theme);
+            window.set_light_motion(persist::motion_number(look.motion));
             window.set_density(density);
             window.set_font_scale(percent);
+        }
+        if !moves_so {
+            self.light_motion_chosen();
         }
         if let Some(own) = self.panel.window.borrow().as_ref() {
             own.set_theme_choice(theme);

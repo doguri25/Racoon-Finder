@@ -16,6 +16,10 @@
 //! leaves it off only when nothing of a registration is left in place. Turning off needs no
 //! launcher.
 //!
+//! 기본 탐색기를 Windows 탐색기로 되돌리기 ([`Controller::system_explorer_chosen`]) turns it off
+//! whatever the setting says: also a registration that the settings know nothing of (they could not
+//! be read, or the app's data was deleted).
+//!
 //! At the start ([`at_start`]): a setting that is on has the registration made again when it is
 //! not the one in place (the app moved, or the options differ), and only a failure is told; a
 //! setting that is on with no launcher beside the app has the registration put back and the
@@ -60,6 +64,10 @@ struct Want {
 enum Why {
     /// An item of the group was chosen.
     Asked,
+    /// The item that makes File Explorer the default again was chosen.
+    Back,
+    /// So it was, and the app had nothing in place to put back.
+    BackAlready,
     /// The start makes the registration of a setting that is on again: only a failure is told.
     Remake,
     /// The start puts back what the ledger holds of a registration the setting does not ask
@@ -105,6 +113,10 @@ fn answer(
             };
             (Some(want), Some(text.to_owned()))
         }
+        (Ok(()), Why::Back | Why::BackAlready) => (
+            Some(want),
+            Some(words::system_explorer(why == Why::Back).to_owned()),
+        ),
         (Ok(()), Why::NoLauncher) => (Some(want), Some(words::winx_no_launcher_off().to_owned())),
         (Ok(()), Why::Remake | Why::Tidy) | (Err(_), Why::Tidy) => (None, None),
         // A turn-on, or a change of the options, that failed and left nothing in place: the
@@ -113,8 +125,10 @@ fn answer(
             (want.on && !held).then_some(Want { on: false, ..want }),
             Some(text),
         ),
-        // At the start the setting stays, to try again at the next.
-        (Err(text), Why::Remake | Why::NoLauncher) => (None, Some(text)),
+        // The setting stays: the start tries again, or the user does.
+        (Err(text), Why::Remake | Why::NoLauncher | Why::Back | Why::BackAlready) => {
+            (None, Some(text))
+        }
     }
 }
 
@@ -270,6 +284,19 @@ impl Controller {
         self.turn_winx(now, want, Why::Asked);
     }
 
+    /// 기본 탐색기를 Windows 탐색기로 되돌리기 (Finder로 on macOS) was chosen: whatever the app put in
+    /// the place of the system's own goes back.
+    pub(super) fn system_explorer_chosen(&self) {
+        if RUN.with(|run| run.borrow().busy) {
+            return;
+        }
+        if RUN.with(|run| run.borrow().offer.is_none()) {
+            return self.viewer_back();
+        }
+        let now = self.winx_want();
+        self.turn_winx(now, Want { on: false, ..now }, Why::Back);
+    }
+
     /// At the start ([`at_start`]): the registration the setting asks for is made again on a
     /// worker when it is not the one in place, or put back when the setting is off or the
     /// launcher is gone.
@@ -340,6 +367,11 @@ impl Controller {
                     WinxError::NoLauncher(_) => words::winx_no_launcher().to_owned(),
                     other => words::winx_failed(&other.to_string()),
                 });
+                let why = if why == Why::Back && !settled.changed {
+                    Why::BackAlready
+                } else {
+                    why
+                };
                 post_answer(now, want, why, result, settled.held);
             });
         if started.is_err() {
@@ -447,6 +479,19 @@ mod tests {
         );
         assert_eq!(
             answer(ON, OFF, Why::NoLauncher, failed(), true),
+            (None, some("failed"))
+        );
+        // The way back turns the setting off and says so, or that there was nothing to put back.
+        assert_eq!(
+            answer(ON, OFF, Why::Back, Ok(()), false),
+            (Some(OFF), some(words::system_explorer(true)))
+        );
+        assert_eq!(
+            answer(OFF, OFF, Why::BackAlready, Ok(()), false),
+            (Some(OFF), some(words::system_explorer(false)))
+        );
+        assert_eq!(
+            answer(ON, OFF, Why::Back, failed(), true),
             (None, some("failed"))
         );
         assert_eq!(answer(OFF, OFF, Why::Tidy, Ok(()), false), (None, None));

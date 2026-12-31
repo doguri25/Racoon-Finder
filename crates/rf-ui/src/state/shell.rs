@@ -117,6 +117,9 @@ pub enum MenuShown {
     /// 반대 패널에 열기, 이름 바꾸기, 모음 지우기…; what it chooses goes to
     /// [`AppState::collection_row_command`].
     Collection { row: usize },
+    /// The menu of 휴지통 at row `row` of the tree with the keys (the menu key on it): 열기, 반대
+    /// 패널에 열기, 휴지통 비우기…; what it chooses goes to [`AppState::trash_row_command`].
+    Trash { row: usize },
     /// The menu of the sidebar's empty part (the menu key on any other row): 현재 폴더를
     /// 즐겨찾기에 추가, 새 모음…; what it chooses goes to [`AppState::favorites_blank_command`].
     FavoritesBlank,

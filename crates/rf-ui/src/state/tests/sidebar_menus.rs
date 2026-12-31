@@ -6,7 +6,7 @@ use crate::i18n::{Lang, Localizer};
 use crate::state::menu::{MenuItem, depth_of};
 use crate::state::sidebar_menus::{
     FavoriteMenuFacts, SIDEBAR_MENU_NAMES, collection_menu, favorite_menu, favorites_blank_menu,
-    row_add_menu, sidebar_menus_words,
+    row_add_menu, sidebar_menus_words, trash_menu,
 };
 
 /// Each command's own name in angle brackets, for its key.
@@ -104,6 +104,20 @@ fn a_collection_s_menu_opens_renames_and_removes_it() {
     assert!(enabled(&items).iter().all(|on| *on));
 }
 
+/// The trash's row opens it and empties it: it is no folder that joins the favorites.
+#[test]
+fn the_trash_s_menu_opens_and_empties_it() {
+    let items = trash_menu(&ko, &key);
+    assert_eq!(
+        titles(&items),
+        ["열기", "반대 패널에 열기", "-", "휴지통 비우기…"]
+    );
+    assert_eq!(ids(&items), ["open", "open-other", "empty-trash"]);
+    let shortcuts: Vec<&str> = items.iter().map(|item| item.shortcut.as_str()).collect();
+    assert_eq!(shortcuts, ["<open>", "", "", "<empty-trash>"]);
+    assert!(enabled(&items).iter().all(|on| *on));
+}
+
 /// A drive that the user takes away has 꺼내기 below what every folder row has (MACX-04).
 #[test]
 fn a_drive_that_is_taken_away_can_be_ejected() {
@@ -146,6 +160,15 @@ fn the_sidebar_s_menus_speak_the_english_window_s_words() {
     assert_eq!(
         titles(&row_add_menu(false, &en)),
         ["Add This Folder to Favorites"]
+    );
+    let bin = if cfg!(windows) {
+        "Empty Recycle Bin…"
+    } else {
+        "Empty Trash…"
+    };
+    assert_eq!(
+        titles(&trash_menu(&en, &key)),
+        ["Open", "Open in Other Pane", "-", bin]
     );
 }
 
@@ -195,6 +218,7 @@ fn the_sidebar_menus_take_the_window_s_words() {
         "sidebar-move-down",
         "sidebar-add-current",
         "sidebar-add-this",
+        "command-empty-trash",
     ]
     .into_iter()
     .chain(SIDEBAR_MENU_NAMES)

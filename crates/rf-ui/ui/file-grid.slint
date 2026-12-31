@@ -98,6 +98,7 @@ component Tile inherits Rectangle {
     // Where the name begins: under the icon of a large item, after the icon of the others.
     private property <length> name-x: 8px + root.check-room + root.icon-size + (root.tiled ? 10px : 8px);
     private property <length> name-y: 8px + root.icon-size + 6px;
+    private property <length> round: Theme.lit ? Theme.band-round : 6px;
     // The line of a kind's icon (`IconLines`).
     private property <length> stroke: IconLines.stroke(root.icon-size);
 
@@ -111,8 +112,8 @@ component Tile inherits Rectangle {
         return root.big ? y >= root.name-y : x >= root.name-x;
     }
 
-    background: root.item.selected ? Theme.selection : touch.has-hover ? Theme.raised : transparent;
-    border-radius: 6px;
+    background: root.item.selected ? Theme.band : touch.has-hover ? Theme.raised : transparent;
+    border-radius: root.round;
     accessible-role: list-item;
     accessible-label: root.label;
     accessible-item-index: root.index;
@@ -227,7 +228,7 @@ component Tile inherits Rectangle {
             if root.item.fill < 0: Text {
                 text: root.item.kind;
                 font-family: Theme.font-list;
-                color: Theme.muted;
+                color: root.item.selected || touch.has-hover ? Theme.on-band : Theme.muted;
                 font-size: Theme.font-small;
                 overflow: elide;
             }
@@ -247,7 +248,7 @@ component Tile inherits Rectangle {
             Text {
                 text: root.item.size;
                 font-family: Theme.font-list;
-                color: Theme.muted;
+                color: root.item.selected || touch.has-hover ? Theme.on-band : Theme.muted;
                 font-size: Theme.font-small;
                 overflow: elide;
             }
@@ -337,12 +338,12 @@ component Tile inherits Rectangle {
     if root.cursor-here: Rectangle {
         border-width: 1px;
         border-color: Theme.accent;
-        border-radius: 6px;
+        border-radius: root.round;
     }
     if root.drop-here: Rectangle {
         border-width: 2px;
         border-color: Theme.accent;
-        border-radius: 6px;
+        border-radius: root.round;
     }
     // A selected item, besides its color, in a theme with marks: along the foot of a large one.
     if Theme.marks && root.item.selected: SelectedMark {

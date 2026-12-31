@@ -19,14 +19,21 @@ export component ToolButton inherits Rectangle {
     in property <string> keys;
     // What else the button does, after its name and key in its tooltip; empty for nothing.
     in property <string> note;
+    // In a theme of light the button is a pill of glass that floats over the light: one of the
+    // window's toolbar, which has no bar there.
+    in property <bool> floating;
     callback clicked();
     // A right press on the button, while it is on.
     callback right-pressed();
 
-    width: 32px;
-    height: 32px;
-    border-radius: Theme.radius;
-    background: !root.enabled ? transparent : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.raised : transparent;
+    private property <bool> floats: root.floating && Theme.lit;
+
+    width: self.floats ? 36px : 32px;
+    height: self.floats ? 36px : 32px;
+    border-radius: Theme.pill;
+    background: root.floats ? Theme.glass-bar : !root.enabled ? transparent : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.raised : transparent;
+    border-width: root.floats ? 1px : 0px;
+    border-color: Theme.border;
     accessible-role: button;
     accessible-label: root.label;
     accessible-description: root.keys;
@@ -37,6 +44,10 @@ export component ToolButton inherits Rectangle {
         }
     }
 
+    if root.floats && root.enabled && touch.has-hover: Rectangle {
+        border-radius: Theme.pill;
+        background: touch.pressed ? Theme.pressed : Theme.raised;
+    }
     Icon {
         name: root.icon;
         color: root.enabled ? Theme.text : Theme.disabled;
@@ -72,12 +83,21 @@ export component TextButton inherits Rectangle {
     in property <bool> compact;
     // The key of the button's command, as the system writes it; empty for none.
     in property <string> keys;
+    // In a theme of light the button is a pill of glass that floats over the light: one of the
+    // window's toolbar, which has no bar there.
+    in property <bool> floating;
+    // It has a frame at rest too, for a button that stands among text.
+    in property <bool> framed;
     callback clicked();
 
-    height: 32px;
+    private property <bool> floats: root.floating && Theme.lit;
+
+    height: self.floats ? 36px : 32px;
     horizontal-stretch: 0;
-    border-radius: Theme.radius;
-    background: !root.enabled ? transparent : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.raised : transparent;
+    border-radius: Theme.pill;
+    background: root.floats ? Theme.glass-bar : !root.enabled ? transparent : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.raised : transparent;
+    border-width: root.floats || (root.framed && (root.enabled || !Theme.marks)) ? 1px : 0px;
+    border-color: Theme.border;
     accessible-role: button;
     accessible-label: root.text;
     accessible-description: root.keys;
@@ -88,6 +108,10 @@ export component TextButton inherits Rectangle {
         }
     }
 
+    if root.floats && root.enabled && touch.has-hover: Rectangle {
+        border-radius: Theme.pill;
+        background: touch.pressed ? Theme.pressed : Theme.raised;
+    }
     HorizontalLayout {
         padding-left: Theme.gap-m;
         padding-right: Theme.gap-m;
@@ -644,6 +668,9 @@ export component Field inherits Rectangle {
     in property <bool> secret;
     // Room kept at the end of the field for what its owner lays over it (a button).
     in property <length> trailing;
+    // In a theme of light the field is a pill of glass that floats over the light: that of the
+    // window's toolbar, which has no bar there.
+    in property <bool> floating;
     in-out property <string> text <=> input.text;
     // An input method is composing text in the field (a Korean syllable not yet complete): it
     // shows at the cursor but is not in `text`, and `edited` comes only once it is committed.
@@ -681,11 +708,11 @@ export component Field inherits Rectangle {
     horizontal-stretch: 1;
     border-width: 1px;
     border-color: root.wrong ? Theme.warning : input.has-focus ? Theme.accent : Theme.border;
-    border-radius: Theme.radius;
-    background: Theme.bg;
+    border-radius: root.floating ? Theme.pill : Theme.radius;
+    background: root.floating && Theme.lit ? Theme.glass-bar : Theme.bg;
 
     HorizontalLayout {
-        padding-left: 10px;
+        padding-left: root.floating && Theme.lit ? 14px : 10px;
         padding-right: 10px + root.trailing;
         spacing: 8px;
 
@@ -709,7 +736,8 @@ export component Field inherits Rectangle {
                 height: 100%;
                 accessible-role: none;
                 text: root.hint;
-                color: Theme.faint;
+                // Over the light the faint text would be too faint.
+                color: root.floating ? Theme.on-glass : Theme.faint;
                 vertical-alignment: center;
                 overflow: elide;
             }

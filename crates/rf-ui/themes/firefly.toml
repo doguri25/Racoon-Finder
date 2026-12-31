@@ -1,0 +1,92 @@
+# 반딧불: a wood at night, and a small light for every file.
+# docs/ux/themes.md says what each token means and which values a file may give it.
+
+[theme]
+scheme = "dark"
+icon-style = "line"
+marks = false
+# How strong a cut item and a hidden item show (their opacity).
+dim-cut = 0.45
+dim-hidden = 0.55
+
+[color]
+bg = "#08120E"
+panel = "#11211A"
+raised = "#FFFFFF14"
+text = "#F7FBF1"
+muted = "#C6D8C8"
+faint = "#8FA896"
+disabled = "#8FA896"
+border = "#D9F2B830"
+pressed = "#FFFFFF26"
+folder = "#FFCB57"
+warning = "#FFB27A"
+accent = "#D9F25E"
+on-accent = "#1A2404"
+selection = "#A9C93A59"
+text-selection = "#4E6A12"
+on-text-selection = "#FFFFFF"
+code-letters = "#A8EDA0"
+code-number = "#FFC98F"
+code-keyword = "#9CD0FF"
+code-tag = "#7FE6D2"
+toast-bg = "#24402F"
+toast-text = "#F7FBF1"
+toast-link = "#E3F77A"
+toast-hover = "#FFFFFF1F"
+toast-pressed = "#FFFFFF33"
+shadow = "#00000066"
+shadow-small = "#00000040"
+shadow-toast = "#00000066"
+shadow-dialog = "#00000080"
+scrim = "#040A078C"
+scrim-light = "#040A0766"
+
+[font]
+ui = ""
+list = ""
+mono = ""
+small = 12
+note = 13
+body = 14
+app-name = 15
+heading = 16
+title = 20
+
+[size]
+gap-xs = 4
+gap-s = 8
+gap-m = 12
+gap-l = 16
+row-height = 32
+radius = 10
+radius-large = 20
+
+# The light behind the panes, by what a folder holds, and the glass over it.
+[light]
+folder = "#FFB52E"
+picture = "#FF6F91"
+video = "#C77BFF"
+sound = "#FF8A4C"
+document = "#4FA8FF"
+code = "#3BE58F"
+archive = "#E8F04A"
+other = "#7FA08A"
+glow-start = "#E9F75C"
+glow-middle = "#6BE58A"
+glow-end = "#27B7A5"
+stream-start = "#F0EA66"
+stream-middle = "#B4EC68"
+stream-end = "#5CE2B2"
+glow-text = "#10190A"
+power = 0.52
+curtains = 0
+beams = 0
+number = 0
+motes = 1.0
+trail = 0.9
+glow-power = 0.66
+wash = 0.3
+pane = 0.69
+pane-active = 0.73
+bar = 0.7

@@ -1,20 +1,25 @@
 //! The look of the app as design tokens (THEME-01, THEME-03): its colors, fonts, sizes, icon
-//! style and whether shapes also mark what the colors tell, read from a TOML file. The three
-//! built-in themes, 밝게, 어둡게 and 고대비, are the files `crates/rf-ui/themes/*.toml`, built into
-//! the program: no theme file is read from the disk. `docs/ux/themes.md` lists the tokens and
-//! what each means.
+//! style and whether shapes also mark what the colors tell, read from a TOML file. The built-in
+//! themes, 밝게, 어둡게, 고대비 and the eight of light ([`LightTokens`], THEME-02), are the files
+//! `crates/rf-ui/themes/*.toml`, built into the program. `docs/ux/themes.md` lists the tokens
+//! and what each means.
 //!
 //! [`parse`] takes a file only whole: every key must be there, each with a value of its kind
 //! (a color `#RRGGBB` or `#RRGGBBAA`, a size or a strength within its bounds, a font name, one
 //! of a few words, true or false), and a key it does not know is refused too, so that a typo shows
 //! instead of leaving a token at some default. The error names the key. A file that is refused
-//! changes nothing: the theme shown stays (THEME-05's rule, for the import that comes later).
+//! changes nothing: the theme shown stays (THEME-05's rule: [`crate::own_theme`] reads the user's).
 //!
 //! [`builtin`] picks the theme of a [`ThemeChoice`]: 시스템 설정 따르기 takes 고대비 while the
-//! system asks for high contrast, else 어둡게 or 밝게 as the system's own colors are.
+//! system asks for high contrast, else 어둡게 or 밝게 as the system's own colors are; 빛 takes
+//! 오로라 or 홀로그램 in their place.
+
+mod light;
 
 use std::ops::RangeInclusive;
 use std::sync::OnceLock;
+
+pub use light::LightTokens;
 
 use crate::settings::{Density, FontScale, ThemeChoice};
 
@@ -36,6 +41,24 @@ impl Rgba {
             blue,
             alpha: 255,
         }
+    }
+
+    /// This color over the opaque `back`, `share` strong (0 to 1): opaque too.
+    #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "between two bytes"
+    )]
+    pub fn over(self, back: Self, share: f32) -> Self {
+        let mix = |front: u8, back: u8| {
+            (f32::from(front) * share + f32::from(back) * (1.0 - share)).round() as u8
+        };
+        Self::rgb(
+            mix(self.red, back.red),
+            mix(self.green, back.green),
+            mix(self.blue, back.blue),
+        )
     }
 }
 
@@ -217,6 +240,8 @@ pub struct Tokens {
     pub color: Colors,
     pub font: Fonts,
     pub size: Sizes,
+    /// The light behind the panes and the glass over it (`[light]`), in a theme that has them.
+    pub light: Option<LightTokens>,
 }
 
 /// Why a token file was refused. Every error but [`ThemeError::Syntax`] names its key, as
@@ -318,7 +343,7 @@ pub fn parse(text: &str) -> Result<Tokens, ThemeError> {
         .parse()
         .map_err(|error: toml::de::Error| ThemeError::Syntax(error.message().to_owned()))?;
     // A section no theme has is a typo; it is told before a missing one, which it may stand for.
-    let sections = ["theme", "color", "font", "size"];
+    let sections = ["theme", "color", "font", "size", "light"];
     if let Some(name) = file.keys().find(|name| !sections.contains(&name.as_str())) {
         return Err(ThemeError::Unknown(name.clone()));
     }
@@ -326,6 +351,7 @@ pub fn parse(text: &str) -> Result<Tokens, ThemeError> {
     let mut color = Section::take(&mut file, "color", COLOR_KEYS)?;
     let mut font = Section::take(&mut file, "font", FONT_KEYS)?;
     let mut size = Section::take(&mut file, "size", SIZE_KEYS)?;
+    let light = LightTokens::take(&mut file)?;
     Ok(Tokens {
         dark: theme.word("scheme", &[("light", false), ("dark", true)])?,
         icon_style: theme.word(
@@ -335,39 +361,7 @@ pub fn parse(text: &str) -> Result<Tokens, ThemeError> {
         marks: theme.flag("marks")?,
         dim_cut: theme.number("dim-cut", &DIMS)?,
         dim_hidden: theme.number("dim-hidden", &DIMS)?,
-        color: Colors {
-            bg: color.color("bg")?,
-            panel: color.color("panel")?,
-            raised: color.color("raised")?,
-            text: color.color("text")?,
-            muted: color.color("muted")?,
-            faint: color.color("faint")?,
-            disabled: color.color("disabled")?,
-            border: color.color("border")?,
-            pressed: color.color("pressed")?,
-            folder: color.color("folder")?,
-            warning: color.color("warning")?,
-            accent: color.color("accent")?,
-            on_accent: color.color("on-accent")?,
-            selection: color.color("selection")?,
-            text_selection: color.color("text-selection")?,
-            on_text_selection: color.color("on-text-selection")?,
-            code_letters: color.color("code-letters")?,
-            code_number: color.color("code-number")?,
-            code_keyword: color.color("code-keyword")?,
-            code_tag: color.color("code-tag")?,
-            toast_bg: color.color("toast-bg")?,
-            toast_text: color.color("toast-text")?,
-            toast_link: color.color("toast-link")?,
-            toast_hover: color.color("toast-hover")?,
-            toast_pressed: color.color("toast-pressed")?,
-            shadow: color.color("shadow")?,
-            shadow_small: color.color("shadow-small")?,
-            shadow_toast: color.color("shadow-toast")?,
-            shadow_dialog: color.color("shadow-dialog")?,
-            scrim: color.color("scrim")?,
-            scrim_light: color.color("scrim-light")?,
-        },
+        color: colors(&mut color)?,
         font: Fonts {
             ui: font.family("ui")?,
             list: font.family("list")?,
@@ -388,6 +382,44 @@ pub fn parse(text: &str) -> Result<Tokens, ThemeError> {
             radius: size.number("radius", &RADII)?,
             radius_large: size.number("radius-large", &RADII)?,
         },
+        light,
+    })
+}
+
+/// The colors of the section `[color]`.
+fn colors(color: &mut Section) -> Result<Colors, ThemeError> {
+    Ok(Colors {
+        bg: color.color("bg")?,
+        panel: color.color("panel")?,
+        raised: color.color("raised")?,
+        text: color.color("text")?,
+        muted: color.color("muted")?,
+        faint: color.color("faint")?,
+        disabled: color.color("disabled")?,
+        border: color.color("border")?,
+        pressed: color.color("pressed")?,
+        folder: color.color("folder")?,
+        warning: color.color("warning")?,
+        accent: color.color("accent")?,
+        on_accent: color.color("on-accent")?,
+        selection: color.color("selection")?,
+        text_selection: color.color("text-selection")?,
+        on_text_selection: color.color("on-text-selection")?,
+        code_letters: color.color("code-letters")?,
+        code_number: color.color("code-number")?,
+        code_keyword: color.color("code-keyword")?,
+        code_tag: color.color("code-tag")?,
+        toast_bg: color.color("toast-bg")?,
+        toast_text: color.color("toast-text")?,
+        toast_link: color.color("toast-link")?,
+        toast_hover: color.color("toast-hover")?,
+        toast_pressed: color.color("toast-pressed")?,
+        shadow: color.color("shadow")?,
+        shadow_small: color.color("shadow-small")?,
+        shadow_toast: color.color("shadow-toast")?,
+        shadow_dialog: color.color("shadow-dialog")?,
+        scrim: color.color("scrim")?,
+        scrim_light: color.color("scrim-light")?,
     })
 }
 
@@ -528,10 +560,30 @@ pub enum Builtin {
     Light,
     Dark,
     HighContrast,
+    Aurora,
+    Deep,
+    Dusk,
+    Firefly,
+    Hologram,
+    Dew,
+    Moon,
+    Dawn,
 }
 
 impl Builtin {
-    pub const ALL: [Self; 3] = [Self::Light, Self::Dark, Self::HighContrast];
+    pub const ALL: [Self; 11] = [
+        Self::Light,
+        Self::Dark,
+        Self::HighContrast,
+        Self::Aurora,
+        Self::Deep,
+        Self::Dusk,
+        Self::Firefly,
+        Self::Hologram,
+        Self::Dew,
+        Self::Moon,
+        Self::Dawn,
+    ];
 
     /// Its token file.
     pub fn file(self) -> &'static str {
@@ -539,12 +591,37 @@ impl Builtin {
             Self::Light => include_str!("../themes/light.toml"),
             Self::Dark => include_str!("../themes/dark.toml"),
             Self::HighContrast => include_str!("../themes/high-contrast.toml"),
+            Self::Aurora => include_str!("../themes/aurora.toml"),
+            Self::Deep => include_str!("../themes/deep.toml"),
+            Self::Dusk => include_str!("../themes/dusk.toml"),
+            Self::Firefly => include_str!("../themes/firefly.toml"),
+            Self::Hologram => include_str!("../themes/hologram.toml"),
+            Self::Dawn => include_str!("../themes/dawn.toml"),
+            Self::Dew => include_str!("../themes/dew.toml"),
+            Self::Moon => include_str!("../themes/moon.toml"),
+        }
+    }
+
+    /// The name a file of it is saved as, without the `.toml`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::HighContrast => "high-contrast",
+            Self::Aurora => "aurora",
+            Self::Deep => "deep",
+            Self::Dusk => "dusk",
+            Self::Firefly => "firefly",
+            Self::Hologram => "hologram",
+            Self::Dew => "dew",
+            Self::Moon => "moon",
+            Self::Dawn => "dawn",
         }
     }
 
     /// Its tokens, read from its file once.
     pub fn tokens(self) -> Tokens {
-        static READ: OnceLock<[Tokens; 3]> = OnceLock::new();
+        static READ: OnceLock<[Tokens; Builtin::ALL.len()]> = OnceLock::new();
         let read = READ.get_or_init(|| {
             Self::ALL.map(|theme| {
                 parse(theme.file()).unwrap_or_else(|error| {
@@ -553,24 +630,33 @@ impl Builtin {
                 })
             })
         });
-        let at = match self {
-            Self::Light => 0,
-            Self::Dark => 1,
-            Self::HighContrast => 2,
-        };
-        read[at].clone()
+        // `ALL` is in the order of the variants (a test holds it so).
+        read[self as usize].clone()
     }
 
-    /// The theme `choice` shows: 시스템 설정 따르기 takes 고대비 while the system asks for high
-    /// contrast (`os_high_contrast`), else 어둡게 while its own colors are dark (`os_dark`).
+    /// The theme `choice` shows: 고대비 while the system asks for high contrast
+    /// (`os_high_contrast`), but where 밝게 or 어둡게 was chosen by its name; 빛 and 시스템 설정
+    /// 따르기 are a dark one while the system's own colors are dark (`os_dark`). The theme of the
+    /// user's own file is not one of these ([`crate::own_theme`]): it is 빛 where the file is gone.
     pub fn of(choice: ThemeChoice, os_dark: bool, os_high_contrast: bool) -> Self {
-        let system = choice == ThemeChoice::System;
-        if choice == ThemeChoice::HighContrast || (system && os_high_contrast) {
-            Self::HighContrast
-        } else if choice == ThemeChoice::Dark || (system && os_dark) {
-            Self::Dark
-        } else {
-            Self::Light
+        if os_high_contrast && choice.heeds_high_contrast() {
+            return Self::HighContrast;
+        }
+        let pick = |dark, light| if os_dark { dark } else { light };
+        match choice {
+            ThemeChoice::Glow | ThemeChoice::Own => pick(Self::Aurora, Self::Hologram),
+            ThemeChoice::System => pick(Self::Dark, Self::Light),
+            ThemeChoice::Light => Self::Light,
+            ThemeChoice::Dark => Self::Dark,
+            ThemeChoice::HighContrast => Self::HighContrast,
+            ThemeChoice::Aurora => Self::Aurora,
+            ThemeChoice::Firefly => Self::Firefly,
+            ThemeChoice::Hologram => Self::Hologram,
+            ThemeChoice::Deep => Self::Deep,
+            ThemeChoice::Dusk => Self::Dusk,
+            ThemeChoice::Dawn => Self::Dawn,
+            ThemeChoice::Dew => Self::Dew,
+            ThemeChoice::Moon => Self::Moon,
         }
     }
 }
@@ -765,10 +851,11 @@ mod tests {
 
     #[test]
     fn the_built_in_themes_are_valid() {
-        for theme in Builtin::ALL {
+        for (at, theme) in Builtin::ALL.into_iter().enumerate() {
             if let Err(error) = parse(theme.file()) {
                 panic!("{theme:?}: {error}");
             }
+            assert_eq!(theme as usize, at, "{theme:?}");
         }
         let keys = Builtin::Light.tokens().color.named().map(|(key, _)| key);
         assert_eq!(keys.as_slice(), COLOR_KEYS);
@@ -1035,7 +1122,7 @@ mod tests {
 
     #[test]
     fn the_system_choice_follows_high_contrast_first_then_dark() {
-        use ThemeChoice::{Dark, HighContrast, Light, System};
+        use ThemeChoice::{Dark, Dew, Glow, HighContrast, Light, Own, System};
         for (choice, os_dark, os_high, shown) in [
             (System, false, false, Builtin::Light),
             (System, true, false, Builtin::Dark),
@@ -1044,6 +1131,12 @@ mod tests {
             (Light, true, true, Builtin::Light),
             (Dark, false, true, Builtin::Dark),
             (HighContrast, false, false, Builtin::HighContrast),
+            (Glow, true, false, Builtin::Aurora),
+            (Glow, false, false, Builtin::Hologram),
+            (Glow, true, true, Builtin::HighContrast),
+            (Dew, true, false, Builtin::Dew),
+            (Dew, false, true, Builtin::HighContrast),
+            (Own, false, true, Builtin::HighContrast),
         ] {
             assert_eq!(Builtin::of(choice, os_dark, os_high), shown, "{choice:?}");
             assert_eq!(builtin(choice, os_dark, os_high), shown.tokens());

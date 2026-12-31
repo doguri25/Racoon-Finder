@@ -157,9 +157,11 @@ mod eject;
 mod formats;
 mod held_keys;
 mod icons;
+mod light;
 mod matcher;
 pub mod menus;
 mod newest;
+pub(crate) mod own_theme;
 mod pack;
 mod pdf;
 mod persist;
@@ -315,6 +317,7 @@ pub fn window_shown(window: &MainWindow, id: WindowId) {
         if made {
             with(id, |c| {
                 c.follow_window();
+                c.light_shown();
                 c.maximize_as_placed();
                 c.focus_as_started();
             });
@@ -373,6 +376,9 @@ pub struct Startup {
     /// Where the settings file that could not be used was moved to ([`crate::settings::Loaded::backup`]): the
     /// window says so once it is open.
     pub settings_backup: Option<PathBuf>,
+    /// The theme of the user's own file is chosen, and the file cannot be used
+    /// ([`own_theme::at_start`]): the window tells of it once it is open.
+    pub own_theme_left: bool,
     /// The app id the notifications go out under on Windows
     /// ([`rf_platform::desktop::notification_app_id`]).
     pub notification_app_id: Option<&'static str>,
@@ -415,6 +421,7 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         log_dir,
         cache_dir,
         settings_backup,
+        own_theme_left,
         notification_app_id,
         paths,
         exe,
@@ -473,6 +480,9 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         // Runs once the event loop does, that is, once the window is open.
         post(id, move |c| c.notice(&words::settings_backed_up(&backup)));
     }
+    if own_theme_left {
+        post(id, |c| c.notice(words::theme_file_left()));
+    }
     if let Some(backup) = collections_backup {
         let text = words::collections_backed_up(&backup);
         post(id, move |c| c.notice(&text));
@@ -529,6 +539,8 @@ fn open_windows(
         opened.push((id, controller.loader.clone(), part.session()));
         windows::insert(id, Some(shown), controller);
         connect(shown, id);
+        // Again, now that the controller hears of it: the light takes its colors from it.
+        shown.invoke_show_theme();
         watch_winit_events(shown, id);
     }
     let id = active_id.expect("the window active last is always opened");
@@ -576,6 +588,7 @@ fn dress_window(
     // theme changes.
     ui_bridge::follow_theme(window);
     window.set_theme_choice(theme_number(settings.theme));
+    window.set_light_motion(persist::motion_number(settings.light_motion));
     window.set_density(density_number(settings.density));
     window.set_font_scale(i32::from(settings.font_scale.percent()));
     window.set_language_choice(language_number(settings.language));
@@ -940,6 +953,12 @@ fn number(value: usize) -> i32 {
 
 /// The 보기 menu's theme, density and size of text (THEME-07), to the controller.
 fn connect_look(window: &MainWindow, id: WindowId) {
+    light::connect_light(window, id);
+    window.on_motion_chosen(move |choice| {
+        if let Some(motion) = persist::motion_of(choice) {
+            with(id, |c| c.choose_motion(motion));
+        }
+    });
     window.on_theme_chosen(move |choice| {
         if let Some(theme) = theme_of(choice) {
             with(id, |c| c.choose_theme(theme));
@@ -1805,6 +1824,7 @@ fn watch_winit_events(window: &MainWindow, id: WindowId) {
         }
         if pressed_by_user(event) {
             windows::user_pressed();
+            with(id, Controller::light_used);
         }
         match event {
             WinitEvent::HoveredFileCancelled => {
@@ -1818,6 +1838,7 @@ fn watch_winit_events(window: &MainWindow, id: WindowId) {
             WinitEvent::MouseWheel { delta, .. } => {
                 // The list moves under a press that waits: it is no long press of that row.
                 with(id, Controller::press_cancel);
+                with(id, Controller::light_used);
                 let (lines, pixels) = match delta {
                     MouseScrollDelta::LineDelta(_, y) => (Some(f64::from(*y)), 0.0),
                     MouseScrollDelta::PixelDelta(at) => {
@@ -1847,11 +1868,19 @@ fn watch_winit_events(window: &MainWindow, id: WindowId) {
             }
             WinitEvent::Focused(false) => {
                 with(id, Controller::press_focus_lost);
+                with(id, |c| c.light_in_front(false));
             }
             // The trash cannot be watched: it is listed again as the window comes to the front.
             // The theme of the system's setting is looked at again then too: the system does
             // not always tell the window that high contrast turned on or off.
             WinitEvent::Focused(true) => window_focused(id),
+            // Slint knows only after this that the window is no longer minimized, and the light asks
+            // it.
+            WinitEvent::Resized(_) | WinitEvent::Occluded(false)
+                if with(id, Controller::is_lit).unwrap_or(false) =>
+            {
+                post(id, Controller::follow_light);
+            }
             // The settings keep the window's place (LAY-07).
             WinitEvent::Moved(at) => {
                 let corner = (at.x, at.y);
@@ -2514,6 +2543,8 @@ pub struct Controller {
     preview: PreviewModels,
     /// Runs until the next frame of the animation in quick look.
     frame_timer: slint::Timer,
+    /// The light behind the panes ([`light`]).
+    lamp: light::Lamp,
     /// The player of the sound or the video in the preview (VIEW-03).
     player: playing::PlayerPlace,
     /// The photo viewer (VIEW-04).
@@ -2727,7 +2758,6 @@ impl Controller {
         let thumber = Thumber::new();
         thumber.cache_dir.borrow_mut().clone_from(&shared.cache_dir);
         let icons = Iconer::new(shared.icons, shared.icon_source);
-        let panes = icons.panes();
         let look = shared.settings.borrow().look();
         Controller {
             id,
@@ -2750,7 +2780,7 @@ impl Controller {
             places: RefCell::new(Vec::new()),
             tree_rows,
             subfolder_rows: Rc::new(VecModel::default()),
-            panes,
+            panes: icons.panes(),
             shown: RefCell::new([None, None]),
             look: Cell::new(look),
             saved_place: Cell::new(Some(part.saved_place())),
@@ -2787,6 +2817,7 @@ impl Controller {
             documents: document::Documents::new(id, &shared.files),
             preview: PreviewModels::of(window),
             frame_timer: slint::Timer::default(),
+            lamp: light::Lamp::new(),
             player: playing::PlayerPlace::new(),
             photos: PhotoPlace::new(id, shared.files.readable(), shared.photo_kept),
             text: TextPlace::new(id, shared.files.readable(), shared.text_kept),
@@ -2969,6 +3000,7 @@ impl Controller {
             effects.extend(state.start_hidden());
         }
         *self.state.borrow_mut() = Some(state);
+        self.light_joins();
         self.apply(effects);
         self.fit_preview();
         // In the order they came, now that the window shows its folders.
@@ -2997,6 +3029,7 @@ impl Controller {
         if quiet {
             self.compare_follows(&event);
             self.dups_follow(&event);
+            self.light_follows(&event);
             let history = redraws_history(&event);
             let effects = match self.state.borrow_mut().as_mut() {
                 Some(state) => state.job_event(event),
@@ -3014,7 +3047,7 @@ impl Controller {
         let history = self.jobs.history();
         let active = self.window_active();
         let ended = match &event {
-            JobEvent::Finished { report, .. } => Some(Arc::clone(report)),
+            JobEvent::Finished { id, report } => Some((*id, Arc::clone(report))),
             _ => None,
         };
         self.update(|state| {
@@ -3022,9 +3055,10 @@ impl Controller {
             state.set_window_active(active);
             state.job_event(event)
         });
-        if let Some(report) = ended {
+        if let Some((id, report)) = ended {
             self.compare_ended(&report);
             self.dups_job_ended(&report);
+            self.light_ended(id, &report);
         }
     }
 
@@ -3345,7 +3379,8 @@ impl Controller {
     }
 
     /// An item of the menu of row `i` of tree `tree`'s list, which is no favorite
-    /// (`add-this`: its folder joins the favorites; the others are a collection's).
+    /// (`add-this`: its folder joins the favorites; the others are a collection's or the trash's,
+    /// each of which takes those of its own rows alone).
     fn row_command(&self, tree: usize, i: i32, name: &str) {
         let Some(i) = index(i) else {
             return;
@@ -3355,6 +3390,7 @@ impl Controller {
             if let RowSlot::Tree(row) = slot {
                 self.update(|state| match name {
                     EJECT_COMMAND => state.eject_tree_row(tree, row),
+                    _ if state.is_trash_row(tree, row) => state.trash_row_command(tree, row, name),
                     _ => state.collection_row_command(tree, row, name),
                 });
             }
@@ -4360,7 +4396,7 @@ impl Controller {
         });
     }
 
-    /// The commands of the menus of the trash and about collections: true when `name` was one of them.
+    /// The commands of the trash (its menus, its strip) and about collections: true when `name` was one of them.
     fn place_command(&self, name: &str) -> bool {
         if TRASH_COMMANDS.contains(&name) {
             self.update(|state| state.trash_command(name).unwrap_or_default());
@@ -4385,6 +4421,7 @@ impl Controller {
         self.tell_started(&started);
         self.compare_started(&started);
         self.dups_started(&started);
+        self.light_started(&started, true);
         if started.work == words::JobWork::Open {
             Controller::show_job_later(started.id);
         }
@@ -5019,7 +5056,7 @@ impl Controller {
                 let row = row.map_or(0, |row| self.tree_rows[tree].display_of(row));
                 window.invoke_show_favorite_menu(tree_number(tree), number(index), number(row));
             }
-            MenuShown::Collection { row } => {
+            MenuShown::Collection { row } | MenuShown::Trash { row } => {
                 let state = self.state.borrow();
                 let tree = state.as_ref().map_or(LEFT, AppState::tree_with_keys);
                 drop(state);
@@ -5209,6 +5246,7 @@ impl Controller {
         self.schedule_thumbs();
         self.schedule_facts();
         self.schedule_icons();
+        self.follow_light();
     }
 
     /// Shows what the preview panel and quick look show, and the next frame of an animation when it
@@ -6176,6 +6214,7 @@ fn window_focused(id: WindowId) {
     with(id, |c| {
         c.update(AppState::window_focused);
         c.look_at_system_theme();
+        c.light_in_front(true);
     });
 }
 
@@ -7110,14 +7149,18 @@ mod tests {
     fn the_keys_open_the_sidebar_s_menus() {
         let d = Dragging::new();
         let c = &d.controller;
-        // 즐겨찾기 one, then the collection 여행.
-        c.set_places(&[Place {
-            label: "one".to_owned(),
-            path: VPath::local(d.dir.path().join("left")).expect("a local path"),
-            kind: places::PlaceKind::Kept,
-            space: None,
-            ejects: None,
-        }]);
+        // 즐겨찾기 one, then the collection 여행, then 휴지통.
+        let [_, bin] = places::shell_places();
+        c.set_places(&[
+            Place {
+                label: "one".to_owned(),
+                path: VPath::local(d.dir.path().join("left")).expect("a local path"),
+                kind: places::PlaceKind::Kept,
+                space: None,
+                ejects: None,
+            },
+            bin,
+        ]);
         let mut all = Collections::default();
         all.create("여행").expect("a name");
         c.update(|state| state.set_collections(Arc::new(all), None));
@@ -7125,6 +7168,7 @@ mod tests {
         for (menu, name) in [
             (MenuShown::Favorite { index: 0 }, "favorite-menu-name"),
             (MenuShown::Collection { row: 1 }, "collection-menu-name"),
+            (MenuShown::Trash { row: 2 }, "trash-menu-name"),
             (MenuShown::FavoritesBlank, "sidebar-menu-name"),
         ] {
             c.show_menu(menu);

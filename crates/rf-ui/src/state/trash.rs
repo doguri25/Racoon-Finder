@@ -14,10 +14,17 @@
 //!   carries to the job: the job acts on the item only while the trash still holds that very item
 //!   (rf-platform's stamp), whatever happened to the trash since the list was read. Its menu
 //!   offers 복원 (to the original place; off when the trash does not keep one for an item),
-//!   위치를 골라 꺼내기… (the picker) and 영구 삭제…, and its empty part 휴지통 비우기…. The two
-//!   that delete for good ask first, saying how many items, their size when known and that it
-//!   cannot be undone; only their button confirms ([`Confirm::danger`]). A restore is an undoable
-//!   job: Ctrl+Z sends the items back to the trash.
+//!   위치를 골라 꺼내기… (the picker) and 영구 삭제…. The strip above the list says how much the
+//!   trash holds ([`Tab::trash_sum`](crate::pane::Tab::trash_sum)) and has 모두 복원 and
+//!   휴지통 비우기…, as the menu of the list's empty part does. The two that delete for good ask
+//!   first, saying how many items, their size when known and that it cannot be undone; only their
+//!   button confirms ([`Confirm::danger`]). A restore is an undoable job: Ctrl+Z sends the items
+//!   back to the trash.
+//! - **휴지통 비우기… works from anywhere** ([`AppState::empty_trash`]): also from the menu of the
+//!   sidebar's 휴지통 ([`AppState::trash_row_command`]) and from Finder's key on macOS, while the
+//!   panes show folders. The trash is read first, by the pane that shows it or for the question
+//!   alone ([`EmptyAsk`]), and the question counts what was read: just that is deleted, whatever
+//!   comes to the trash while the question waits.
 //! - **The trash cannot be watched**: every tab that shows it lists it again after a job of the
 //!   app's that changes it ends ([`changes_trash`]), when the window comes to the front
 //!   ([`AppState::window_focused`]), and on F5. A row may still be stale (another app emptied
@@ -31,29 +38,55 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::Path;
 
-use rf_core::{EntryKind, VPath};
+use rf_core::{EntryKind, ErrorKind, VPath};
 use rf_jobs::{FailureReason, JobReport, JobSpec, Outcome, UndoRecord};
-use rf_vfs::{Capabilities, ShellPlace, TrashItem, drive_name};
+use rf_vfs::{Capabilities, ShellPlace, SortSpec, TrashItem, drive_name};
 
 use super::jobs::submit;
-use super::{AppState, Effect, ToastAction};
+use super::{AppState, Effect, RIGHT, ToastAction};
 use crate::dialogs::{Confirm, Modal};
+use crate::facts::Known;
 use crate::format::{folder_label, shell_place_at};
 use crate::keys::Command;
 use crate::loader::{LoadEvent, LoadRequest};
-use crate::pane::Tab;
+use crate::pane::{LoadStatus, Pane, Tab, next_generation};
 use crate::pick::{PickPurpose, PickRequest, Picker, quick_targets};
 use crate::places::{Place, PlaceKind};
 use crate::words::{self, Blocked};
 
-/// The names of the commands of the trash's menus ([`AppState::trash_command`]): 복원,
-/// 위치를 골라 꺼내기…, 영구 삭제… and 휴지통 비우기….
-pub const TRASH_COMMANDS: [&str; 4] = [
+/// The names of the commands of the trash's menus and of its strip
+/// ([`AppState::trash_command`]): 복원, 위치를 골라 꺼내기…, 영구 삭제…, 모두 복원 and
+/// 휴지통 비우기….
+pub const TRASH_COMMANDS: [&str; 5] = [
     "restore",
     "restore-elsewhere",
     "delete-from-trash",
+    "restore-all",
     "empty-trash",
 ];
+
+/// The listing of the trash that 휴지통 비우기… waits for, by its generation, to ask with the
+/// items as they are then.
+#[derive(Debug)]
+enum EmptyAsk {
+    /// That of a tab that shows the trash: what the question counts is what the list shows.
+    Tab(u64),
+    /// One of its own, which no tab shows, with the items that have come.
+    Alone {
+        generation: u64,
+        items: Vec<TrashItem>,
+    },
+}
+
+/// What 휴지통 비우기… and 모두 복원 are at.
+#[derive(Debug, Default)]
+pub(super) struct TrashWork {
+    /// The listing 휴지통 비우기… waits for, to ask with the items as they are then.
+    empty: Option<EmptyAsk>,
+    /// Their jobs that have not ended, each with how many items of the trash it leaves there:
+    /// their ends say so.
+    jobs: Vec<(JobSpec, usize)>,
+}
 
 /// What the place of the shell `folder` is lets commands do there, as its provider's capability
 /// bits say (`ShellPlace::capabilities`); `None` for a folder of a drive, whose provider decides
@@ -111,6 +144,15 @@ pub(super) fn restore_into(items: Vec<TrashItem>, folder: &VPath, origin: usize)
     vec![submit(JobSpec::RestoreFromTrash { items }, Some(origin))]
 }
 
+/// The records of every item of the trash that `tab` shows, in the order of the rows: the hidden
+/// ones and those a filter hides too.
+fn trash_records(tab: &Tab) -> Vec<TrashItem> {
+    tab.all()
+        .iter()
+        .filter_map(|entry| tab.trash_item(&entry.name).cloned())
+        .collect()
+}
+
 impl AppState {
     /// The place of the shell that pane `side` shows, if it shows one.
     pub(super) fn shell_place_of(&self, side: usize) -> Option<ShellPlace> {
@@ -153,7 +195,7 @@ impl AppState {
         let moves: Vec<(u64, LoadRequest)> = self
             .panes
             .iter_mut()
-            .flat_map(crate::pane::Pane::tabs_mut)
+            .flat_map(Pane::tabs_mut)
             .filter(|tab| which(tab))
             .map(|tab| (tab.generation(), tab.reload()))
             .collect();
@@ -171,8 +213,10 @@ impl AppState {
     /// question 휴지통 비우기… waits to ask, go on under the new listing, so that neither is lost.
     pub(super) fn relisted(&mut self, old: u64, generation: u64) {
         self.sync_relisted(old, generation);
-        if self.pending_empty == Some(old) {
-            self.pending_empty = Some(generation);
+        if let Some(EmptyAsk::Tab(waits)) = &mut self.trash_work.empty
+            && *waits == old
+        {
+            *waits = generation;
         }
     }
 
@@ -388,7 +432,7 @@ impl AppState {
             from_dir: bin.unwrap_or_else(|| trash.clone()),
             archives: None,
         };
-        let opposite = self.tab(super::RIGHT - side).location().clone();
+        let opposite = self.tab(RIGHT - side).location().clone();
         let tabs = self.open_tab_folders();
         let groups = quick_targets(&request, &opposite, &tabs, &self.recent, &self.places);
         let picker = Picker::for_purpose(PickPurpose::Restore { items }, request, side, groups);
@@ -412,59 +456,236 @@ impl AppState {
         self.delete_from_trash(side)
     }
 
-    /// 휴지통 비우기… of the trash's menu: the trash of the active pane is listed again first,
-    /// so that the question says how many items it holds now; the question opens when that
-    /// listing comes ([`AppState::empty_listed`]). Nothing is deleted before its button is
-    /// pressed. Nothing outside the trash.
-    pub fn empty_trash(&mut self) -> Vec<Effect> {
-        let side = self.active;
-        if self.quitting || self.shell_place_of(side) != Some(ShellPlace::Trash) {
+    /// The pane on screen that shows the trash, the active one before the other.
+    fn trash_side(&self) -> Option<usize> {
+        [self.active, RIGHT - self.active]
+            .into_iter()
+            .take(if self.layout.dual { 2 } else { 1 })
+            .find(|side| self.shell_place_of(*side) == Some(ShellPlace::Trash))
+    }
+
+    /// 휴지통 비우기… from anywhere (the strip and the menus of the trash, the sidebar's menu,
+    /// Finder's key on macOS): the trash is read first, so that the question says how many items
+    /// it holds now, by the pane on screen that shows it, whose list then shows what the question
+    /// counts, or else for the question alone, and the panes stay where they are. The question
+    /// opens when that listing comes ([`AppState::empty_listed`], [`AppState::empty_event`]);
+    /// asked again before that, it waits for the newer listing and opens once. Nothing is deleted
+    /// before its button is pressed, and nothing is asked over another window.
+    pub(super) fn empty_trash(&mut self) -> Vec<Effect> {
+        if self.modal.is_some() || self.quitting {
             return Vec::new();
         }
-        let request = self.tab_mut(side).reload();
-        self.pending_empty = Some(request.generation);
+        let (ask, request) = if let Some(side) = self.trash_side() {
+            let request = self.tab_mut(side).reload();
+            (EmptyAsk::Tab(request.generation), request)
+        } else {
+            let request = LoadRequest {
+                generation: next_generation(),
+                path: ShellPlace::Trash.path(),
+                sort: SortSpec::default(),
+                deep: None,
+                known: Known::default(),
+                kept: None,
+            };
+            let ask = EmptyAsk::Alone {
+                generation: request.generation,
+                items: Vec::new(),
+            };
+            (ask, request)
+        };
+        self.trash_work.empty = Some(ask);
         vec![Effect::Load(request)]
     }
 
-    /// The listing `generation` of a tab came (`ended`: whole or failed): when 휴지통 비우기…
-    /// waits for it, its question opens with the items as they are now, or a notice says that the
-    /// trash is empty, or could not be read.
-    pub(super) fn empty_listed(&mut self, generation: u64) -> Vec<Effect> {
-        if self.pending_empty != Some(generation) {
-            return Vec::new();
+    /// The generation of the listing 휴지통 비우기… reads for its question alone, which no tab
+    /// waits for ([`AppState::generations`]). None while the window waits behind the tray icon:
+    /// no question brings it back.
+    pub(super) fn empty_generation(&self) -> Option<u64> {
+        match &self.trash_work.empty {
+            Some(EmptyAsk::Alone { generation, .. }) if !self.folders_rest => Some(*generation),
+            _ => None,
         }
-        self.pending_empty = None;
-        let Some(tab) = self
-            .panes
-            .iter()
-            .flat_map(crate::pane::Pane::tabs)
-            .find(|tab| tab.generation() == generation)
-        else {
-            return Vec::new();
-        };
-        if let crate::pane::LoadStatus::Failed(kind) = tab.status() {
-            return vec![Effect::Notice(words::trash_unreadable(kind))];
-        }
-        // Every item, the hidden ones and those a filter hides too: they all go.
-        let items: Vec<TrashItem> = tab
-            .all()
-            .iter()
-            .filter_map(|entry| tab.trash_item(&entry.name).cloned())
-            .collect();
-        if items.is_empty() {
-            return vec![Effect::Notice(words::trash_already_empty().to_owned())];
-        }
-        self.open(Modal::Confirm(Confirm::empty_trash(items)));
-        Vec::new()
     }
 
-    /// The command of the trash's menus `name` (one of [`TRASH_COMMANDS`]); `None` for another
-    /// name.
+    /// Takes `event` when it is of a listing no tab waits for: one of a list of the address bar,
+    /// or the one 휴지통 비우기… reads; gives any other back.
+    pub(super) fn tabless_loaded(&mut self, event: LoadEvent) -> Result<Vec<Effect>, LoadEvent> {
+        self.address_loaded(event)
+            .or_else(|event| self.empty_event(event))
+    }
+
+    /// Takes `event` when it is of the listing 휴지통 비우기… reads for its question alone, and
+    /// asks once that is whole ([`AppState::ask_to_empty`]); gives any other back. When macOS
+    /// keeps the trash from the app, the active pane shows the trash instead of a notice: the
+    /// reason is there, with the button that opens the settings (MACX-05).
+    fn empty_event(&mut self, event: LoadEvent) -> Result<Vec<Effect>, LoadEvent> {
+        let Some(EmptyAsk::Alone { generation, items }) = &mut self.trash_work.empty else {
+            return Err(event);
+        };
+        if event.generation() != *generation {
+            return Err(event);
+        }
+        let read = match event {
+            LoadEvent::TrashItems { items: came, .. } => {
+                *items = came;
+                return Ok(Vec::new());
+            }
+            LoadEvent::Listed { .. } => Ok(std::mem::take(items)),
+            LoadEvent::Failed { kind, .. } => Err(kind),
+            _ => return Ok(Vec::new()),
+        };
+        self.trash_work.empty = None;
+        if self.folders_rest {
+            return Ok(Vec::new());
+        }
+        Ok(match read {
+            Err(ErrorKind::PrivacyDenied) => self.go_to(ShellPlace::Trash.path()),
+            read => self.ask_to_empty(read),
+        })
+    }
+
+    /// The listing `generation` of a tab came (whole or failed): when 휴지통 비우기… waits for
+    /// it, its question opens ([`AppState::ask_to_empty`]).
+    pub(super) fn empty_listed(&mut self, generation: u64) -> Vec<Effect> {
+        if !matches!(&self.trash_work.empty, Some(EmptyAsk::Tab(waits)) if *waits == generation) {
+            return Vec::new();
+        }
+        self.trash_work.empty = None;
+        let mut tabs = self.panes.iter().flat_map(Pane::tabs);
+        let Some(tab) = tabs.find(|tab| tab.generation() == generation) else {
+            return Vec::new();
+        };
+        let read = match tab.status() {
+            LoadStatus::Failed(kind) => Err(kind),
+            _ => Ok(trash_records(tab)),
+        };
+        self.ask_to_empty(read)
+    }
+
+    /// The question of 휴지통 비우기… about the items `read` just now, every one of them, the
+    /// hidden ones and those a filter hides too; or the notice that the trash is empty, or why it
+    /// could not be read.
+    fn ask_to_empty(&mut self, read: Result<Vec<TrashItem>, ErrorKind>) -> Vec<Effect> {
+        match read {
+            Err(kind) => vec![Effect::Notice(words::trash_unreadable(kind))],
+            Ok(items) if items.is_empty() => {
+                vec![Effect::Notice(words::trash_already_empty().to_owned())]
+            }
+            Ok(items) => {
+                self.open(Modal::Confirm(Confirm::empty_trash(items)));
+                Vec::new()
+            }
+        }
+    }
+
+    /// The question of 휴지통 비우기… was answered yes: the job that deletes just the items it
+    /// counted, whose end says that the trash was emptied ([`AppState::emptied_text`]).
+    pub(super) fn empty_confirmed(&mut self, spec: JobSpec) -> Effect {
+        self.keep_trash_job(&spec, 0);
+        submit(spec, None)
+    }
+
+    /// Keeps that `spec` is a job of 휴지통 비우기… or 모두 복원, which leaves `stay` items of the
+    /// trash there, until it ends ([`AppState::trash_job_ended`]).
+    fn keep_trash_job(&mut self, spec: &JobSpec, stay: usize) {
+        // One that was not let start has no end that takes it out.
+        self.trash_job_ended(spec);
+        self.trash_work.jobs.push((spec.clone(), stay));
+    }
+
+    /// What the end of a job of `spec` without failures says when 휴지통 비우기… submitted it;
+    /// nothing for 영구 삭제… of some items, which the list shows.
+    pub(super) fn emptied_text(&self, spec: &JobSpec) -> Option<String> {
+        let JobSpec::DeleteFromTrash { items } = spec else {
+            return None;
+        };
+        self.empties_trash(spec)
+            .then(|| words::trash_emptied(items.len()))
+    }
+
+    /// Whether 휴지통 비우기… submitted the job of `spec`, which has not ended.
+    pub fn empties_trash(&self, spec: &JobSpec) -> bool {
+        matches!(spec, JobSpec::DeleteFromTrash { .. })
+            && self.trash_work.jobs.iter().any(|(asked, _)| asked == spec)
+    }
+
+    /// A job of `spec` ended and was told of: when it is one of 휴지통 비우기… or 모두 복원,
+    /// what was kept to tell of it goes.
+    pub(super) fn trash_job_ended(&mut self, spec: &JobSpec) {
+        if let Some(at) = self
+            .trash_work
+            .jobs
+            .iter()
+            .position(|(asked, _)| asked == spec)
+        {
+            self.trash_work.jobs.swap_remove(at);
+        }
+    }
+
+    /// 모두 복원 of the strip and of the menu: every item of the trash that the active pane shows,
+    /// whatever is chosen or a filter hides, goes back where it was, as 복원 puts them back
+    /// ([`AppState::restore_items`]), in one job that one Ctrl+Z undoes. An item whose original
+    /// place the trash does not keep (often on macOS) stays, and the end of the job says how many
+    /// do ([`AppState::restore_toast`]).
+    fn restore_all(&mut self) -> Vec<Effect> {
+        let side = self.active;
+        if self.modal.is_some()
+            || self.quitting
+            || self.shell_place_of(side) != Some(ShellPlace::Trash)
+        {
+            return Vec::new();
+        }
+        let all = trash_records(self.tab(side));
+        if all.is_empty() {
+            return vec![Effect::Notice(words::trash_already_empty().to_owned())];
+        }
+        let count = all.len();
+        let items: Vec<_> = all
+            .into_iter()
+            .filter_map(|item| Some((item.original.clone()?, item)))
+            .map(|(to, item)| (item, to))
+            .collect();
+        if items.is_empty() {
+            return vec![Effect::Notice(words::restore_place_unknown().to_owned())];
+        }
+        let stay = count - items.len();
+        let spec = JobSpec::RestoreFromTrash { items };
+        self.keep_trash_job(&spec, stay);
+        vec![submit(spec, Some(side))]
+    }
+
+    /// An item of the menu of row `row` of tree `tree`, when it is the sidebar's 휴지통: `open`
+    /// (in the active pane), `open-other` (in the other one), `empty-trash`.
+    pub fn trash_row_command(&mut self, tree: usize, row: usize, name: &str) -> Vec<Effect> {
+        if self.modal.is_some() || self.quitting || !self.is_trash_row(tree, row) {
+            return Vec::new();
+        }
+        self.activate_tree_pane(tree);
+        let trash = ShellPlace::Trash.path();
+        match name {
+            "open" => self.go_to(trash),
+            "open-other" => super::load(self.navigate_shown(RIGHT - self.active, trash)),
+            "empty-trash" => self.empty_trash(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether row `row` of tree `tree` is the sidebar's 휴지통.
+    pub(crate) fn is_trash_row(&self, tree: usize, row: usize) -> bool {
+        self.trees
+            .get(tree)
+            .and_then(|shown| shown.node(shown.node_at(row)?))
+            .is_some_and(|node| shell_place_at(&node.path) == Some(ShellPlace::Trash))
+    }
+
+    /// The command of the trash's menus and its strip `name` (one of [`TRASH_COMMANDS`]); `None`
+    /// for another name.
     pub fn trash_command(&mut self, name: &str) -> Option<Vec<Effect>> {
         Some(match name {
             "restore" => self.restore_items(),
             "restore-elsewhere" => self.restore_elsewhere(),
             "delete-from-trash" => self.delete_from_trash_menu(),
+            "restore-all" => self.restore_all(),
             "empty-trash" => self.empty_trash(),
             _ => return None,
         })
@@ -472,7 +693,8 @@ impl AppState {
 
     /// The toast of a restore that ended (NAV-16), when it has no failure, or only items whose
     /// original folder is gone: where the items went, with the button that undoes it; for those
-    /// whose folder is gone, the button that takes them out elsewhere (위치를 골라 꺼내기…).
+    /// whose folder is gone, the button that takes them out elsewhere (위치를 골라 꺼내기…). That
+    /// of 모두 복원 also says how many items it left, whose place the trash does not keep.
     /// `None` for another job, or one with other failures (the usual notice tells of them).
     pub(super) fn restore_toast(&mut self, report: &JobReport) -> Option<Effect> {
         let JobSpec::RestoreFromTrash { items } = &report.spec else {
@@ -492,8 +714,15 @@ impl AppState {
         if gone.len() != report.failures.len() {
             return None;
         }
+        let asked = |(asked, _): &&(JobSpec, usize)| *asked == report.spec;
+        let stay = self
+            .trash_work
+            .jobs
+            .iter()
+            .find(asked)
+            .map_or(0, |(_, n)| *n);
         if !gone.is_empty() {
-            let text = words::restore_folders_gone(gone.len());
+            let text = words::and_stay(words::restore_folders_gone(gone.len()), stay);
             return Some(self.toast(text, Some(ToastAction::RestoreElsewhere(gone))));
         }
         if report.outcome != Outcome::Completed {
@@ -510,7 +739,7 @@ impl AppState {
             .as_ref()
             .filter(|first| folders.all(|folder| folder == **first))
             .map(folder_label);
-        let text = words::restored(restored, one.as_deref());
+        let text = words::and_stay(words::restored(restored, one.as_deref()), stay);
         Some(self.toast(text, report.undo.clone().map(ToastAction::Undo)))
     }
 

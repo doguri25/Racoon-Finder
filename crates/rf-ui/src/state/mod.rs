@@ -117,6 +117,7 @@ pub mod text_lines;
 pub mod text_search;
 pub mod text_sheet;
 pub mod text_viewer;
+mod theme_file;
 mod trash;
 mod tray;
 mod undo_list;
@@ -723,9 +724,9 @@ pub struct AppState {
     /// A job that ended while the window was hidden left items it could not process: once the
     /// last one has ended, the window comes back rather than the app ending (module `tray`).
     background_failed: bool,
-    /// The listing of the trash that 휴지통 비우기… waits for, by its generation, to ask with
-    /// the items as they are then (module `trash`).
-    pending_empty: Option<u64>,
+    /// What 휴지통 비우기… and 모두 복원 are at: the listing the question waits for, and their jobs
+    /// (module `trash`).
+    trash_work: trash::TrashWork,
 }
 
 impl AppState {
@@ -845,7 +846,7 @@ impl AppState {
             pressed: [None, None],
             shows_for_asked: false,
             background_failed: false,
-            pending_empty: None,
+            trash_work: trash::TrashWork::default(),
         };
         (state, effects)
     }
@@ -921,9 +922,10 @@ impl AppState {
         self.layout.tree_pane(tree, self.active)
     }
 
-    /// The generation of every tab's last request, of every listing the trees wait for and of
-    /// the listings of the address bar's lists: the loads still worth running. Those of the tabs
-    /// are not while their folders rest ([`AppState::folders_rest`]).
+    /// The generation of every tab's last request, of every listing the trees wait for, of the
+    /// listings of the address bar's lists and of the one 휴지통 비우기… reads: the loads still
+    /// worth running. Those of the tabs are not while their folders rest
+    /// ([`AppState::folders_rest`]).
     pub fn generations(&self) -> HashSet<u64> {
         self.panes
             .iter()
@@ -933,6 +935,7 @@ impl AppState {
             .chain(self.trees.iter().flat_map(Tree::generations))
             .chain(self.pick_tree.generations())
             .chain(self.address_generations())
+            .chain(self.empty_generation())
             .collect()
     }
 
@@ -1040,10 +1043,7 @@ impl AppState {
             Command::ToggleExtensions => self.toggle_extensions(),
             Command::EditPath => vec![Effect::EditPath(side)],
             Command::NewTab => self.add_tab(side),
-            Command::CloseTab => {
-                let tab = self.panes[side].active();
-                self.close_tab(side, tab)
-            }
+            Command::CloseTab => self.close_tab(side, self.panes[side].active()),
             Command::ToggleHidden => self.toggle_hidden(),
             Command::TypeToSelect(text) => self
                 .tab_mut(side)
@@ -1055,6 +1055,7 @@ impl AppState {
             Command::Rename => self.rename(side),
             Command::Trash => self.trash(side),
             Command::DeletePermanently => self.delete_permanently(side),
+            Command::EmptyTrash => self.empty_trash(),
             Command::Undo => self.undo(),
             Command::Redo => self.redo(),
             Command::CopyTo => self.open_picker(side, TransferMode::Copy),
@@ -1504,8 +1505,8 @@ impl AppState {
     /// still running, still comes. The names a list of the address bar waits for go to it; an
     /// event that no tab asked for goes to the folder tree.
     pub fn loaded(&mut self, event: LoadEvent) -> Vec<Effect> {
-        // The listing of a list of the address bar.
-        let event = match self.address_loaded(event) {
+        // The listing of a list of the address bar, or the one 휴지통 비우기… reads.
+        let event = match self.tabless_loaded(event) {
             Ok(effects) => return effects,
             Err(event) => event,
         };

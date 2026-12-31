@@ -30,7 +30,7 @@
 //!   `restore`, `restore-elsewhere`, `delete-from-trash`, about collections `collect:NAME` (모음에 담기),
 //!   `collect-new`, `trash-originals`; and `new-folder`, `paste`,
 //!   `paste-move`, `undo`, `redo`, `refresh`, `folder-dups`, `folder-terminal`, `folder-properties`,
-//!   `folder-more-options`, `toggle-toolbar`, in the trash `empty-trash`, in a collection
+//!   `folder-more-options`, `toggle-toolbar`, in the trash `empty-trash` and `restore-all`, in a collection
 //!   `take-out-missing`. Each gives the keys to the panes once the menu has closed, as the menus Slint
 //!   drew did;
 //! - the drop's: `move`, `copy`, `link`, `pack` or `cancel` (`drop-menu-chosen`);
@@ -72,6 +72,10 @@ pub struct ListMenuFacts {
     pub scattered: bool,
     /// Items of the trash whose places the trash keeps: 복원.
     pub can_restore: bool,
+    /// The trash holds nothing: 휴지통 비우기… cannot be chosen.
+    pub trash_empty: bool,
+    /// The trash keeps the place of some of its items: 모두 복원 can be chosen.
+    pub trash_restores: bool,
     /// Drives of 내 PC that the user takes away: 꺼내기.
     pub can_eject: bool,
     /// The encoding of the names in the archive the list shows; `None` in a folder.
@@ -130,6 +134,8 @@ impl Default for ListMenuFacts {
             deep: false,
             scattered: false,
             can_restore: false,
+            trash_empty: false,
+            trash_restores: false,
             can_eject: false,
             encoding: None,
             as_archive: false,
@@ -520,10 +526,14 @@ pub fn blank_menu(
     let folder = facts.place == 0;
     let on_disk = folder && facts.encoding.is_none();
     let mut items = Vec::new();
-    // The trash's own: it is emptied after a question that says what goes.
+    // The trash's own, as the strip above its list has them: it is emptied after a question that
+    // says what goes.
     if facts.place == 1 {
         items.extend([
-            m.command("empty-trash", "command-empty-trash", ""),
+            m.command("empty-trash", "command-empty-trash", "empty-trash")
+                .enabled_if(!facts.trash_empty),
+            m.command("restore-all", "command-restore-all", "")
+                .enabled_if(facts.trash_restores),
             MenuItem::separator(),
         ]);
     }

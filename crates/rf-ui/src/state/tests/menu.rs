@@ -420,8 +420,8 @@ fn a_menu_taller_than_the_window_scrolls_to_every_item() {
 /// 설정 at 보통 and 100 % in the smallest window, 900 × 560: its rows and separators are the
 /// tokens' (rows of `row-height`, separators of `2 × gap-xs + 1`), and its panel may reach the
 /// window's edges, its own padding the only gap. No text is measured. It shows whole on macOS (the
-/// app's own removal at its bottom) with 14 rows and 3 separators, and on an installed Windows
-/// build with 15 rows.
+/// app's own removal at its bottom) with 15 rows and 3 separators, and on an installed Windows
+/// build with 16 rows.
 #[test]
 fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
     let metrics = normal(560.0);
@@ -440,7 +440,7 @@ fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
         removal_offer: 2,
         ..ViewMenuFacts::default()
     };
-    for (facts, rows_and_separators, px) in [(&mac, (14, 3), 475.0), (&windows, (15, 3), 507.0)] {
+    for (facts, rows_and_separators, px) in [(&mac, (15, 3), 507.0), (&windows, (16, 3), 539.0)] {
         let items = korean(facts);
         let rows = sub(&items, &title);
         let separators = rows.iter().filter(|item| item.is_separator()).count();
@@ -712,10 +712,6 @@ fn the_view_menu_has_its_items_in_their_order() {
         "move-column:1:0;done"
     );
 
-    let themes = sub(&items, "테마");
-    assert_eq!(themes.len(), 17);
-    assert_eq!(checked(themes).len(), 4);
-
     let paths = sub(&items, "경로 복사");
     assert_eq!(paths.len(), PATH_FORMS.len());
     assert!(paths.iter().all(|item| item.shortcut.is_empty()));
@@ -726,6 +722,47 @@ fn the_view_menu_has_its_items_in_their_order() {
     let paths = sub(&keyed, "경로 복사");
     assert_eq!(paths[2].shortcut, "<copy-path>");
     assert_eq!(paths[2].id.as_str(), "command:copy-path-2;done");
+}
+
+/// 테마 of the 보기 menu, with 빛의 테마 and 내 테마 in it.
+#[test]
+fn the_view_menu_s_themes_are_in_their_order() {
+    let items = korean(&ViewMenuFacts::default());
+    let themes = sub(&items, "테마");
+    assert_eq!(themes.len(), 21);
+    let own = sub(themes, "내 테마");
+    assert_eq!(
+        titles(own),
+        [
+            "내 테마 쓰기",
+            "-",
+            "선택한 파일을 내 테마로 쓰기",
+            "지금 테마를 이 폴더에 파일로 저장",
+        ]
+    );
+    assert!(own.iter().all(|item| !item.enabled || item.is_separator()));
+    assert_eq!(checked(themes).len(), 4);
+    let lights = sub(themes, "빛의 테마");
+    assert_eq!(
+        titles(lights),
+        [
+            "빛 (시스템에 맞춤)",
+            "-",
+            "오로라 (어두움)",
+            "심해 (어두움)",
+            "노을 (어두움)",
+            "반딧불 (어두움)",
+            "-",
+            "홀로그램 (밝음)",
+            "이슬 (밝음)",
+            "달빛 (밝음)",
+            "새벽 (밝음)",
+            "-",
+            "움직임: 흐르게",
+            "움직임: 잔잔하게",
+            "움직임: 멈춤",
+        ]
+    );
 }
 
 /// What is in the files is in a menu of its own: among the columns, the orders and the second ones.
@@ -1161,6 +1198,52 @@ fn the_check_for_updates_is_in_the_settings() {
         ],
         ["Updates", "Check Automatically", "Check Now"]
     );
+}
+
+/// 기본 탐색기를 … 되돌리기 is in 설정 where the app can take the place of the system's file manager,
+/// by its own name and not inside the group that turns it on. It is free whatever the setting says,
+/// also without the launcher or in an app that macOS would not find again; a portable copy, which
+/// never changes the system, does not have it, and a change under way has it wait.
+#[test]
+fn the_way_back_to_the_systems_explorer_is_in_the_settings() {
+    let ko = Localizer::new(Lang::Ko);
+    let settings_title = ko.text("view-settings", &[]);
+    let shown = |winx: Option<WinxFacts>, viewer: Option<ViewerFacts>| {
+        let facts = ViewMenuFacts {
+            winx,
+            viewer,
+            ..ViewMenuFacts::default()
+        };
+        sub(&korean(&facts), &settings_title)
+            .iter()
+            .find(|item| item.id.as_str() == "system-explorer;done")
+            .map(|item| (item.title.clone(), item.checked, item.enabled))
+    };
+    let item = |enabled| Some((ko.text("view-system-explorer", &[]), None, enabled));
+    assert_eq!(shown(None, None), None);
+    for (blocked, on) in [(0, true), (0, false), (2, true), (2, false)] {
+        let winx = |busy| WinxFacts {
+            blocked,
+            busy,
+            on,
+            ..WinxFacts::default()
+        };
+        assert_eq!(shown(Some(winx(false)), None), item(true));
+        assert_eq!(shown(Some(winx(true)), None), item(false));
+        let viewer = |busy| ViewerFacts {
+            blocked: blocked != 0,
+            busy,
+            on,
+        };
+        assert_eq!(shown(None, Some(viewer(false))), item(true));
+        assert_eq!(shown(None, Some(viewer(true))), item(false));
+    }
+    let portable = WinxFacts {
+        blocked: 1,
+        on: true,
+        ..WinxFacts::default()
+    };
+    assert_eq!(shown(Some(portable), None), None);
 }
 
 /// A replacement that is on stays free to turn off without its launcher (rf-open.exe gone):

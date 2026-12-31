@@ -24,7 +24,8 @@ use crate::windows;
 /// cannot start (on Windows, another user's app or another copy of this one, installed or
 /// portable, holds the pipe's name in this session) is no server: the app goes on without one,
 /// and its second starts say that it runs.
-pub fn serve_requests(endpoint: &Endpoint, stop: RequestStop) -> Option<Server> {
+pub fn serve_requests(endpoint: Option<&Endpoint>, stop: RequestStop) -> Option<Server> {
+    let endpoint = endpoint?;
     let served = rf_ipc::serve(endpoint, move |request| {
         instance::answer(&stop, || post_request(request))
     });

@@ -1153,9 +1153,9 @@ impl Confirm {
 
 /// The size of `items` of the trash together, when the trash knows the size of every one (a
 /// trashed folder's is often not known); `None` otherwise.
-pub fn total_size(items: &[TrashItem]) -> Option<u64> {
+pub fn total_size<'a>(items: impl IntoIterator<Item = &'a TrashItem>) -> Option<u64> {
     items
-        .iter()
+        .into_iter()
         .try_fold(0u64, |sum, item| Some(sum.saturating_add(item.size?)))
 }
 

@@ -1,0 +1,92 @@
+# 달빛: silver and pale blue, the quietest of the light themes.
+# docs/ux/themes.md says what each token means and which values a file may give it.
+
+[theme]
+scheme = "light"
+icon-style = "line"
+marks = false
+# How strong a cut item and a hidden item show (their opacity).
+dim-cut = 0.45
+dim-hidden = 0.55
+
+[color]
+bg = "#ECEFF6"
+panel = "#FFFFFF"
+raised = "#33488A12"
+text = "#182033"
+muted = "#4A536A"
+faint = "#6C758C"
+disabled = "#757F96"
+border = "#33488A29"
+pressed = "#33488A24"
+folder = "#4A62A8"
+warning = "#9A5B0C"
+accent = "#3B539F"
+on-accent = "#FFFFFF"
+selection = "#7D95D64D"
+text-selection = "#CBD7F5"
+on-text-selection = "#182033"
+code-letters = "#2B6741"
+code-number = "#8A4712"
+code-keyword = "#2E50AE"
+code-tag = "#17627A"
+toast-bg = "#222C49"
+toast-text = "#FFFFFF"
+toast-link = "#BFD2FF"
+toast-hover = "#FFFFFF1F"
+toast-pressed = "#FFFFFF33"
+shadow = "#222C4933"
+shadow-small = "#00000029"
+shadow-toast = "#222C494D"
+shadow-dialog = "#222C4966"
+scrim = "#222C4959"
+scrim-light = "#222C4933"
+
+[font]
+ui = ""
+list = ""
+mono = ""
+small = 12
+note = 13
+body = 14
+app-name = 15
+heading = 16
+title = 20
+
+[size]
+gap-xs = 4
+gap-s = 8
+gap-m = 12
+gap-l = 16
+row-height = 32
+radius = 10
+radius-large = 20
+
+# The light behind the panes, by what a folder holds, and the glass over it.
+[light]
+folder = "#AEBDE6"
+picture = "#D9BFEA"
+video = "#BDC4F5"
+sound = "#EBD6C4"
+document = "#A9C9EC"
+code = "#B5E0E6"
+archive = "#E9E4BC"
+other = "#C6CEDD"
+glow-start = "#8FA3E6"
+glow-middle = "#B79CE6"
+glow-end = "#83C6E0"
+stream-start = "#8FA3E6"
+stream-middle = "#B79CE6"
+stream-end = "#83C6E0"
+glow-text = "#182033"
+power = 0.85
+curtains = 0
+beams = 0.8
+number = 0.08
+motes = 0
+trail = 0
+glow-power = 0.65
+wash = 0.3
+pane = 0.5
+pane-active = 0.62
+bar = 0.6

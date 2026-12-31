@@ -72,6 +72,23 @@ trash-already-empty = The { $os ->
         [windows] Recycle Bin
        *[other] Trash
     } is empty
+# Once it is emptied. $count: the items the question counted (what came since is still there).
+trash-emptied = { $os ->
+        [windows] Recycle Bin
+       *[other] Trash
+    } emptied ({ $count ->
+        [one] 1 item
+       *[other] { $count } items
+    })
+# In the strip above its list.
+trash-note = { $count ->
+        [one] 1 item
+       *[other] { $count } items
+    }
+trash-note-sized = { $count ->
+        [one] 1 item
+       *[other] { $count } items
+    } · { $size }
 # $reason: an error (error-*).
 trash-unreadable = Couldn't read the { $os ->
         [windows] Recycle Bin
@@ -93,6 +110,17 @@ trash-restored = { $count ->
 trash-folders-gone = { $count ->
         [one] Couldn't restore 1 item: its original folder is gone
        *[other] Couldn't restore { $count } items: their original folders are gone
+    }
+# After Restore All, behind the notice above and “ · ”.
+trash-stay = { $count ->
+        [one] 1 item stayed in the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }: its original location isn't known
+       *[other] { $count } items stayed in the { $os ->
+            [windows] Recycle Bin
+           *[other] Trash
+        }: their original locations aren't known
     }
 trash-restore-elsewhere = Restore To…
 # Restore To… for items in the trashes of more than one volume.

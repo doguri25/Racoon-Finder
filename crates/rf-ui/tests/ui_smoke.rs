@@ -94,6 +94,27 @@ fn labelled(window: &MainWindow, label: &str, role: AccessibleRole) -> Vec<Eleme
         .collect()
 }
 
+/// What the screens say themselves of the themes is what Rust says: which of them change with the
+/// system's own colors, and where the two thin beams of light run.
+#[test]
+fn the_screens_know_the_themes_as_rust_does() {
+    use rf_ui::light::paint::BEAMS;
+
+    let window = window();
+    let theme = window.global::<Theme<'_>>();
+    for (number, choice) in ThemeChoice::ALL.into_iter().enumerate() {
+        let number = i32::try_from(number).expect("a small number");
+        assert_eq!(
+            theme.invoke_follows_system(number),
+            choice.follows_system(),
+            "{choice:?}"
+        );
+    }
+    let drawn: Vec<f32> = window.get_beams().iter().collect();
+    let painted: Vec<f32> = BEAMS.iter().flatten().flat_map(|&(x, y)| [x, y]).collect();
+    assert_eq!(drawn, painted);
+}
+
 /// The tokens the theme `choice` (the numbers of `theme-choice`) shows in the windows of the
 /// tests, where the system's widgets are light: high contrast as this system is set.
 fn tokens_of(choice: i32) -> theme::Tokens {
@@ -136,7 +157,12 @@ fn main_window_builds_with_theme() {
     );
     for tokens in theme::Builtin::ALL.map(theme::Builtin::tokens) {
         ui_bridge::show_theme(&window, &tokens);
-        assert_eq!(ui_bridge::shown_theme(&window), tokens);
+        // The window keeps what it draws of the light, not the theme's own colors of it.
+        let drawn = theme::Tokens {
+            light: None,
+            ..tokens
+        };
+        assert_eq!(ui_bridge::shown_theme(&window), drawn);
     }
     let theme = window.global::<Theme<'_>>();
     ui_bridge::show_theme(&window, &theme::Builtin::Dark.tokens());
@@ -5625,13 +5651,16 @@ fn the_shortcuts_reach_the_filter_box_and_the_view_menu() {
     assert_eq!(calls.take(), ["filter "]);
 
     // The 보기 menu opens with the keys on it: after the 보기 방식, 정렬 and 열 menus, ↓ goes to
-    // the 테마 menu, → opens it, ↓ goes to its first theme, 밝게, and Enter takes it.
+    // the 테마 menu, → opens it, ↓ goes past its themes of light and 내 테마 to 밝게, and Enter takes
+    // it.
     window.invoke_show_view_menu();
     for _ in 0..4 {
         press(&window, Key::DownArrow);
     }
     press(&window, Key::RightArrow);
-    press(&window, Key::DownArrow);
+    for _ in 0..3 {
+        press(&window, Key::DownArrow);
+    }
     press(&window, Key::Return);
     assert_eq!(calls.take(), ["theme 1"]);
     // Closed, the keys are the panes' again.
@@ -8058,7 +8087,9 @@ fn the_view_menu_gives_the_tree_the_keys() {
         press(&window, Key::DownArrow);
     }
     press(&window, Key::RightArrow);
-    press(&window, Key::DownArrow);
+    for _ in 0..3 {
+        press(&window, Key::DownArrow);
+    }
     press(&window, Key::Return);
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
     press(&window, Key::DownArrow);
@@ -8070,7 +8101,9 @@ fn the_view_menu_gives_the_tree_the_keys() {
         press(&window, Key::DownArrow);
     }
     press(&window, Key::RightArrow);
-    press(&window, Key::DownArrow);
+    for _ in 0..3 {
+        press(&window, Key::DownArrow);
+    }
     press(&window, Key::Return);
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(20));
     press(&window, Key::DownArrow);
@@ -8129,7 +8162,9 @@ fn a_window_or_a_sub_menu_gives_the_keys_back_to_the_part_that_had_them() {
             press(&window, Key::DownArrow);
         }
         press(&window, Key::RightArrow);
-        press(&window, Key::DownArrow);
+        for _ in 0..3 {
+            press(&window, Key::DownArrow);
+        }
         press(&window, Key::Return);
         settle();
         press(&window, Key::DownArrow);
@@ -10828,6 +10863,40 @@ fn sidebar_window() -> (MainWindow, Calls) {
     (window, calls)
 }
 
+/// The menu of the sidebar's 휴지통 (NAV-16): it opens here or in the other pane, or it is emptied,
+/// whatever the panes show. It has no 즐겨찾기에 추가, as its row is no folder.
+#[test]
+fn the_sidebar_s_trash_has_a_menu_of_its_own() {
+    use slint::platform::PointerEventButton;
+    let (window, _calls, tree_rows) = drop_window();
+    ui_bridge::show_shortcuts(&window, Os::MacOs);
+    let (mut state, mut places) = favorites_state();
+    let [_, trash] = rf_ui::places::shell_places();
+    places.push(trash);
+    state.set_places(&places);
+    tree_rows.sync(state.tree(), state.places());
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_row_command(move |tree, i, name| record.note(format!("row {tree} {i} {name}")));
+    let open = format!(
+        "열기  ({})",
+        window.global::<rf_ui::Shortcuts<'_>>().get_open()
+    );
+    for (title, name) in [
+        (open.as_str(), "open"),
+        ("반대 패널에 열기", "open-other"),
+        ("휴지통 비우기…  (⇧⌘⌫)", "empty-trash"),
+    ] {
+        let at = centre_of(&window, "휴지통", AccessibleRole::ListItem);
+        button_at(&window, at, PointerEventButton::Right);
+        assert_eq!(shown_menu(&window).as_deref(), Some("휴지통 메뉴"));
+        assert_eq!(menu_rows(&window).len(), 3);
+        choose_item(&window, title);
+        // 홈, 문서, 디스크 and USB are over it.
+        assert_eq!(calls.take(), [format!("row 0 4 {name}")]);
+    }
+}
+
 /// The sidebar's menus, which the app draws: a right press on a favorite opens its menu, on a
 /// folder that is no favorite (a drive, a recent folder) the menu that makes it one, on the part
 /// of the list without rows the menu of the empty part, each where the press was; the head of
@@ -11226,7 +11295,10 @@ fn heads_in(window: &MainWindow, words: &Localizer) {
 /// (넉넉하게, 130 %).
 fn largest_look_window() -> MainWindow {
     let (window, _calls, tree_rows) = drop_window();
-    let (mut state, _places) = favorites_state();
+    let (mut state, mut places) = favorites_state();
+    let [_, trash] = rf_ui::places::shell_places();
+    places.push(trash);
+    state.set_places(&places);
     let mut all = rf_ui::collections::Collections::default();
     all.create("여행").expect("a name");
     state.set_collections(Arc::new(all), None);
@@ -11310,6 +11382,7 @@ fn the_menus_of_the_panes_and_the_sidebar_fit_the_smallest_window_in_both_langua
             ("문서", "favorite-menu-name"),
             ("여행", "collection-menu-name"),
             ("USB", "sidebar-folder-menu-name"),
+            ("휴지통", "trash-menu-name"),
         ] {
             right_on(&labelled(&window, label, AccessibleRole::ListItem).remove(0));
             fits(label, name, 1);
@@ -14058,6 +14131,8 @@ fn the_computer_shows_its_drives_as_tiles_with_their_bars() {
     models.set_drives(&computer, &places);
     let view = models.view(&pane, true);
     assert_eq!((view.mode, view.place), (7, 2));
+    // Its tab has the icon of a computer.
+    assert_eq!(view.tabs.row_data(0).map(|tab| tab.place), Some(2));
     let row = view.rows.row_data(0).expect("the drive's row");
     assert_eq!(row.name, disk_label.as_str());
     assert_eq!(row.size, "25 GB 남음 / 100 GB");
@@ -14112,6 +14187,155 @@ fn the_trash_s_menus_offer_what_the_trash_allows_alone() {
         commands.borrow().as_slice(),
         ["restore-elsewhere", "delete-from-trash"]
     );
+}
+
+/// The strip above the trash's list (NAV-16): what the trash holds whatever a filter shows, and
+/// its two buttons, each for the pane it is in and off while there is nothing for it. The list is
+/// under it, a folder's has none, and neither has the page that says why the trash cannot be read.
+#[test]
+fn the_trash_has_a_strip_that_says_what_it_holds_and_empties_it() {
+    let window = window();
+    ui_bridge::show_shortcuts(&window, Os::MacOs);
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_command(move |name| record.note(name.to_string()));
+    let record = calls.clone();
+    window.on_pane_activated(move |side| record.note(format!("pane {side}")));
+    let models = PaneModels::default();
+    let button = |name: &str| labelled(&window, name, AccessibleRole::Button);
+    let row_at = || labelled(&window, "b.txt", AccessibleRole::ListItem)[0].absolute_position();
+
+    // A folder has none.
+    window
+        .set_right_pane(models.view(&listed_pane(vec![entry("b.txt", EntryKind::File, 1)]), true));
+    let plain = row_at();
+    assert!(button("휴지통 비우기…").is_empty() && button("모두 복원").is_empty());
+
+    let mut unknown = trashed("c.txt", "x", 1024);
+    unknown.original = None;
+    let mut pane = trash_pane(&[
+        trashed("a.txt", "x", 1024),
+        trashed("b.txt", "x", 2048),
+        unknown.clone(),
+    ]);
+    pane.active_tab_mut()
+        .set_name_filter("b*", rf_search::PatternSyntax::Wildcard);
+    window.set_right_pane(models.view(&pane, true));
+    let strip = labelled(&window, "항목 3개 · 4 KB", AccessibleRole::Groupbox).remove(0);
+    let (top, left, right, bottom) = edges(&strip);
+    assert!((row_at().y - plain.y - strip.size().height).abs() < 0.5);
+    let mut from = left;
+    for name in ["모두 복원", "휴지통 비우기…"] {
+        let button = button(name).remove(0);
+        assert_eq!(button.accessible_enabled(), Some(true), "{name}");
+        let (y, x, end, below) = edges(&button);
+        assert!(
+            y >= top && x >= from && end <= right && below <= bottom,
+            "{name}"
+        );
+        from = end;
+        click_at(&window, f32::midpoint(x, end), f32::midpoint(y, below));
+    }
+    assert_eq!(
+        calls.take(),
+        ["pane 1", "restore-all", "pane 1", "empty-trash"]
+    );
+    // The key of 휴지통 비우기… is told with it.
+    assert_eq!(
+        button("휴지통 비우기…")[0].accessible_description(),
+        Some("⇧⌘⌫".into())
+    );
+
+    // Nothing goes back from a trash that knows no place, and an empty one has nothing to empty.
+    for (items, note, on) in [
+        (vec![unknown], "항목 1개 · 1 KB", [false, true]),
+        (Vec::new(), "휴지통이 비어 있습니다", [false, false]),
+    ] {
+        window.set_right_pane(models.view(&trash_pane(&items), true));
+        assert_eq!(labelled(&window, note, AccessibleRole::Groupbox).len(), 1);
+        for (name, on) in ["모두 복원", "휴지통 비우기…"].into_iter().zip(on) {
+            assert_eq!(button(name)[0].accessible_enabled(), Some(on), "{name}");
+            button(name)[0].invoke_accessible_default_action();
+        }
+        let ran: &[&str] = if on[1] {
+            &["pane 1", "empty-trash"]
+        } else {
+            &[]
+        };
+        assert_eq!(calls.take(), ran, "{note}");
+    }
+
+    // Before its first listing, and in the place of a list that did not come, there is none.
+    let (mut pane, request) = Pane::new(
+        rf_vfs::ShellPlace::Trash.path(),
+        VisibilityFilter::default(),
+    );
+    window.set_right_pane(models.view(&pane, true));
+    assert!(button("휴지통 비우기…").is_empty());
+    pane.handle(LoadEvent::Failed {
+        generation: request.generation,
+        kind: rf_core::ErrorKind::PrivacyDenied,
+    });
+    window.set_right_pane(models.view(&pane, true));
+    assert!(button("휴지통 비우기…").is_empty());
+}
+
+/// The strip of the trash fits every pane of the 900x560 window, the narrowest a pane gets (200px)
+/// among them, at the usual look and at the largest, in Korean and in English: 휴지통 비우기… always
+/// shows whole, the note beside it, and 모두 복원 only where all of it has room.
+#[test]
+fn the_strip_of_the_trash_fits_the_smallest_window_in_both_languages() {
+    let (window, _models) = largest_list_menus();
+    let mut item = trashed("a.txt", "x", 1_500_000_000);
+    item.size = Some(1_500_000_000);
+    let items: Vec<_> = (0..12)
+        .map(|n| {
+            let mut each = item.clone();
+            each.name = format!("a{n}.txt").into();
+            each
+        })
+        .collect();
+    let models = PaneModels::default();
+    let mut narrowest = f32::MAX;
+    let mut whole = 0;
+    for lang in [Lang::Ko, Lang::En] {
+        let words = Localizer::new(lang);
+        ui_bridge::speak_in(&window, &words);
+        window.set_left_pane(models.view(&trash_pane(&items), true));
+        let say = |key: &str| words.text(key, &[]);
+        for (density, scale) in [(1, 100), (2, 130)] {
+            window.set_density(density);
+            window.set_font_scale(scale);
+            for share in [0.1, 0.3, 0.5, 0.9] {
+                window.set_split_share(share);
+                slint::platform::update_timers_and_animations();
+                let what = format!("{lang:?} {scale}% {share}");
+                let pane = labelled(&window, &say("pane-left"), AccessibleRole::Groupbox);
+                let (_, left, right, _) = edges(&pane[0]);
+                narrowest = narrowest.min(right - left);
+                let button = |key: &str| labelled(&window, &say(key), AccessibleRole::Button);
+                let empty = button("command-empty-trash");
+                assert_eq!(empty.len(), 1, "{what}");
+                let (_, start, end, _) = edges(&empty[0]);
+                assert!(end <= right, "{what}: {end} is past {right}");
+                let note = element_of(&window, "TrashStrip::note-text", false);
+                let (_, note_left, mut note_right, _) = edges(&note);
+                assert!(
+                    note_left >= left && note_right - note_left >= 40.0,
+                    "{what}"
+                );
+                if let Some(restore) = button("command-restore-all").first() {
+                    let (_, x, end, _) = edges(restore);
+                    assert!(x >= note_right && end <= start, "{what}");
+                    note_right = note_right.max(end);
+                    whole += 1;
+                }
+                assert!(note_right <= start, "{what}: {note_right} is over {start}");
+            }
+        }
+    }
+    assert!((narrowest - 200.0).abs() < 1.0, "{narrowest}");
+    assert!(whole >= 4, "모두 복원 shows in {whole} of the panes");
 }
 
 #[test]
@@ -15156,6 +15380,32 @@ fn the_docked_job_panel_leaves_each_pane_three_rows_and_scrolls_the_rest() {
         );
         wheel_reaches_the_panel_s_last_line(&window, view, &what);
         keys_show_each_panel_line(&window, view, &what);
+    }
+}
+
+/// The three rows of each pane over the job panel (LAY-09) are there under the strip of the trash
+/// too: the strip counts among the pane's fixed rows (`Pane.chrome`).
+#[test]
+fn the_docked_job_panel_leaves_the_trash_three_rows_under_its_strip() {
+    let window = window();
+    ui_bridge::follow_theme(&window);
+    window.window().set_size(LogicalSize::new(900.0, 560.0));
+    let items = ["a.txt", "b.txt", "c.txt", "d.txt"].map(|name| trashed(name, "x", 1));
+    let models = PaneModels::default();
+    window.set_right_pane(models.view(&trash_pane(&items), false));
+    fill_job_panel(&window);
+    for (density, percent) in [(1, 100), (2, 130)] {
+        show_look(&window, density, percent);
+        let strip = element_of(&window, "TrashStrip::note-text", false);
+        assert!(strip.size().height > 0.0);
+        let row = ui_bridge::shown_theme(&window).size.row_height;
+        for list in labelled(&window, "항목 목록", AccessibleRole::List) {
+            let height = list.size().height;
+            assert!(
+                height >= 3.0 * row,
+                "{percent} %: a pane's list is {height}px, rows of {row}px"
+            );
+        }
     }
 }
 

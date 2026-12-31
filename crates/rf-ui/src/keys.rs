@@ -130,6 +130,9 @@ pub enum Command {
     Trash,
     /// For good, after a confirmation.
     DeletePermanently,
+    /// 휴지통 비우기… from anywhere, after a confirmation (NAV-16): Finder's ⇧⌘⌫ on macOS; File
+    /// Explorer and Linux have no key for it.
+    EmptyTrash,
     /// Pick where to copy to (PICK).
     CopyTo,
     /// Pick where to move to (PICK).
@@ -216,7 +219,7 @@ pub enum Command {
     /// Duplicate files are looked for in the folders chosen, or in the one that shows (DUP-01).
     FindDups,
     /// 내 PC in the active pane (NAV-16): Finder's 이동 ▸ 컴퓨터, ⇧⌘C, on macOS; File Explorer
-    /// and Linux have no key for it, nor any system for the trash.
+    /// and Linux have no key for it. No system has a key that shows the trash.
     GoComputer,
     /// Text typed with no Ctrl, Alt or Meta: go to the first row whose name starts with what was
     /// typed (NAV-14). Joining presses that come within a second is the caller's job. A lone
@@ -228,7 +231,8 @@ pub enum Command {
 impl Command {
     /// Whether the command starts a program of the system or opens one of its windows (a
     /// terminal, 연결 프로그램, a program run as administrator, the system's properties window,
-    /// its menu of items): a held key does it once, and its repeats nothing.
+    /// its menu of items), or reads the whole trash before it asks: a held key does it once, and
+    /// its repeats nothing.
     pub fn launches(&self) -> bool {
         matches!(
             self,
@@ -237,6 +241,7 @@ impl Command {
                 | Command::RunAsAdmin
                 | Command::SystemProperties
                 | Command::SystemMenu
+                | Command::EmptyTrash
         )
     }
 
@@ -321,8 +326,8 @@ pub enum TreeKey {
     /// pane's tree from the left pane's, else the job panel while it shows ([`PanelKey`]), else
     /// back to the active pane.
     Next,
-    /// The menu key, Shift+F10 (macOS ⌃↩): the menu of the favorite the cursor is on; on any
-    /// other row, the menu of the sidebar's empty part.
+    /// The menu key, Shift+F10 (macOS ⌃↩): the menu of the favorite, the collection or 휴지통 that
+    /// the cursor is on; on any other row, the menu of the sidebar's empty part.
     Menu,
     /// F2: rename the favorite the cursor is on.
     Rename,
@@ -1538,6 +1543,9 @@ static MACOS: &[(Chord, Command)] = &[
     (k(Key::Delete, CMD), C::Trash),
     (k(Key::Backspace, CMD_OPT), C::DeletePermanently),
     (k(Key::Delete, CMD_OPT), C::DeletePermanently),
+    // Finder's 휴지통 비우기…, which asks first there too.
+    (k(Key::Backspace, CMD_SHIFT), C::EmptyTrash),
+    (k(Key::Delete, CMD_SHIFT), C::EmptyTrash),
     (k(Key::F7, NONE), C::CopyTo),
     (k(Key::F8, NONE), C::MoveTo),
     // Finder unpacks with its 열기, which shows the inside here.
@@ -2178,6 +2186,8 @@ mod tests {
             (key(Key::Delete), CMD, C::Trash),
             (key(Key::Backspace), CMD_OPT, C::DeletePermanently),
             (key(Key::Delete), CMD_OPT, C::DeletePermanently),
+            (key(Key::Backspace), CMD_SHIFT, C::EmptyTrash),
+            (key(Key::Delete), CMD_SHIFT, C::EmptyTrash),
             (key(Key::F7), NONE, C::CopyTo),
             (key(Key::F8), NONE, C::MoveTo),
             (text("X"), CMD_SHIFT, C::Unpack),
@@ -2255,6 +2265,21 @@ mod tests {
         // ⇧⌘C goes to the computer, as Finder's 이동 ▸ 컴퓨터; no other system has a key for it.
         assert_eq!(command_for("C", CMD_SHIFT, Os::MacOs), Some(C::GoComputer));
         assert_eq!(shortcut(&C::GoComputer, Os::Windows), None);
+        // ⇧⌘⌫ empties the trash, as in Finder, from the sidebar and the job panel too: it takes no
+        // favorite out of the list, as ⌘⌫ does.
+        for name in [Key::Backspace, Key::Delete] {
+            let text = key(name);
+            assert_eq!(tree_key(&text, CMD_SHIFT, Os::MacOs), None);
+            assert_eq!(panel_key(&text, CMD_SHIFT, Os::MacOs), None);
+        }
+        // File Explorer has no key for it, and the same keys
+        // there delete for good (Shift+Delete) or nothing.
+        for os in [Os::Windows, Os::Other] {
+            assert_eq!(shortcut(&C::EmptyTrash, os), None);
+            for name in [Key::Backspace, Key::Delete] {
+                assert_eq!(command_for(&key(name), CTRL_SHIFT, os), None);
+            }
+        }
         // ⌘↓ opens and ⌘↑ goes up in Finder; Ctrl+↓ and Ctrl+↑ move the cursor alone in File
         // Explorer.
         assert_eq!(
@@ -2708,6 +2733,7 @@ mod tests {
             (C::Rename, Some("F2"), Some("↩")),
             (C::Trash, Some("Delete"), Some("⌘⌫")),
             (C::DeletePermanently, Some("Shift+Delete"), Some("⌥⌘⌫")),
+            (C::EmptyTrash, None, Some("⇧⌘⌫")),
             (C::CopyTo, Some("F7"), Some("F7")),
             (C::MoveTo, Some("F8"), Some("F8")),
             (C::Unpack, Some("Ctrl+Shift+X"), Some("⇧⌘X")),
@@ -3070,6 +3096,7 @@ mod tests {
             C::ViewExtraLargeIcons,
             C::ViewThumbnails,
             C::ViewTiles,
+            C::EmptyTrash,
         ] {
             assert!(!command.acts_on_rows(), "{command:?}");
         }
@@ -3083,6 +3110,7 @@ mod tests {
             C::RunAsAdmin,
             C::SystemProperties,
             C::SystemMenu,
+            C::EmptyTrash,
         ] {
             assert!(command.launches(), "{command:?}");
         }

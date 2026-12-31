@@ -569,12 +569,22 @@ pub fn log_name(report: &JobReport, tz: &TimeZone) -> String {
     format!("job-{}-{started}.log", report.kind.name())
 }
 
-/// Writes the log of `report` ([`JobReport::write_log`]) into `folder` as `name`, or, when a
-/// file of that name is there, as the first free one of `name (2).log` to `name (100).log`
-/// ([`LOG_NAME_TRIES`]): never over a file that is there, which the file is made anew to make
-/// sure of. A log that could not be written whole is taken away again. Gives the path written.
-/// Blocks: call it on a worker thread.
+/// Writes the log of `report` ([`JobReport::write_log`]) into `folder` as `name`, or as the first
+/// free name after it ([`write_new`]).
 pub fn save_log(report: &JobReport, folder: &Path, name: &str) -> io::Result<PathBuf> {
+    // `write_log` buffers its records itself, and flushes them at its end.
+    write_new(folder, name, |file| report.write_log(file))
+}
+
+/// Has `write` fill a new file in `folder` called `name`, or, when a file of that name is there, the
+/// first free one of `name (2).log` to `name (100).log` ([`LOG_NAME_TRIES`]): never over a file that
+/// is there, which the file is made anew to make sure of. A file that could not be written whole is
+/// taken away again. Gives the path written. Blocks: call it on a worker thread.
+pub fn write_new(
+    folder: &Path,
+    name: &str,
+    write: impl Fn(&mut std::fs::File) -> io::Result<()>,
+) -> io::Result<PathBuf> {
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem, Some(extension)),
         _ => (name, None),
@@ -591,8 +601,7 @@ pub fn save_log(report: &JobReport, folder: &Path, name: &str) -> io::Result<Pat
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         };
-        // `write_log` buffers its records itself, and flushes them at its end.
-        let written = report.write_log(&mut file).and_then(|()| file.flush());
+        let written = write(&mut file).and_then(|()| file.flush());
         drop(file);
         return match written {
             Ok(()) => Ok(path),
@@ -868,6 +877,22 @@ impl JobRows {
     pub fn show(&mut self, id: JobId) -> bool {
         self.find_mut(id)
             .is_some_and(|job| std::mem::take(&mut job.brief))
+    }
+
+    /// The jobs a worker has taken up or that wait for one, and whether each goes on at the moment.
+    pub fn under_way(&self) -> Vec<(Started, bool)> {
+        let told = |job: &Tracked| {
+            let started = Started {
+                id: job.id,
+                spec: job.spec.clone(),
+                work: job.work,
+                origin: job.origin,
+                via_history: job.via_history,
+            };
+            let goes_on = matches!(job.state, JobState::Planning | JobState::Running);
+            (started, goes_on)
+        };
+        self.jobs.iter().map(told).collect()
     }
 
     /// Follows the job `started`, which another window submitted (LAY-07): its row shows here

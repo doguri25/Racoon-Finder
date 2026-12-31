@@ -1,0 +1,92 @@
+# 노을: the last light, from coral to violet.
+# docs/ux/themes.md says what each token means and which values a file may give it.
+
+[theme]
+scheme = "dark"
+icon-style = "line"
+marks = false
+# How strong a cut item and a hidden item show (their opacity).
+dim-cut = 0.45
+dim-hidden = 0.55
+
+[color]
+bg = "#150717"
+panel = "#26112B"
+raised = "#FFFFFF17"
+text = "#FFF6FA"
+muted = "#F2D5E5"
+faint = "#B894AC"
+disabled = "#B894AC"
+border = "#FFB8DA30"
+pressed = "#FFFFFF29"
+folder = "#FFA3BE"
+warning = "#FFC485"
+accent = "#FF9E8A"
+on-accent = "#330B06"
+selection = "#E0408A66"
+text-selection = "#8A2360"
+on-text-selection = "#FFFFFF"
+code-letters = "#A9E3A5"
+code-number = "#FFC79C"
+code-keyword = "#C9B4FF"
+code-tag = "#8FDDE8"
+toast-bg = "#4E1F4D"
+toast-text = "#FFF6FA"
+toast-link = "#FFB7A8"
+toast-hover = "#FFFFFF1F"
+toast-pressed = "#FFFFFF33"
+shadow = "#00000066"
+shadow-small = "#00000040"
+shadow-toast = "#00000066"
+shadow-dialog = "#00000080"
+scrim = "#0D040E8C"
+scrim-light = "#0D040E66"
+
+[font]
+ui = ""
+list = ""
+mono = ""
+small = 12
+note = 13
+body = 14
+app-name = 15
+heading = 16
+title = 20
+
+[size]
+gap-xs = 4
+gap-s = 8
+gap-m = 12
+gap-l = 16
+row-height = 32
+radius = 10
+radius-large = 20
+
+# The light behind the panes, by what a folder holds, and the glass over it.
+[light]
+folder = "#FF4F86"
+picture = "#FF3D9A"
+video = "#C23BFF"
+sound = "#FF6A5E"
+document = "#8A4DFF"
+code = "#FF7FA8"
+archive = "#E05CFF"
+other = "#7A3A78"
+glow-start = "#FF7E6B"
+glow-middle = "#FF3D9A"
+glow-end = "#9A5CFF"
+stream-start = "#FFC2B0"
+stream-middle = "#FF9FD0"
+stream-end = "#D0B5FF"
+glow-text = "#1E0716"
+power = 0.76
+curtains = 0
+beams = 0.5
+number = 0.1
+motes = 0
+trail = 0
+glow-power = 0.85
+wash = 0.5
+pane = 0.64
+pane-active = 0.72
+bar = 0.62

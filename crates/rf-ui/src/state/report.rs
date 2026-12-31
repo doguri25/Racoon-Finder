@@ -154,6 +154,7 @@ impl AppState {
         }
         let notice = self.job_notice(work, &report);
         let mut effects = self.job_ended(ended);
+        self.trash_job_ended(&report.spec);
         effects.extend(self.after_job(work, &report, notice));
         effects
     }

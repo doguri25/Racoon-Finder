@@ -111,6 +111,10 @@ command-empty-trash = { $os ->
         [windows] Empty Recycle Bin…
        *[other] Empty Trash…
     }
+command-restore-all = { $os ->
+        [macos] Put Back All
+       *[other] Restore All
+    }
 command-refresh = Refresh
 # In the folder's menu while the toolbar is hidden.
 command-show-toolbar = Show Toolbar
@@ -199,6 +203,25 @@ view-fit-columns = Size All Columns to Fit
 # The name screen readers hear for the menu of the column heads.
 head-menu-name = Column Header Menu
 view-theme = Theme
+# A sub-menu: the themes the light of the folder shows in, and how that light moves.
+view-theme-glow = Light Themes
+view-theme-glow-system = Light (Match System)
+view-theme-aurora = Aurora (Dark)
+view-theme-deep = Deep Sea (Dark)
+view-theme-dusk = Sunset (Dark)
+view-theme-firefly = Firefly (Dark)
+view-theme-hologram = Hologram (Light)
+view-theme-dew = Dew (Light)
+view-theme-moon = Moonlight (Light)
+view-theme-dawn = Dawn (Light)
+view-theme-own = My Theme
+view-theme-own-show = Use My Theme
+view-theme-own-use = Use the Selected File as My Theme
+view-theme-own-save = Save This Theme as a File Here
+view-theme-accent = Use the System's Accent Color (Light and Dark)
+view-motion-flowing = Motion: Flowing
+view-motion-calm = Motion: Calm
+view-motion-still = Motion: Still
 view-theme-light = Light
 view-theme-dark = Dark
 view-theme-high-contrast = High Contrast
@@ -309,6 +332,11 @@ view-photos-on-open = Double-Click Opens the Photo Viewer
 view-slideshow-3 = Slideshow Every 3 Seconds
 view-slideshow-5 = Slideshow Every 5 Seconds
 view-slideshow-10 = Slideshow Every 10 Seconds
+# Gives the place of the default file manager back to the system's own (Windows and macOS), also when the replacement isn't on.
+view-system-explorer = { $os ->
+        [macos] Make Finder the Default Again
+       *[other] Make File Explorer the Default Again
+    }
 # Replacing File Explorer (Windows only, WINX-01, 07, 08). The last two say why it cannot be turned on.
 view-winx = Replace File Explorer (Experimental)
 view-winx-on = On
@@ -432,11 +460,15 @@ sidebar-move-down = Move Down
 sidebar-add-current = Add Current Folder to Favorites
 sidebar-add-this = Add This Folder to Favorites
 # The names screen readers hear for the menus of a favorite, of the sidebar's empty part, of a
-# folder row that is no favorite and of a collection.
+# folder row that is no favorite, of a collection and of the Recycle Bin or Trash.
 favorite-menu-name = Favorite Menu
 sidebar-menu-name = Sidebar Menu
 sidebar-folder-menu-name = Sidebar Folder Menu
 collection-menu-name = Collection Menu
+trash-menu-name = { $os ->
+        [windows] Recycle Bin Menu
+       *[other] Trash Menu
+    }
 sidebar-favorites = Favorites
 # The head over the collections in the sidebar, and the item of the View menu that lists them.
 sidebar-collections = Collections

@@ -1,0 +1,92 @@
+# 이슬: morning green, and the color of petals in the drops.
+# docs/ux/themes.md says what each token means and which values a file may give it.
+
+[theme]
+scheme = "light"
+icon-style = "line"
+marks = false
+# How strong a cut item and a hidden item show (their opacity).
+dim-cut = 0.45
+dim-hidden = 0.55
+
+[color]
+bg = "#ECF5F1"
+panel = "#FFFFFF"
+raised = "#0B7A5C12"
+text = "#0F2B24"
+muted = "#40605A"
+faint = "#5D7B75"
+disabled = "#6D8A83"
+border = "#0B7A5C2B"
+pressed = "#0B7A5C24"
+folder = "#12805F"
+warning = "#A85B06"
+accent = "#08725A"
+on-accent = "#FFFFFF"
+selection = "#35C39A4D"
+text-selection = "#BFEBDC"
+on-text-selection = "#0F2B24"
+code-letters = "#22692E"
+code-number = "#90470A"
+code-keyword = "#2355B0"
+code-tag = "#0A6472"
+toast-bg = "#123F34"
+toast-text = "#FFFFFF"
+toast-link = "#A6F5DA"
+toast-hover = "#FFFFFF1F"
+toast-pressed = "#FFFFFF33"
+shadow = "#123F3433"
+shadow-small = "#00000029"
+shadow-toast = "#123F344D"
+shadow-dialog = "#123F3466"
+scrim = "#123F3459"
+scrim-light = "#123F3433"
+
+[font]
+ui = ""
+list = ""
+mono = ""
+small = 12
+note = 13
+body = 14
+app-name = 15
+heading = 16
+title = 20
+
+[size]
+gap-xs = 4
+gap-s = 8
+gap-m = 12
+gap-l = 16
+row-height = 32
+radius = 10
+radius-large = 20
+
+# The light behind the panes, by what a folder holds, and the glass over it.
+[light]
+folder = "#84E2B4"
+picture = "#FFBFD0"
+video = "#AFD0FF"
+sound = "#FFDC9C"
+document = "#9AD6F6"
+code = "#74E6C3"
+archive = "#D3F084"
+other = "#C3DBD3"
+glow-start = "#2FC79A"
+glow-middle = "#3FB7E0"
+glow-end = "#9BD14A"
+stream-start = "#2FC79A"
+stream-middle = "#3FB7E0"
+stream-end = "#9BD14A"
+glow-text = "#0A231D"
+power = 0.88
+curtains = 0
+beams = 0
+number = 0
+motes = 1.0
+trail = 1.0
+glow-power = 0.7
+wash = 0.32
+pane = 0.5
+pane-active = 0.62
+bar = 0.6

@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use rf_jobs::{
     Conflict, DeleteMethod, DeleteSpec, ErrorPolicy, FailureReason, ItemFailure, JobSpec, Outcome,
-    Stage, TrashedItem,
+    Stage, TrashedItem, UndoRecord,
 };
 use rf_platform::DiskSpace;
 use rf_vfs::{ShellPlace, TrashItem, trash_entry};
@@ -430,9 +430,422 @@ fn emptying_the_trash_reads_it_again_and_asks_with_what_it_holds_then() {
     let effects = list_trash(&mut state, &request, &[]);
     assert_eq!(notices(&effects), ["휴지통이 비어 있습니다"]);
     assert_eq!(state.modal(), None);
-    // Outside the trash it does nothing.
-    state.go_to(folder("c"));
+}
+
+/// The folders the active tabs of both panes show.
+fn places_shown(state: &AppState) -> [VPath; 2] {
+    [LEFT, RIGHT].map(|side| state.panes()[side].active_tab().location().clone())
+}
+
+/// 휴지통 비우기… by its name, as its menus and the strip ask for it: the request to read the
+/// trash.
+fn ask_to_empty(state: &mut AppState) -> LoadRequest {
+    let effects = state
+        .trash_command("empty-trash")
+        .expect("a command of the trash");
+    let request = the_load(&effects);
+    assert_eq!(request.path, trash());
+    assert_eq!(state.modal(), None);
+    request
+}
+
+#[test]
+fn emptying_from_a_folder_reads_the_trash_and_asks_while_the_panes_stay() {
+    let mut state = ready(vec![file("x.txt")], vec![]);
+    let before = places_shown(&state);
+    let request = ask_to_empty(&mut state);
+    // No tab waits for it, and it still goes on: the window keeps its request alive.
+    assert!(state.generations().contains(&request.generation));
+    let now = [
+        item("a.txt", Some("docs"), Some(5)),
+        item("c.txt", None, Some(7)),
+    ];
+    assert_eq!(list_trash(&mut state, &request, &now), []);
+    assert!(!state.generations().contains(&request.generation));
+    let asked = confirm(&state);
+    assert_eq!(
+        asked.message,
+        "휴지통의 항목 2개(12 바이트)를 모두 영구 삭제할까요?\n되돌릴 수 없습니다."
+    );
+    assert!(asked.danger);
+    assert_eq!(asked.purpose, ConfirmPurpose::EmptyTrash(now.to_vec()));
+    let effects = state.confirm_accepted();
+    assert_eq!(
+        submitted(&effects),
+        [&JobSpec::DeleteFromTrash {
+            items: now.to_vec()
+        }]
+    );
+    assert_eq!(places_shown(&state), before);
+    assert_eq!(state.panes()[LEFT].tabs().len(), 1);
+    assert_eq!(rows(&state, LEFT), ["x.txt"]);
+}
+
+#[test]
+fn emptying_from_a_folder_says_when_nothing_is_there_or_why_it_could_not_look() {
+    let mut state = ready(vec![], vec![]);
+    let before = places_shown(&state);
+    let request = ask_to_empty(&mut state);
+    let effects = list_trash(&mut state, &request, &[]);
+    assert_eq!(notices(&effects), ["휴지통이 비어 있습니다"]);
+
+    let failed = |state: &mut AppState, kind: ErrorKind| {
+        let generation = ask_to_empty(state).generation;
+        state.loaded(LoadEvent::Failed { generation, kind })
+    };
+    let effects = failed(&mut state, ErrorKind::PermissionDenied);
+    assert_eq!(
+        notices(&effects),
+        [words::trash_unreadable(ErrorKind::PermissionDenied)]
+    );
+    assert_eq!(effects.len(), 1);
+    assert_eq!(state.modal(), None);
+    assert_eq!(places_shown(&state), before);
+
+    // macOS keeps the trash from the app: the pane shows it, with the reason and the button that
+    // opens the settings, and nothing is asked once it has tried again.
+    let effects = failed(&mut state, ErrorKind::PrivacyDenied);
+    assert_eq!(notices(&effects), [""; 0]);
+    let request = the_load(&effects);
+    assert_eq!(request.path, trash());
+    assert_eq!(places_shown(&state)[LEFT], trash());
+    let effects = state.loaded(LoadEvent::Failed {
+        generation: request.generation,
+        kind: ErrorKind::PrivacyDenied,
+    });
+    assert_eq!(notices(&effects), [""; 0]);
+    assert_eq!(state.modal(), None);
+    // From there it says so in words, as the pane has the button already.
+    let effects = failed(&mut state, ErrorKind::PrivacyDenied);
+    assert_eq!(
+        notices(&effects),
+        [words::trash_unreadable(ErrorKind::PrivacyDenied)]
+    );
+}
+
+#[test]
+fn asking_twice_to_empty_the_trash_asks_once_and_a_window_that_shows_keeps_it_away() {
+    let items = [item("a.txt", Some("docs"), Some(5))];
+    let mut state = ready(vec![], vec![]);
+    let first = ask_to_empty(&mut state);
+    let second = ask_to_empty(&mut state);
+    let live = state.generations();
+    assert!(!live.contains(&first.generation) && live.contains(&second.generation));
+    // The first answer is nobody's any more.
+    assert_eq!(list_trash(&mut state, &first, &items), []);
+    assert_eq!(state.modal(), None);
+    list_trash(&mut state, &second, &items);
+    assert_eq!(confirm(&state).title, "휴지통 비우기");
+    // Under the question the key and the menus do nothing.
     assert_eq!(state.trash_command("empty-trash"), Some(Vec::new()));
+    assert_eq!(state.dialog_cancelled(), []);
+    assert_eq!(state.modal(), None);
+
+    // The window hides behind the tray icon while the trash is read: no question brings it back.
+    state.set_tray(true);
+    state.set_resident(true);
+    let request = ask_to_empty(&mut state);
+    state.wait_in_tray();
+    assert!(!state.generations().contains(&request.generation));
+    assert_eq!(list_trash(&mut state, &request, &items), []);
+    assert_eq!(state.modal(), None);
+}
+
+#[test]
+fn a_pane_that_shows_the_trash_reads_it_again_for_the_question_of_the_other_one() {
+    let items = [item("a.txt", Some("docs"), Some(5))];
+    let mut state = in_trash(&items);
+    state.activate(RIGHT);
+    let request = ask_to_empty(&mut state);
+    // The question counts what the list beside it shows.
+    let tab = state.panes()[LEFT].active_tab();
+    assert_eq!(tab.generation(), request.generation);
+    let now = [items[0].clone(), item("b.txt", None, None)];
+    list_trash(&mut state, &request, &now);
+    assert_eq!(
+        confirm(&state).purpose,
+        ConfirmPurpose::EmptyTrash(now.to_vec())
+    );
+    assert_eq!(shown(&state), ["a.txt", "b.txt"]);
+}
+
+#[test]
+fn the_key_of_macos_empties_the_trash_from_any_place() {
+    let empties = |state: &mut AppState| {
+        let effects = state
+            .key(Command::EmptyTrash, NONE, Paging::rows(10), Instant::now())
+            .expect("the window takes it");
+        assert_eq!(notices(&effects), [""; 0]);
+        assert_eq!(the_load(&effects).path, trash());
+    };
+    let mut state = ready(vec![], vec![]);
+    empties(&mut state);
+    for place in [trash(), computer()] {
+        let request = go(&mut state, place);
+        let _ = state.loaded(LoadEvent::Listed {
+            generation: request.generation,
+            entries: Vec::new(),
+        });
+        empties(&mut state);
+    }
+    assert!(!Command::EmptyTrash.acts_on_rows());
+}
+
+/// The texts of the toasts among `effects`, each with its button.
+fn toasts(effects: &[Effect]) -> Vec<(String, String)> {
+    drag::toasts(effects)
+        .into_iter()
+        .map(|(_, text, action, _)| (text, action))
+        .collect()
+}
+
+/// The toast that says `text`, with the button `action`.
+fn told(text: &str, action: &str) -> [(String, String); 1] {
+    [(text.to_owned(), action.to_owned())]
+}
+
+#[test]
+fn an_emptying_that_ended_says_so_and_another_delete_from_the_trash_does_not() {
+    let items = [
+        item("a.txt", Some("docs"), Some(5)),
+        item("b.txt", None, Some(7)),
+    ];
+    let spec = JobSpec::DeleteFromTrash {
+        items: items.to_vec(),
+    };
+    let emptied = |state: &mut AppState| {
+        let request = ask_to_empty(state);
+        list_trash(state, &request, &items);
+        assert_eq!(submitted(&state.confirm_accepted()), [&spec]);
+        // The light in the window goes out with it.
+        assert!(state.empties_trash(&spec));
+    };
+    let mut state = ready(vec![], vec![]);
+    assert!(!state.empties_trash(&spec));
+    emptied(&mut state);
+    let effects = finish(&mut state, 1, &spec, JobWork::Delete, |report| {
+        report.outcome = Outcome::Completed;
+        report.done.files = 2;
+    });
+    assert_eq!(toasts(&effects), told("휴지통을 비웠습니다(항목 2개)", ""));
+
+    // The same items deleted by 영구 삭제…: the list says it.
+    let effects = finish(&mut state, 2, &spec, JobWork::Delete, |report| {
+        report.outcome = Outcome::Completed;
+    });
+    assert_eq!(toasts(&effects), []);
+
+    // One that was cancelled, or left some, emptied nothing; nor does its retry later.
+    emptied(&mut state);
+    let effects = finish(&mut state, 3, &spec, JobWork::Delete, |report| {
+        report.outcome = Outcome::Cancelled;
+    });
+    assert_eq!(toasts(&effects), []);
+    let effects = finish(&mut state, 4, &spec, JobWork::Delete, |report| {
+        report.outcome = Outcome::Completed;
+    });
+    assert_eq!(toasts(&effects), []);
+    emptied(&mut state);
+    let effects = finish(&mut state, 5, &spec, JobWork::Delete, |report| {
+        report.outcome = Outcome::CompletedWithErrors;
+        report.failures.push(ItemFailure {
+            source: VPath::local(&items[0].location).ok(),
+            target: None,
+            stage: Stage::Delete,
+            kind: ErrorKind::PermissionDenied,
+            message: String::new(),
+            reason: None,
+        });
+    });
+    assert_eq!(toasts(&effects).len(), 1);
+    assert!(!toasts(&effects)[0].0.contains("비웠습니다"));
+}
+
+#[test]
+fn everything_with_a_known_place_goes_back_at_once_and_the_end_says_what_stays() {
+    let known = [
+        item("a.txt", Some("docs"), Some(5)),
+        item("b.txt", Some("pics"), Some(7)),
+    ];
+    let stays = item("c.txt", None, Some(9));
+    let mut state = in_trash(&[known[0].clone(), stays.clone(), known[1].clone()]);
+    // Every item, those a filter hides too, and whatever is chosen.
+    state.panes[LEFT]
+        .active_tab_mut()
+        .set_name_filter("a*", rf_search::PatternSyntax::Wildcard);
+    assert_eq!(shown(&state), ["a.txt"]);
+    let effects = state
+        .trash_command("restore-all")
+        .expect("a command of the trash");
+    let [Effect::Job(JobEffect::Submit { spec, .. })] = effects.as_slice() else {
+        panic!("one job: {effects:?}");
+    };
+    let JobSpec::RestoreFromTrash { items } = spec else {
+        panic!("a restore: {spec:?}");
+    };
+    let mut names: Vec<_> = items.iter().map(|(item, _)| item.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["a.txt", "b.txt"]);
+    assert!(
+        items
+            .iter()
+            .all(|(item, to)| item.original.as_ref() == Some(to))
+    );
+
+    let record = UndoRecord::Restored {
+        items: known
+            .iter()
+            .map(|item| TrashedItem {
+                original: VPath::local(item.original.as_ref().expect("a place"))
+                    .expect("a local path"),
+                location: None,
+                stamp: None,
+            })
+            .collect(),
+    };
+    let spec = spec.clone();
+    let done = |report: &mut JobReport| {
+        report.outcome = Outcome::Completed;
+        report.outputs = known
+            .iter()
+            .filter_map(|item| VPath::local(item.original.as_ref()?).ok())
+            .collect();
+        report.undo = Some(record.clone());
+    };
+    let effects = finish(&mut state, 1, &spec, JobWork::Restore, done);
+    assert_eq!(
+        toasts(&effects),
+        told(
+            "항목 2개를 각각 원래 위치로 복원했습니다 · 원래 위치를 모르는 항목 1개는 휴지통에 남았습니다",
+            "되돌리기"
+        )
+    );
+    // The same items by 복원: nothing of the rest is said.
+    let effects = finish(&mut state, 2, &spec, JobWork::Restore, done);
+    assert_eq!(
+        toasts(&effects),
+        told("항목 2개를 각각 원래 위치로 복원했습니다", "되돌리기")
+    );
+}
+
+#[test]
+fn nothing_goes_back_from_a_trash_that_knows_no_place_or_from_another_list() {
+    let mut state = in_trash(&[item("c.txt", None, Some(9))]);
+    let restored = |state: &mut AppState| {
+        state
+            .trash_command("restore-all")
+            .expect("a command of the trash")
+    };
+    let effects = restored(&mut state);
+    assert_eq!(notices(&effects), [words::restore_place_unknown()]);
+    assert_eq!(submitted(&effects), [] as [&JobSpec; 0]);
+    let mut state = in_trash(&[]);
+    assert_eq!(
+        notices(&restored(&mut state)),
+        [words::trash_already_empty()]
+    );
+    let mut state = ready(vec![file("x.txt")], vec![]);
+    assert_eq!(restored(&mut state), []);
+}
+
+#[test]
+fn the_strip_counts_everything_whatever_the_filter_shows() {
+    use crate::pane::TrashSum;
+    let mut state = in_trash(&[
+        item("a.txt", Some("docs"), Some(1024)),
+        item(".hidden", Some("docs"), Some(1024)),
+        item("b.txt", None, Some(2048)),
+    ]);
+    let sum = |state: &AppState| state.panes()[LEFT].active_tab().trash_sum().copied();
+    let whole = TrashSum {
+        items: 3,
+        bytes: Some(4096),
+        restorable: 2,
+    };
+    assert_eq!(sum(&state), Some(whole));
+    assert_eq!(words::trash_note(&whole), "항목 3개 · 4 KB");
+    state.panes[LEFT]
+        .active_tab_mut()
+        .set_name_filter("b*", rf_search::PatternSyntax::Wildcard);
+    assert_eq!(shown(&state), ["b.txt"]);
+    assert_eq!(sum(&state), Some(whole));
+
+    // While it is read again the old sum stays; one unknown size leaves the size out.
+    let effects = state.window_focused();
+    assert_eq!(sum(&state), Some(whole));
+    let request = the_load(&effects);
+    list_trash(&mut state, &request, &[item("folder", None, None)]);
+    let one = TrashSum {
+        items: 1,
+        bytes: None,
+        restorable: 0,
+    };
+    assert_eq!(sum(&state), Some(one));
+    assert_eq!(words::trash_note(&one), "항목 1개");
+    let request = the_load(&state.window_focused());
+    list_trash(&mut state, &request, &[]);
+    let none = sum(&state).expect("a trash that was read");
+    assert_eq!((none.items, none.restorable), (0, 0));
+    assert_eq!(words::trash_note(&none), "휴지통이 비어 있습니다");
+
+    // A folder has none, and neither has a trash that no listing has come of yet.
+    let request = go(&mut state, folder("c"));
+    let _ = state.loaded(LoadEvent::Listed {
+        generation: request.generation,
+        entries: vec![file("x.txt")],
+    });
+    assert_eq!(sum(&state), None);
+    go(&mut state, trash());
+    assert_eq!(sum(&state), None);
+}
+
+#[test]
+fn the_menu_of_the_sidebar_s_trash_opens_and_empties_it() {
+    let mut state = ready(vec![], vec![]);
+    let [my_pc, bin] = shell_places();
+    state.set_places(&[my_pc, drive("디스크", "root", 50, 100), bin]);
+    let row = state
+        .tree()
+        .rows()
+        .iter()
+        .position(|row| row.label == "휴지통")
+        .expect("the trash's row");
+    let before = places_shown(&state);
+
+    // The menu key on the row opens its menu; on 내 PC the empty part's, as ever.
+    press(&mut state, &special(Key::F6), NONE);
+    while state.tree_cursor_row() < Some(row) {
+        state.tree_key(keys::TreeKey::Down);
+    }
+    assert_eq!(
+        state.tree_key(keys::TreeKey::Menu),
+        [Effect::ShowMenu(MenuShown::Trash { row })]
+    );
+
+    // 휴지통 비우기… reads it while both panes stay.
+    let effects = state.trash_row_command(0, row, "empty-trash");
+    let request = the_load(&effects);
+    list_trash(&mut state, &request, &[item("a.txt", None, Some(5))]);
+    assert_eq!(confirm(&state).title, "휴지통 비우기");
+    assert_eq!(places_shown(&state), before);
+    // Under the question nothing of the menu does anything.
+    for name in ["open", "open-other", "empty-trash"] {
+        assert_eq!(state.trash_row_command(0, row, name), [], "{name}");
+    }
+    state.dialog_cancelled();
+
+    // 열기 here, 반대 패널에 열기 there.
+    let effects = state.trash_row_command(0, row, "open-other");
+    assert_eq!(the_load(&effects).path, trash());
+    assert_eq!(places_shown(&state), [before[LEFT].clone(), trash()]);
+    let effects = state.trash_row_command(0, row, "open");
+    assert_eq!(the_load(&effects).path, trash());
+    assert_eq!(places_shown(&state), [trash(), trash()]);
+
+    // No other row, and no other command.
+    assert_eq!(state.trash_row_command(0, 0, "open"), []);
+    assert_eq!(state.trash_row_command(0, row, "remove"), []);
+    assert_eq!(state.trash_row_command(1, 99, "open"), []);
 }
 
 #[test]

@@ -197,6 +197,7 @@ impl AppState {
                 let shown = match own {
                     Some(Own::Favorite(index)) => MenuShown::Favorite { index },
                     Some(Own::Collection(_)) => MenuShown::Collection { row },
+                    None if self.is_trash_row(tree, row) => MenuShown::Trash { row },
                     None => MenuShown::FavoritesBlank,
                 };
                 return vec![Effect::ShowMenu(shown)];

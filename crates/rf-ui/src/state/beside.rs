@@ -107,6 +107,12 @@ impl AppState {
         self.recent_jobs = seed.recent;
     }
 
+    /// The jobs under way, for the light of a window that opens while they run
+    /// ([`JobRows::under_way`](crate::jobs::JobRows::under_way)).
+    pub fn jobs_under_way(&self) -> Vec<(Started, bool)> {
+        self.jobs.under_way()
+    }
+
     /// Another window started the job `started`: its row shows here too, and that window tells
     /// of its end.
     pub fn track_other(&mut self, started: Started) {

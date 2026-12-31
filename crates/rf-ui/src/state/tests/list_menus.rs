@@ -599,6 +599,7 @@ fn the_folder_s_menu_follows_the_place_and_the_toolbar() {
         titles(&trash),
         [
             "휴지통 비우기…",
+            "모두 복원",
             "-",
             "되돌리기",
             "다시 실행",
@@ -606,7 +607,23 @@ fn the_folder_s_menu_follows_the_place_and_the_toolbar() {
             "새로 고침"
         ]
     );
-    assert_eq!(ids(&trash)[0], "empty-trash");
+    assert_eq!(ids(&trash)[..2], ["empty-trash", "restore-all"]);
+    // Off while there is nothing to empty, or nothing whose place the trash knows.
+    let on = |trash_empty, trash_restores| {
+        let items = blank(
+            &ListMenuFacts {
+                place: 1,
+                trash_empty,
+                trash_restores,
+                ..ListMenuFacts::default()
+            },
+            WINDOWS,
+        );
+        [0, 1].map(|at: usize| items[at].enabled)
+    };
+    assert_eq!(on(false, true), [true, true]);
+    assert_eq!(on(false, false), [true, false]);
+    assert_eq!(on(true, false), [false, false]);
     let pc = blank(
         &ListMenuFacts {
             place: 2,
@@ -763,6 +780,7 @@ fn the_menus_of_a_list_take_the_window_s_words() {
         "command-share",
         "command-restore",
         "command-empty-trash",
+        "command-restore-all",
         "command-show-toolbar",
         "drop-menu-link",
         "path-form-url",

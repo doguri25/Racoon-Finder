@@ -1,0 +1,92 @@
+# 홀로그램: pearl and prism, with two beams of white.
+# docs/ux/themes.md says what each token means and which values a file may give it.
+
+[theme]
+scheme = "light"
+icon-style = "line"
+marks = false
+# How strong a cut item and a hidden item show (their opacity).
+dim-cut = 0.45
+dim-hidden = 0.55
+
+[color]
+bg = "#F1EFFA"
+panel = "#FFFFFF"
+raised = "#5B3FD014"
+text = "#1B1545"
+muted = "#4F4977"
+faint = "#76709A"
+disabled = "#7B759E"
+border = "#5B3FD02B"
+pressed = "#5B3FD026"
+folder = "#7A4FE0"
+warning = "#B45309"
+accent = "#6A35E0"
+on-accent = "#FFFFFF"
+selection = "#8E6BFF4D"
+text-selection = "#D9CCFF"
+on-text-selection = "#1B1545"
+code-letters = "#1E6B3A"
+code-number = "#94420A"
+code-keyword = "#2B4FC0"
+code-tag = "#0B6480"
+toast-bg = "#2A1F6B"
+toast-text = "#FFFFFF"
+toast-link = "#A9F0FF"
+toast-hover = "#FFFFFF1F"
+toast-pressed = "#FFFFFF33"
+shadow = "#2A1F6B33"
+shadow-small = "#00000029"
+shadow-toast = "#2A1F6B4D"
+shadow-dialog = "#2A1F6B66"
+scrim = "#2A1F6B59"
+scrim-light = "#2A1F6B33"
+
+[font]
+ui = ""
+list = ""
+mono = ""
+small = 12
+note = 13
+body = 14
+app-name = 15
+heading = 16
+title = 20
+
+[size]
+gap-xs = 4
+gap-s = 8
+gap-m = 12
+gap-l = 16
+row-height = 32
+radius = 10
+radius-large = 20
+
+# The light behind the panes, by what a folder holds, and the glass over it.
+[light]
+folder = "#A98BFF"
+picture = "#FF8CCB"
+video = "#C59BFF"
+sound = "#FFB98A"
+document = "#86C5FF"
+code = "#7FF3CF"
+archive = "#FFE98A"
+other = "#C9C4F0"
+glow-start = "#FF6FBE"
+glow-middle = "#8E6BFF"
+glow-end = "#3FC4F5"
+stream-start = "#FF6FBE"
+stream-middle = "#8E6BFF"
+stream-end = "#3FC4F5"
+glow-text = "#1B1545"
+power = 0.92
+curtains = 0
+beams = 0.9
+number = 0.09
+motes = 0
+trail = 0
+glow-power = 0.75
+wash = 0.34
+pane = 0.62
+pane-active = 0.74
+bar = 0.6

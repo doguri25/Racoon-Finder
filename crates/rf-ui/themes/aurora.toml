@@ -1,0 +1,92 @@
+# 오로라: curtains of green, violet and rose over a polar night.
+# docs/ux/themes.md says what each token means and which values a file may give it.
+
+[theme]
+scheme = "dark"
+icon-style = "line"
+marks = false
+# How strong a cut item and a hidden item show (their opacity).
+dim-cut = 0.45
+dim-hidden = 0.55
+
+[color]
+bg = "#070B1A"
+panel = "#10152F"
+raised = "#FFFFFF17"
+text = "#F7F8FF"
+muted = "#D3D9FA"
+faint = "#99A2CF"
+disabled = "#99A2CF"
+border = "#AFBBFF33"
+pressed = "#FFFFFF29"
+folder = "#B9A2FF"
+warning = "#FFC078"
+accent = "#66F0D6"
+on-accent = "#04211C"
+selection = "#7C5FFF66"
+text-selection = "#4A3DB0"
+on-text-selection = "#FFFFFF"
+code-letters = "#8DF0BE"
+code-number = "#FFC49A"
+code-keyword = "#A9BEFF"
+code-tag = "#7FE3F5"
+toast-bg = "#262E63"
+toast-text = "#F7F8FF"
+toast-link = "#7FF3DC"
+toast-hover = "#FFFFFF1F"
+toast-pressed = "#FFFFFF33"
+shadow = "#00000066"
+shadow-small = "#00000040"
+shadow-toast = "#00000066"
+shadow-dialog = "#00000080"
+scrim = "#0407148C"
+scrim-light = "#04071466"
+
+[font]
+ui = ""
+list = ""
+mono = ""
+small = 12
+note = 13
+body = 14
+app-name = 15
+heading = 16
+title = 20
+
+[size]
+gap-xs = 4
+gap-s = 8
+gap-m = 12
+gap-l = 16
+row-height = 32
+radius = 10
+radius-large = 20
+
+# The light behind the panes, by what a folder holds, and the glass over it.
+[light]
+folder = "#7A35FF"
+picture = "#FF2FB3"
+video = "#B44BFF"
+sound = "#FF5C7A"
+document = "#2F6BFF"
+code = "#12F5C9"
+archive = "#37D6FF"
+other = "#4B5CC4"
+glow-start = "#22E3C4"
+glow-middle = "#7C5FFF"
+glow-end = "#F04BC0"
+stream-start = "#8CFFE9"
+stream-middle = "#C4B5FF"
+stream-end = "#FF9BE0"
+glow-text = "#070B1A"
+power = 0.88
+curtains = 0.6
+beams = 0.55
+number = 0.08
+motes = 0
+trail = 0
+glow-power = 0.85
+wash = 0.3
+pane = 0.66
+pane-active = 0.7
+bar = 0.65

@@ -28,6 +28,11 @@ trash-empty-sized =
     휴지통의 항목 { $count }개({ $size })를 모두 영구 삭제할까요?
     되돌릴 수 없습니다.
 trash-already-empty = 휴지통이 비어 있습니다
+# 비우기가 끝난 뒤. $count: 확인 창이 센 항목의 수(그 뒤에 들어온 항목은 남는다).
+trash-emptied = 휴지통을 비웠습니다(항목 { $count }개)
+# 휴지통 목록 위의 띠.
+trash-note = 항목 { $count }개
+trash-note-sized = 항목 { $count }개 · { $size }
 # $reason: 오류 하나(error-*).
 trash-unreadable = 휴지통을 읽지 못했습니다: { $reason }
 
@@ -38,6 +43,8 @@ trash-place-unknown = 원래 위치를 모르는 항목이 있어 복원할 수 
 trash-restored-to = 항목 { $count }개를 ‘{ $folder }’ 폴더로 복원했습니다
 trash-restored = 항목 { $count }개를 각각 원래 위치로 복원했습니다
 trash-folders-gone = 원래 폴더가 없어 항목 { $count }개를 복원하지 못했습니다
+# 모두 복원이 끝난 뒤, 위의 알림에 이어 “ · ” 다음에.
+trash-stay = 원래 위치를 모르는 항목 { $count }개는 휴지통에 남았습니다
 trash-restore-elsewhere = 위치를 골라 꺼내기…
 # 위치를 골라 꺼내기…에 여러 볼륨의 휴지통 항목을 함께 골랐을 때.
 trash-restore-two-volumes = 고른 항목이 여러 드라이브(볼륨)의 휴지통에 있어 한 폴더로 꺼낼 수 없습니다. 드라이브마다 따로 골라 꺼내세요.

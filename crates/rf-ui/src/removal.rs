@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use rf_core::{AppPaths, InstallMode, Os};
 use rf_ledger::{CleanupAction, CleanupReport, LedgerError, SystemBackend};
 
-use crate::{collections, registration, settings, words};
+use crate::{collections, own_theme, registration, settings, words};
 
 /// The name of the uninstaller the Windows installer puts beside the executable.
 pub const UNINSTALLER: &str = "unins000.exe";
@@ -157,13 +157,17 @@ pub fn report_lines(report: &CleanupReport) -> Vec<String> {
 }
 
 /// The files that a backup of the settings to `to` copies, each with the name of its copy: the
-/// settings, and the collections beside them when there are any.
+/// settings, and the collections and the user's own theme beside them when there are any.
 pub fn backups(paths: &AppPaths, to: &Path) -> Vec<(PathBuf, PathBuf)> {
     let settings = paths.config_dir().join(settings::FILE_NAME);
     let kept = collections::FILE.path(paths.config_dir());
     let mut files = vec![(settings, to.to_path_buf())];
     if kept.exists() {
         files.push((kept, with_suffix(to, "-collections")));
+    }
+    let theme = own_theme::FILE.path(paths.config_dir());
+    if theme.exists() {
+        files.push((theme, with_suffix(to, "-theme")));
     }
     files
 }

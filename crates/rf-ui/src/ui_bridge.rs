@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use i_slint_core::graphics::{GradientStop, LinearGradientBrush};
 use jiff::tz::TimeZone;
 use rf_core::{Attributes, Cloud, Entry, EntryKind, ErrorKind, Missing, Os, Tag, TagColor, VPath};
 use rf_jobs::TransferMode;
@@ -25,7 +26,7 @@ use slint::winit_030::winit::dpi::PhysicalPosition;
 use slint::winit_030::winit::keyboard::ModifiersState;
 use slint::{
     ComponentHandle, DataTransfer, Model, ModelNotify, ModelRc, ModelTracker, PhysicalSize,
-    SharedString, VecModel,
+    SetRenderingNotifierError, SharedString, VecModel,
 };
 
 use crate::collections::collection_at;
@@ -48,7 +49,9 @@ use crate::jobs::{JobRow, RecentRow, speed_points};
 use crate::keys::{
     self, Command, CompareKey, DupsKey, PanelKey, PdfKey, QuickLookKey, TextKey, ViewerKey,
 };
+use crate::light::hue::Hue;
 use crate::marks::{Rows, ShownLines, Tones};
+use crate::own_theme;
 use crate::pack::{PackDraft, PackField, Split};
 use crate::pane::{Asked, Deep, Flat, LoadStatus, Pane, Row, Tab, TabPlace, ancestors};
 use crate::pick::{POLICIES, PickPurpose, PickRequest, Picker, overwrites, validate};
@@ -63,7 +66,7 @@ use crate::state::{
     AppState, Column, Completion, DropSpot, HistoryView, LEFT, LinkFacts, MenuFacts, Names,
     PLAYER_STEP, PathForm, PlayerShown, PreviewShown, RIGHT, RecentAt, SelectState, ViewMode,
 };
-use crate::theme::{self, Colors, Fonts, IconStyle, Rgba, Sizes, Tokens};
+use crate::theme::{self, Colors, Fonts, IconStyle, LightTokens, Rgba, Sizes, Tokens};
 use crate::tree::{NodeId, Tree, TreeRowData};
 use crate::windows::WindowId;
 use crate::words;
@@ -75,7 +78,7 @@ use crate::{
     PaneView, PasswordView, PatternView, PdfKeys, PdfWindow, PhotoKeys, PhotoWindow, PickTarget,
     PickView, PlaceFit, PlayerView, PreflightView, PreviewKind, PreviewView, PropertiesView,
     RecentRowView, RecoveryView, RowKind, SearchView, SectionHead, Shortcuts, TabItem, TextKeys,
-    TextWindow, Theme, Tr, TreeRow, VisitEntry,
+    TextWindow, Theme, Tr, TrashView, TreeRow, VisitEntry,
 };
 
 /// What separates the parts of a pane's status line in `PaneView.status`:
@@ -111,6 +114,20 @@ pub fn post(id: WindowId, f: impl FnOnce(&Controller) + Send + 'static) {
     });
 }
 
+/// The strip above the trash's list that `tab` shows: none in a folder, before the first listing,
+/// and above the reason why the trash could not be read.
+fn trash_strip(tab: &Tab) -> TrashView {
+    match tab.trash_sum() {
+        Some(sum) if !matches!(tab.status(), LoadStatus::Failed(_)) => TrashView {
+            shows: true,
+            note: words::trash_note(sum).into(),
+            empty: sum.items == 0,
+            restores: sum.restorable > 0,
+        },
+        _ => TrashView::default(),
+    }
+}
+
 /// The models one pane's view keeps between redraws, so that the screen is told only what
 /// changed.
 #[derive(Default)]
@@ -137,6 +154,11 @@ impl PaneModels {
     /// Shows the dates in `tz` from now on ([`FileRows::set_time_zone`]).
     pub fn set_time_zone(&self, tz: TimeZone) {
         self.rows.set_time_zone(tz);
+    }
+
+    /// The theme shows a trail under each file, or none ([`FileRows::show_trails`]).
+    pub fn show_trails(&self, shown: bool) {
+        self.rows.show_trails(shown);
     }
 
     /// Shows the extensions of the files' names or not ([`FileRows::set_show_extensions`]).
@@ -271,19 +293,6 @@ impl PaneModels {
         set_rows(&self.crumbs, crumbs(&ancestors(tab.location())));
         let view = tab.view();
         self.sync_columns(tab);
-        set_rows(
-            &self.shows,
-            std::iter::once(Column::Name)
-                .chain(Column::offered(tab.location()).iter().copied())
-                .map(|column| (column.number(), view.shows(column)))
-                .fold(vec![false; Column::COUNT], |mut shows, (number, shown)| {
-                    if let Some(slot) = usize::try_from(number).ok().and_then(|n| shows.get_mut(n))
-                    {
-                        *slot = shown;
-                    }
-                    shows
-                }),
-        );
         let sort = view.sort;
         PaneView {
             tabs: ModelRc::from(Rc::clone(&self.tabs)),
@@ -309,6 +318,10 @@ impl PaneModels {
                 .is_none_or(|by| by.order == SortOrder::Ascending),
             folders_first: sort.folders_first,
             own_view: false,
+            count: match tab.items() {
+                0 => SharedString::new(),
+                items => crate::format::grouped(items as u64).into(),
+            },
             // A folder that could not be listed has no items to count.
             status: match tab.status() {
                 LoadStatus::Failed(_) => SharedString::new(),
@@ -348,6 +361,7 @@ impl PaneModels {
             completion: FolderMenuView::default(),
             chevron: -1,
             place: place_number(tab.location()),
+            trash: trash_strip(tab),
         }
     }
 
@@ -368,7 +382,7 @@ impl PaneModels {
                     active: i == pane.active(),
                     pinned: each.pinned(),
                     in_archive: each.location().holder().is_some(),
-                    in_collection: each.is_collection(),
+                    place: place_number(each.location()),
                     can_close_others: unpinned.iter().any(|&other| other != i),
                     can_close_right: unpinned.last().is_some_and(|&last| last > i),
                 })
@@ -376,7 +390,7 @@ impl PaneModels {
         );
     }
 
-    /// Brings the columns of the list of `tab` up to date.
+    /// Brings the columns of the list of `tab` up to date, and which of all columns show in it.
     fn sync_columns(&self, tab: &Tab) {
         set_rows(
             &self.columns,
@@ -405,6 +419,15 @@ impl PaneModels {
                 })
                 .collect(),
         );
+        let view = tab.view();
+        let mut shows = vec![false; Column::COUNT];
+        for &column in std::iter::once(&Column::Name).chain(Column::offered(tab.location())) {
+            let slot = usize::try_from(column.number()).ok();
+            if let Some(slot) = slot.and_then(|slot| shows.get_mut(slot)) {
+                *slot = view.shows(column);
+            }
+        }
+        set_rows(&self.shows, shows);
     }
 
     /// Gives `view` the address bar's part of the pane: the completion list of its path field
@@ -524,6 +547,11 @@ pub struct FileRows {
     icon_scale: Cell<f32>,
     /// The rows are the drives of 내 PC.
     computer: Cell<bool>,
+    /// The size of the largest file of the rows, beside which each one's trail is as long as it is
+    /// large.
+    largest: Cell<u64>,
+    /// The theme shows the trails.
+    trails: Cell<bool>,
 }
 
 /// What is known of the rows, and how much of it those on screen show: `None` when that has to be
@@ -658,6 +686,8 @@ impl Default for FileRows {
             icon_size: Cell::new(0),
             icon_scale: Cell::new(1.0),
             computer: Cell::new(false),
+            largest: Cell::new(0),
+            trails: Cell::new(false),
         }
     }
 }
@@ -784,8 +814,15 @@ impl FileRows {
                 Added::NotOnly => diff_rows(&old, &new, |row| &row.entry.name),
             }
         };
+        let files = entries.iter().filter(|row| row.kind == EntryKind::File);
+        let largest = files.map(|row| row.size).max().unwrap_or(0);
+        let others = self.largest.replace(largest) != largest && changes.is_some();
         *self.rows.borrow_mut() = new;
         tell(&self.notify, changes);
+        if others && self.trails.get() {
+            // Beside another largest file every trail has another length.
+            self.tell_near(|_| true);
+        }
     }
 }
 
@@ -938,6 +975,14 @@ impl FileRows {
         // The list reads the row back while it is told, so the borrow has ended.
         for at in newer {
             self.notify.row_changed(at);
+        }
+    }
+
+    /// The theme shows a trail under each file (`shown`), or none.
+    fn show_trails(&self, shown: bool) {
+        if !self.trails.replace(shown) && shown {
+            // The rows were told of no other largest file meanwhile.
+            self.tell_near(|_| true);
         }
     }
 
@@ -1108,6 +1153,7 @@ impl Model for FileRows {
             self.extensions.get(),
         );
         file.cut = shown.cut;
+        file.share = share_of(&shown.entry, self.largest.get());
         if file.tag == 0 && self.marks_split.get() && crate::state::is_split(&shown.entry) {
             file.tag = 1;
         }
@@ -1488,6 +1534,8 @@ pub fn tree_rows(rows: &[TreeRowData], places: &[Place]) -> Vec<(NodeId, TreeRow
                 is_place: place.is_some(),
                 is_drive,
                 is_collection: place.is_some_and(|place| place.kind == PlaceKind::Collection),
+                is_trash: place
+                    .is_some_and(|p| p.kind == PlaceKind::Shell(rf_vfs::ShellPlace::Trash)),
                 ejects: place.is_some_and(|place| place.ejects.is_some()),
                 icon: place
                     .map_or("folder", |place| place_icon(place.kind))
@@ -1534,6 +1582,7 @@ pub fn found_rows(tree: &Tree, found: &[NodeId]) -> Vec<(NodeId, TreeRow)> {
                 is_place: false,
                 is_drive: false,
                 is_collection: false,
+                is_trash: false,
                 ejects: false,
                 icon: "folder".into(),
                 info: info.into(),
@@ -1749,7 +1798,22 @@ pub fn file_row(entry: &Entry, selected: bool, tz: &TimeZone, show_extensions: b
         // The list knows whether it is by folder ([`FileRows`]).
         group: 0,
         way: SharedString::new(),
+        hue: i32::try_from(Hue::of_entry(entry) as usize).unwrap_or(0),
+        // The list knows its largest file.
+        share: 0.0,
     }
+}
+
+/// How long the trail of `entry` is in a list whose largest file has `largest` bytes: a file's, as
+/// the cube root of its share of them, so that one a thousand times smaller still has a tenth. What
+/// is no file, and an empty one, have none.
+fn share_of(entry: &Entry, largest: u64) -> f32 {
+    if entry.kind != EntryKind::File || largest == 0 {
+        return 0.0;
+    }
+    #[expect(clippy::cast_precision_loss, reason = "a line of a thousand pixels")]
+    let share = entry.size as f32 / largest as f32;
+    share.cbrt().min(1.0)
 }
 
 /// The dots of `tags` as the list takes them (`TagDots`): the colors of the first three that have
@@ -2452,6 +2516,7 @@ pub fn show_shortcuts(window: &MainWindow, os: Os) {
     shown.set_move_to(key(Command::MoveTo));
     shown.set_trash(key(Command::Trash));
     shown.set_delete_permanently(key(Command::DeletePermanently));
+    shown.set_empty_trash(key(Command::EmptyTrash));
     shown.set_rename(key(Command::Rename));
     shown.set_undo(key(Command::Undo));
     shown.set_redo(key(Command::Redo));
@@ -2587,7 +2652,7 @@ where
 
 /// Has `window` take the tokens of its theme from here whenever it asks for them (`Theme.pick`,
 /// as it starts, as its `theme-choice`, `density` or `font-scale` changes and as the system's
-/// colors turn light or dark): the built-in theme of the choice it shows ([`theme::builtin`]),
+/// colors turn light or dark): the theme of the choice it shows ([`own_theme::tokens`]),
 /// with the system's high contrast setting read then (`rf_platform::desktop::high_contrast`, a
 /// quick look at a setting, never per frame), at the window's density and size of text
 /// ([`theme::scaled`], THEME-07; a number it does not know is 보통 or 100 %). Each window that
@@ -2607,7 +2672,7 @@ where
             };
             let choice = controller::theme_of(choice).unwrap_or_default();
             let high_contrast = rf_platform::desktop::high_contrast();
-            let tokens = theme::builtin(choice, system_dark, high_contrast);
+            let tokens = own_theme::tokens(choice, system_dark, high_contrast);
             let density = controller::density_of(density).unwrap_or_default();
             let font_scale = FontScale::of_percent(i64::from(font_scale)).unwrap_or_default();
             show_theme(&window, &theme::scaled(tokens, density, font_scale));
@@ -2631,6 +2696,7 @@ where
         color,
         font,
         size,
+        light,
     } = tokens;
     shown.set_dark(*dark);
     shown.set_marks(*marks);
@@ -2685,11 +2751,87 @@ where
     shown.set_row_height(size.row_height);
     shown.set_radius(size.radius);
     shown.set_radius_large(size.radius_large);
+    // Asked only for a light: a window that is asked draws each picture with more work from then on.
+    let blended = light.is_some() && blends(window.window());
+    show_glass(&shown, color, light.as_ref(), blended);
     shown.invoke_given();
 }
 
-/// The tokens `window` shows (its `Theme` global), as [`show_theme`] gave them: for the tests
-/// of the windows.
+/// Gives a window what a theme of light has besides its colors: how much of the light the panes
+/// and bars let through, and the bands of its three colors, each one color where the renderer
+/// `blends` none. In a theme without light the panes are what they are and the bands one color.
+fn show_glass(shown: &Theme<'_>, color: &Colors, light: Option<&LightTokens>, blends: bool) {
+    let c = |rgba: Rgba| slint::Color::from_argb_u8(rgba.alpha, rgba.red, rgba.green, rgba.blue);
+    let glass = |share: f32| c(color.panel).with_alpha(share);
+    shown.set_lit(light.is_some());
+    let Some(light) = light else {
+        for set in [
+            Theme::set_glass_pane,
+            Theme::set_glass_active,
+            Theme::set_glass_bar,
+        ] {
+            set(shown, c(color.panel));
+        }
+        shown.set_glow(c(color.accent).into());
+        shown.set_band(c(color.selection).into());
+        shown.set_on_glow(c(color.on_accent));
+        shown.set_number(slint::Color::default());
+        shown.set_beam(slint::Brush::default());
+        shown.set_trails(ModelRc::default());
+        return;
+    };
+    shown.set_glass_pane(glass(light.pane));
+    shown.set_glass_active(glass(light.pane_active));
+    shown.set_glass_bar(glass(light.bar));
+    shown.set_number(c(color.text).with_alpha(light.number));
+    let trails = if light.trail > 0.0 {
+        Hue::ALL
+            .map(|hue| c(light.of(hue)).with_alpha(light.trail))
+            .to_vec()
+    } else {
+        Vec::new()
+    };
+    shown.set_trails(ModelRc::new(VecModel::from(trails)));
+    let band = light.band(color.panel, color.selection);
+    let beam = slint::Color::from_rgb_u8(255, 255, 255).with_alpha(light.beams);
+    if blends {
+        let run = |angle: f32, stops: &[(slint::Color, f32)]| {
+            let stops = stops.iter().map(|(color, position)| GradientStop {
+                color: *color,
+                position: *position,
+            });
+            slint::Brush::from(LinearGradientBrush::new(angle, stops))
+        };
+        let three = |angle, [start, middle, end]: [Rgba; 3]| {
+            run(angle, &[(c(start), 0.0), (c(middle), 0.5), (c(end), 1.0)])
+        };
+        shown.set_glow(three(120.0, light.glow));
+        shown.set_band(three(90.0, band));
+        shown.set_on_glow(c(light.glow_text));
+        let gone = beam.with_alpha(0.0);
+        shown.set_beam(run(
+            90.0,
+            &[(gone, 0.0), (beam, 0.3), (beam, 0.75), (gone, 1.0)],
+        ));
+    } else {
+        shown.set_glow(c(color.accent).into());
+        shown.set_band(c(band[1]).into());
+        shown.set_on_glow(c(color.on_accent));
+        shown.set_beam(beam.with_alpha(0.5 * light.beams).into());
+    }
+}
+
+/// Whether the renderer of `window` draws bands of more than one color, and a small picture
+/// smoothly as a large one: OpenGL's does both, and Slint's own, for a machine without it, does
+/// neither. That one says so by hearing of no frame it draws.
+pub fn blends(window: &slint::Window) -> bool {
+    let heard = window.set_rendering_notifier(|_, _| {});
+    !matches!(heard, Err(SetRenderingNotifierError::Unsupported))
+}
+
+/// The tokens `window` shows (its `Theme` global), as [`show_theme`] gave them, but the light's
+/// (`light`), of which a window has only what [`show_glass`] makes of it: for the tests of the
+/// windows.
 pub fn shown_theme<'a, W>(window: &'a W) -> Tokens
 where
     W: ComponentHandle,
@@ -2765,6 +2907,7 @@ where
             radius: shown.get_radius(),
             radius_large: shown.get_radius_large(),
         },
+        light: None,
     }
 }
 

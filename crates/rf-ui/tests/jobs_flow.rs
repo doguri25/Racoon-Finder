@@ -2145,6 +2145,72 @@ mod a_trash_of_its_own {
         names
     }
 
+    /// Whether a toast among `effects` says `text`, with the button `button`.
+    fn says(effects: &[Effect], text: &str, button: &str) -> bool {
+        effects.iter().any(|effect| {
+            matches!(effect, Effect::Toast { text: said, action, .. } if said == text && action == button)
+        })
+    }
+
+    #[test]
+    fn the_trash_is_emptied_from_a_folder_while_no_pane_shows_it() {
+        let bin = bin();
+        write(&bin.home.join("a.txt"), "A");
+        write(&bin.home.join("b.txt"), "B");
+        write(&bin.home.join("keep.txt"), "K");
+        let mut harness = Harness::with_vfs(bin.vfs.clone());
+        let mut state = harness.open(&bin.home, &bin.other);
+        trash_through_the_window(&mut harness, &mut state, &["a.txt", "b.txt"]);
+        ask_to_empty(&mut harness, &mut state);
+        let Some(Modal::Confirm(confirm)) = state.modal() else {
+            unreachable!("the question shows");
+        };
+        assert!(confirm.message.contains("항목 2개"), "{}", confirm.message);
+        let effects = state.confirm_accepted();
+        let seen = harness.run(&mut state, effects);
+        assert_eq!(in_bin(&bin), [] as [String; 0]);
+        assert!(says(&seen, "휴지통을 비웠습니다(항목 2개)", ""), "{seen:?}");
+        // Both panes show the folders they did.
+        for (side, folder) in [(LEFT, &bin.home), (RIGHT, &bin.other)] {
+            let tab = state.panes()[side].active_tab();
+            assert_eq!(tab.location(), &local(folder));
+        }
+        assert_eq!(read(&bin.home.join("keep.txt")), "K");
+    }
+
+    #[test]
+    fn everything_in_the_trash_goes_back_and_one_undo_sends_it_there_again() {
+        let bin = bin();
+        write(&bin.home.join("a.txt"), "A");
+        write(&bin.home.join("b.txt"), "B");
+        let mut harness = Harness::with_vfs(bin.vfs.clone());
+        let mut state = harness.open(&bin.home, &bin.other);
+        trash_through_the_window(&mut harness, &mut state, &["a.txt", "b.txt"]);
+        state.activate(RIGHT);
+        let effects = state.go_to(ShellPlace::Trash.path());
+        harness.carry_out(&mut state, effects);
+        harness.until(&mut state, "the trash's listing", |state| {
+            lists(state, RIGHT, &["a.txt", "b.txt"])
+        });
+        let effects = state.trash_command("restore-all").expect("a command");
+        let seen = harness.run(&mut state, effects);
+        assert_eq!(read(&bin.home.join("a.txt")), "A");
+        assert_eq!(read(&bin.home.join("b.txt")), "B");
+        assert_eq!(in_bin(&bin), [] as [String; 0]);
+        assert!(
+            says(&seen, "항목 2개를 ‘home’ 폴더로 복원했습니다", "되돌리기"),
+            "{seen:?}"
+        );
+        let undo = rf_ui::keys::Command::Undo;
+        let none = rf_ui::keys::Mods::NONE;
+        let effects = state
+            .key(undo, none, Paging::rows(10), Instant::now())
+            .expect("the window takes it");
+        harness.run(&mut state, effects);
+        assert_eq!(in_bin(&bin), ["a.txt", "b.txt"]);
+        assert!(!bin.home.join("a.txt").exists());
+    }
+
     #[test]
     fn an_item_trashed_while_the_question_is_open_stays_in_the_trash() {
         let bin = bin();

@@ -18,6 +18,7 @@ import { FileGrid } from "file-grid.slint";
 import { Shortcuts } from "shortcuts.slint";
 import { ScrollCue, EdgeScroll, OutlineButton } from "widgets.slint";
 import { DeepStrip } from "deep-strip.slint";
+import { TrashStrip, TrashView } from "trash-strip.slint";
 import { DragPointer, DropPlace, DropAt } from "list-parts.slint";
 import { Tr } from "tr.slint";
 
@@ -202,8 +203,8 @@ export struct TabItem {
     pinned: bool,
     // It shows what is in an archive.
     in-archive: bool,
-    // It shows a collection.
-    in-collection: bool,
+    // What it shows, as `PaneView.place`: 0 a folder, 1 the trash, 2 the computer, 3 a collection.
+    place: int,
     // The tab's menu can close other tabs, or tabs to its right: there are some that are not
     // pinned.
     can-close-others: bool,
@@ -255,6 +256,9 @@ export struct PaneView {
     own-view: bool,
     // The parts of the status line, the most worth first, one to a line (`StatusFit`).
     status: string,
+    // How many items the list has, behind it in a theme of light (`Theme.number`); empty when
+    // there is nothing to count.
+    count: string,
     // The pane lists what is below its folder, however deep (FIND): what the list is, and how
     // many it has and how far it is, in the strip above it; the folders are being read
     // (멈추기); it is the flat view (폴더도 보기), with the folders, or what a search found (조건 바꾸기); and what it says in the place
@@ -287,6 +291,8 @@ export struct PaneView {
     // What the pane shows (NAV-16): 0 a folder, 1 the trash (its columns and menus: 복원,
     // 영구 삭제…, 휴지통 비우기…), 2 the computer (its drives as tiles; no writing command).
     place: int,
+    // The strip above the trash's list.
+    trash: TrashView,
 }
 
 // Small square icon button inside a tab or a strip: its name and the key of its command
@@ -296,6 +302,7 @@ component StripButton inherits Rectangle {
     in property <string> label;
     in property <string> keys;
     in property <length> icon-size: 16px;
+    in property <color> ink: Theme.muted;
     callback clicked();
 
     width: 26px;
@@ -313,7 +320,7 @@ component StripButton inherits Rectangle {
         width: root.icon-size;
         height: root.icon-size;
         name: root.icon;
-        color: Theme.muted;
+        color: root.ink;
     }
 
     touch := TouchArea {
@@ -336,6 +343,8 @@ component TabButton inherits Rectangle {
     in property <TabItem> tab;
     // The pane has other tabs: this one can close and go to the other pane.
     in property <bool> closable;
+    // The tab is of the active pane.
+    in property <bool> focused;
     in property <data-transfer> drag-data;
     // A drag of another app over the tab, which it takes into the tab's folder.
     in property <bool> outside-here;
@@ -351,14 +360,21 @@ component TabButton inherits Rectangle {
 
     // The middle button went down on the tab (`touch`).
     private property <bool> middle-pressed;
+    // The tab shown in the active pane is full of light, in a theme of light.
+    private property <bool> glows: Theme.lit && root.tab.active && root.focused;
+    private property <color> ink: root.glows ? Theme.on-glow : root.tab.active ? Theme.text : touch.has-hover ? Theme.on-band : Theme.muted;
 
     height: 34px;
     min-width: 72px;
     max-width: 200px;
     horizontal-stretch: 0;
-    border-top-left-radius: Theme.radius;
-    border-top-right-radius: Theme.radius;
-    background: root.tab.active ? Theme.panel : touch.has-hover ? Theme.pressed : transparent;
+    border-top-left-radius: Theme.pill;
+    border-top-right-radius: Theme.pill;
+    // A theme of light has pills that float on the strip; in the others the tab shown is one
+    // piece with the pane under it.
+    border-bottom-left-radius: Theme.lit ? Theme.pill : 0px;
+    border-bottom-right-radius: Theme.lit ? Theme.pill : 0px;
+    background: root.glows ? Theme.glow : root.tab.active ? (Theme.lit ? Theme.pressed : Theme.panel) : touch.has-hover ? (Theme.lit ? Theme.raised : Theme.pressed) : transparent;
     accessible-role: AccessibleRole.tab;
     accessible-label: root.tab.title;
     accessible-description: root.tab.pinned ? Tr.tab-pinned : "";
@@ -411,13 +427,13 @@ component TabButton inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: 16px;
             height: 16px;
-            name: root.tab.pinned ? "pin" : root.tab.in-archive ? "archive" : root.tab.in-collection ? "collection" : "folder";
-            color: root.tab.pinned ? Theme.accent : root.tab.in-collection ? Theme.muted : Theme.folder;
+            name: root.tab.pinned ? "pin" : root.tab.in-archive ? "archive" : root.tab.place == 1 ? "delete" : root.tab.place == 2 ? "computer" : root.tab.place == 3 ? "collection" : "folder";
+            color: root.glows ? Theme.on-glow : root.tab.pinned ? Theme.accent : root.tab.place != 0 ? Theme.muted : Theme.folder;
         }
         Text {
             accessible-role: none;
             text: root.tab.title;
-            color: root.tab.active ? Theme.text : Theme.muted;
+            color: root.ink;
             font-weight: root.tab.active ? 600 : 400;
             vertical-alignment: center;
             overflow: elide;
@@ -430,6 +446,7 @@ component TabButton inherits Rectangle {
                 height: 22px;
                 icon: "close";
                 icon-size: 14px;
+                ink: root.glows ? Theme.on-glow : Theme.muted;
                 label: Tr.tab-close-button;
                 keys: Shortcuts.close-tab;
                 clicked => {
@@ -452,8 +469,10 @@ component TabButton inherits Rectangle {
 
     // The tab's folder takes the drag.
     if drop.has-drag || root.outside-here: Rectangle {
-        border-top-left-radius: Theme.radius;
-        border-top-right-radius: Theme.radius;
+        border-top-left-radius: Theme.pill;
+        border-top-right-radius: Theme.pill;
+        border-bottom-left-radius: Theme.lit ? Theme.pill : 0px;
+        border-bottom-right-radius: Theme.lit ? Theme.pill : 0px;
         border-width: 2px;
         border-color: Theme.accent;
     }
@@ -776,13 +795,14 @@ export component Pane inherits Rectangle {
     out property <int> page-rows: root.view.mode == 0 ? files.page-rows : grid.page-lines;
     out property <int> line-items: root.view.mode == 0 ? 1 : grid.line-items;
     // The pane's height besides its list's rows: its tabs, its path row, the strip above a list
-    // of what is below the folder, the list's column head
+    // of what is below the folder or above the trash's, the list's column head
     // (the theme's row height; the other views have none, and count it too), the sideways bar
     // under the rows of 자세히 while the columns are wider than the list, and its status bar. The
     // job panel under the panes leaves the panes their rows above it (LAY-09,
     // `Theme.job-panel-height`).
-    out property <length> chrome: tab-strip.height + path-row.height + (root.view.deep ? root.deep-strip-height : 0px) + Theme.row-height + (root.view.mode == 0 ? files.under-rows : 0px) + status-bar.height;
-    // The strip above a list of what is below the folder, while one shows.
+    out property <length> chrome: tab-strip.height + path-row.height + (root.view.deep || root.view.trash.shows ? root.deep-strip-height : 0px) + Theme.row-height + (root.view.mode == 0 ? files.under-rows : 0px) + status-bar.height;
+    // The strip above a list of what is below the folder, while one shows; that above the trash's
+    // list is as high.
     private property <length> deep-strip-height: 38px;
     // The thumbnail view shows, with its size slider in the status bar.
     private property <bool> thumbs: root.view.mode == 6;
@@ -856,6 +876,8 @@ export component Pane inherits Rectangle {
     callback size-left();
     // A button of the strip above a list of what is below the folder (`DeepStrip.command`).
     callback deep-command(name: string);
+    // A button of the strip above the trash's list (`TrashStrip.command`).
+    callback trash-command(name: string);
     callback row-activated(index: int);
     // A right click on row `index`, before its menu opens; the item menu (`item`) or the
     // folder's is wanted at the point (`x`, `y`) of the window (a right press, a key, a long
@@ -984,7 +1006,7 @@ export component Pane inherits Rectangle {
         root.loading-shown = false;
     }
 
-    background: Theme.panel;
+    background: root.view.active ? Theme.glass-active : Theme.glass-pane;
     border-radius: Theme.radius-large;
     clip: true;
     accessible-role: groupbox;
@@ -1101,8 +1123,8 @@ export component Pane inherits Rectangle {
     VerticalLayout {
         // Tab strip.
         tab-strip := Rectangle {
-            height: 40px;
-            background: Theme.raised;
+            height: Theme.lit ? 46px : 40px;
+            background: Theme.lit ? transparent : Theme.raised;
 
             // Under the tabs, which pass a drag of a tab on (they take dragged rows): the place
             // in the strip it would go to, and whether it goes there. A tab let go over another
@@ -1130,7 +1152,7 @@ export component Pane inherits Rectangle {
 
             tabs-view := Flickable {
                 x: 8px;
-                y: 6px;
+                y: Theme.lit ? 8px : 6px;
                 width: min(root.tab-room, root.tabs-width);
                 height: 34px;
                 content-width: root.tabs-width;
@@ -1144,6 +1166,7 @@ export component Pane inherits Rectangle {
                     width: root.tab-width;
                     tab: tab;
                     closable: root.view.tabs.length > 1;
+                    focused: root.view.active;
                     drag-data: root.tab-drag-data;
                     outside-here: i == root.outside-tab;
                     selected => {
@@ -1199,7 +1222,7 @@ export component Pane inherits Rectangle {
                 way: root.scroll-way;
             }
 
-            Rectangle {
+            if !Theme.lit: Rectangle {
                 y: parent.height - self.height;
                 height: 1px;
                 background: Theme.border;
@@ -1435,7 +1458,7 @@ export component Pane inherits Rectangle {
                 }
             }
 
-            Rectangle {
+            if !Theme.lit: Rectangle {
                 y: parent.height - self.height;
                 height: 1px;
                 background: Theme.border;
@@ -1455,10 +1478,31 @@ export component Pane inherits Rectangle {
                 root.deep-command(name);
             }
         }
+        if root.view.trash.shows: TrashStrip {
+            height: root.deep-strip-height;
+            view: root.view.trash;
+            command(name) => {
+                root.trash-command(name);
+            }
+        }
 
         // The list, or why there is none.
         Rectangle {
             vertical-stretch: 1;
+
+            // How many items there are, as large as the pane and as faint as the light: behind the
+            // rows, at the lower right, in a theme of light. The status line says it in words.
+            if Theme.lit && root.view.error == "" && root.view.count != "": Text {
+                // No wider than the pane: a digit is about 0.62 of its size wide.
+                property <length> widest: max(1px, (parent.width - 32px) / (0.62 * root.view.count.character-count));
+                x: parent.width - self.width - 16px;
+                y: parent.height - self.height + 0.1 * self.font-size;
+                text: root.view.count;
+                font-size: min(root.view.active ? Theme.font-number : 0.86 * Theme.font-number, self.widest);
+                font-weight: 900;
+                color: Theme.number;
+                accessible-role: none;
+            }
 
             // The view that shows has the rows; the other has none, and makes no items.
             files := FileList {
@@ -1680,7 +1724,7 @@ export component Pane inherits Rectangle {
         status-bar := Rectangle {
             height: 32px;
 
-            Rectangle {
+            if !Theme.lit: Rectangle {
                 y: 0;
                 height: 1px;
                 background: Theme.border;
@@ -1733,6 +1777,6 @@ export component Pane inherits Rectangle {
     Rectangle {
         border-radius: Theme.radius-large;
         border-width: root.view.active ? 2px : 1px;
-        border-color: root.view.active ? Theme.accent : Theme.border;
+        border-color: root.view.active ? Theme.glow : Theme.border;
     }
 }

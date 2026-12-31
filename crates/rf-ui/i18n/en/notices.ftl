@@ -88,6 +88,12 @@ settings-backed-up = The settings file couldn't be read, so it was set aside and
 
 winx-on = Folders now open in this app instead of File Explorer. Hold the escape key while opening one to use File Explorer this once
 winx-off = File Explorer replacement is off. Folders open in File Explorer again
+# After "Make … the Default Again" in the settings. The second when there was nothing to put back.
+system-explorer-back = { $os ->
+        [macos] This app is no longer the default. Unless another app has taken its place, folders open in Finder (in apps that are open now, once they restart)
+       *[other] This app is no longer the default. Unless another app has taken its place, folders open in File Explorer
+    }
+system-explorer-already = This app isn't the default file manager, so there was nothing to put back
 winx-updated = File Explorer replacement was registered again with the new settings
 # $reason: one line of an error, in English.
 winx-failed = Couldn't change the File Explorer replacement: { $reason }
@@ -124,3 +130,17 @@ resident-blocked = { $os ->
 resident-not-here = Starting at sign-in is only available on Windows and macOS
 # Arguments not understood. The argument names and exit code numbers are not translated.
 resident-usage = Usage: --resident-setting on|off (exit codes: 0 done, 1 failed, 2 not available here or bad arguments, 3 app running)
+
+## My theme (THEME-05)
+
+theme-file-taken = Your theme is now { $name }
+theme-file-saved = Theme saved: { $name }
+theme-file-not-saved = Couldn't save the theme: { $reason }
+theme-file-unread = Couldn't use the theme file: { $reason }
+theme-file-large = This file is too large to be a theme
+theme-file-syntax = This file isn't in the theme format (TOML)
+theme-file-missing = The theme file has no { $key }
+theme-file-unknown = The theme file has an entry no theme has: { $key }
+theme-file-invalid = The theme file's value for { $key } can't be used
+theme-file-faint = The theme file's { $key } is too close to its background to read
+theme-file-left = Your theme file can't be used, so a theme of light shows instead

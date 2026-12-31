@@ -109,15 +109,16 @@ pub fn settle<E: From<RegistrationError>>(
     }
 }
 
-/// Runs `work` on `ledger`, and says whether `group` changed.
+/// Runs `work` on `ledger`, and says whether `group` changed: also when it is as empty as before,
+/// after a registration that the ledger had lost was taken in and put back ([`Ledger::adopt`]).
 pub fn watch<E>(
     ledger: &mut Ledger,
     group: &str,
     work: impl FnOnce(&mut Ledger) -> Result<(), E>,
 ) -> (Result<(), E>, bool) {
-    let before = ids(ledger, group);
+    let before = (ids(ledger, group), ledger.next_id());
     let result = work(ledger);
-    let changed = ids(ledger, group) != before;
+    let changed = (ids(ledger, group), ledger.next_id()) != before;
     (result, changed)
 }
 

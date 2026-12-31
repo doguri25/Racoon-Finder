@@ -59,6 +59,7 @@ import { Playback, PlayerView } from "playback.slint";
 import { PreviewPanel, QuickLook, PreviewView, PreviewLine, PreviewKind, DocumentPlace } from "preview.slint";
 import { PropertiesDialog, PropertiesView, FactRow, HashRowView } from "properties.slint";
 import { ItemMenu, LinkEntry, DragPointer, LongPressRing, DropPlace, DropAt, VisitEntry } from "list-parts.slint";
+import { TrashView } from "trash-strip.slint";
 
 export {
     Theme, FileRow, ColumnView, PaneView, TabItem, TabDrop, Crumb, TreeRow, SectionHead, RowKind, JobRowView, RecentRowView, HistoryRowView, StatusFit, JobTray, NameView,
@@ -69,7 +70,7 @@ export {
     DupsWindow, DupsAct, DupsChoice, DupsKeys, DupsMenu, DupsRow, PlaceFit, JobGraph, Shortcuts, Tr, FolderMenuView, FolderMenuRow, PatternView, SearchView, PasswordView, PreviewView, PreviewLine, PreviewKind, DocumentPlace, Playback, PlayerView,
     PropertiesView, FactRow, HashRowView, ItemMenu, LinkEntry, DragPointer, LongPressRing, DropPlace, DropAt,
     BatchView, BatchRule, BatchField, BatchFieldKind, BatchRow, BatchRowKind,
-    VisitEntry, IconLines, MenuLevelView, MenuRowView, MenuKeysView, MenuPlace
+    VisitEntry, IconLines, MenuLevelView, MenuRowView, MenuKeysView, MenuPlace, TrashView
 }
 
 // Which dialog is open over the main window.
@@ -99,6 +100,43 @@ export enum DialogKind {
     properties,
     // The jobs stop before the app ends.
     closing,
+}
+
+// A beam of light from one place of what it lies in to another, up and to the right. Its places are
+// shares of the width and the height.
+component Beam inherits Rectangle {
+    in property <float> from-x;
+    in property <float> from-y;
+    in property <float> to-x;
+    in property <float> to-y;
+
+    Path {
+        x: root.width * root.from-x;
+        y: root.height * root.to-y;
+        width: root.width * (root.to-x - root.from-x);
+        height: root.height * (root.from-y - root.to-y);
+        viewbox-width: self.width / 1px;
+        viewbox-height: self.height / 1px;
+        stroke: Theme.beam;
+        stroke-width: 1.6px;
+
+        MoveTo {
+            x: 0;
+            y: root.height * (root.from-y - root.to-y) / 1px;
+        }
+        LineTo {
+            x: root.width * (root.to-x - root.from-x) / 1px;
+            y: 0;
+        }
+    }
+}
+
+// Where a pane stands in the window.
+export struct PanePlace {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
 }
 
 export component MainWindow inherits Window {
@@ -225,13 +263,32 @@ export component MainWindow inherits Window {
     // keyboard, and how many items a line of its view holds (1 in 자세히).
     out property <int> page-rows: root.active-side == 1 ? right.page-rows : left.page-rows;
     out property <int> line-items: root.active-side == 1 ? right.line-items : left.line-items;
+    // The picture of light behind everything (`Theme.lit`), and where the panes stand in the
+    // window, for whoever paints it: a pane that does not show has no width.
+    in property <image> light;
+    // Where its two beams run (`light::paint::BEAMS`, which a test holds equal).
+    out property <[float]> beams: [-0.03, 0.854, 0.477, 0.451, 0.538, 0.78, 1.046, 0.378];
+    out property <PanePlace> left-place: { x: left.absolute-position.x, y: left.absolute-position.y, width: left.visible ? left.width : 0px, height: left.height };
+    out property <PanePlace> right-place: { x: right.absolute-position.x, y: right.absolute-position.y, width: right.visible ? right.width : 0px, height: right.height };
+    // A place above was laid out anew.
+    callback places-changed();
+    changed left-place => {
+        root.places-changed();
+    }
+    changed right-place => {
+        root.places-changed();
+    }
     // The pane with the keyboard, which the 보기 menu's 정렬 sorts, and what it shows (its tab
     // is the one of the 보기 menu's 탭 items).
     private property <int> active-side: root.right-pane.active ? 1 : 0;
     private property <PaneView> active-view: root.active-side == 1 ? root.right-pane : root.left-pane;
-    // The theme chosen in the 보기 menu (0 시스템 설정 따르기, 1 밝게, 2 어둡게, 3 고대비), whether hidden
+    // The theme chosen in the 보기 menu (0 시스템 설정 따르기, 1 밝게, 2 어둡게, 3 고대비, 4 빛 as the
+    // system is, 5 오로라, 6 심해, 7 노을, 8 반딧불,
+    // 9 홀로그램, 10 이슬, 11 달빛, 12 새벽, 13 가져온 테마), whether hidden
     // items show and whether the names show their extensions, for the menu's check marks.
     in property <int> theme-choice;
+    // How the light of a theme of light moves (0 흐르게, 1 잔잔하게, 2 멈춤), for its marks there.
+    in property <int> light-motion;
     // The density (0 촘촘하게, 1 보통, 2 넉넉하게) and the size of text in percent (90, 100, 115,
     // 130) chosen in 보기 ▸ 테마 (THEME-07): the window asks for its tokens at them.
     in property <int> density: 1;
@@ -398,6 +455,8 @@ export component MainWindow inherits Window {
     callback split-changed(share: float);
     // A theme was chosen in the 보기 menu (the numbers of `theme-choice`).
     callback theme-chosen(choice: int);
+    // The movement of the light was chosen there (the numbers of `light-motion`).
+    callback motion-chosen(choice: int);
     // A density, or a size of text, was chosen in 보기 ▸ 테마 (the numbers of `density` and
     // `font-scale`).
     callback density-chosen(density: int);
@@ -589,7 +648,8 @@ export component MainWindow inherits Window {
     // move, a copy, a link and a pack, "open-with" for the apps', "visits:WAY" for the visit history's,
     // "head:SIDE" for pane SIDE's column heads, "tab:SIDE:N" for its tab N, "select" for the 선택
     // menu, "favorite:TREE:N" for favorite N in tree TREE's sidebar, 0 or 1, "favorites:TREE" for
-    // its empty part, "add-folder:TREE:N" for row N of its list, a folder that is no favorite),
+    // its empty part, "add-folder:TREE:N" for row N of its list, a folder that is no favorite, a
+    // collection or the trash),
     // and as its keys, the pointer's moves and clicks and the wheel change them, and what the
     // keys are on (`app-menu-keys`, for the screen readers). A press beside its panels, or the
     // window's loss of the system's focus, dismisses it; it closed, for whatever reason
@@ -627,7 +687,8 @@ export component MainWindow inherits Window {
     callback favorite-pressed(index: int);
     callback favorite-command(tree: int, index: int, name: string);
     callback favorites-blank-command(tree: int, name: string);
-    // An item of the menu of row `index` of tree `tree`'s list that is no favorite (add-this).
+    // An item of the menu of row `index` of tree `tree`'s list that is no favorite (add-this; of
+    // the trash's: open, open-other, empty-trash).
     callback row-command(tree: int, index: int, name: string);
     // A drag with the payload `data` is over `place`: row `index` of pane `side`'s list (-1
     // below the rows), tab `index` of pane `side`, row `index` of tree `side`, or the gap
@@ -951,7 +1012,8 @@ export component MainWindow inherits Window {
     }
 
     // An item of a pane's own menu (its items', its empty part's) was chosen, once the menu has
-    // closed: the window's command it names runs on pane `side`, which becomes the active one.
+    // closed, or a button of the strip above the trash's list was pressed: the window's command it
+    // names runs on pane `side`, which becomes the active one.
     public function pane-menu-command(side: int, name: string) {
         root.pane-activated(side);
         root.command(name);
@@ -1221,17 +1283,21 @@ export component MainWindow inherits Window {
     private property <bool> system-dark: root.widget-background.to-hsv().value < 0.5;
     public function show-theme() {
         // Following the system, its scheme comes first, so that `system-dark` is the system's.
-        if (root.theme-choice == 0) {
+        if (Theme.follows-system(root.theme-choice)) {
             Palette.color-scheme = ColorScheme.unknown;
         }
         Theme.pick(root.theme-choice, root.system-dark, root.density, root.font-scale);
-        if (root.theme-choice != 0) {
+        if (!Theme.follows-system(root.theme-choice)) {
             Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
         }
+        root.theme-shown(root.system-dark);
     }
     changed system-dark => {
         root.show-theme();
     }
+    // The window has the tokens of its theme (again), with the system's own colors dark or not:
+    // the light behind the panes (`light`) takes its colors from the same theme.
+    callback theme-shown(system-dark: bool);
 
     title: root.app-title;
     // The app's icon (scripts/make-icons.py draws it) for the title bar and the taskbar, on the
@@ -1297,6 +1363,30 @@ export component MainWindow inherits Window {
         root.show-theme();
     }
 
+    // The light behind everything, in a theme of light: a small picture that Rust paints
+    // (`light`), drawn as large as the window. It says nothing that words do not say too.
+    if Theme.lit: Image {
+        width: 100%;
+        height: 100%;
+        source: root.light;
+        image-fit: fill;
+        image-rendering: smooth;
+        accessible-role: none;
+    }
+    // The beams stand still in it: they are thinner than its cells.
+    if Theme.lit: Beam {
+        from-x: root.beams[0];
+        from-y: root.beams[1];
+        to-x: root.beams[2];
+        to-y: root.beams[3];
+    }
+    if Theme.lit: Beam {
+        from-x: root.beams[4];
+        from-y: root.beams[5];
+        to-x: root.beams[6];
+        to-y: root.beams[7];
+    }
+
     // Under everything, so a move of a drag reaches it last, and only when no place above took
     // the drag: a place that refuses it has said why (`drop-hint`) in the same move, and the
     // reason stays; a move over nothing that takes drops (the toolbar, the gap between the
@@ -1353,7 +1443,8 @@ export component MainWindow inherits Window {
             toolbar := Rectangle {
                 visible: root.show-toolbar;
                 height: root.show-toolbar ? self.preferred-height : 0px;
-                background: Theme.panel;
+                // In a theme of light there is no bar: its buttons float over the light.
+                background: Theme.lit ? transparent : Theme.panel;
 
                 HorizontalLayout {
                     padding-left: Theme.gap-l;
@@ -1384,11 +1475,12 @@ export component MainWindow inherits Window {
                     }
 
                     HorizontalLayout {
-                        spacing: Theme.gap-xs;
+                        spacing: Theme.lit ? Theme.gap-s : Theme.gap-xs;
 
                         // A right click (or a long press, which Rust tells) lists the visit
                         // history that way (NAV-04).
                         back-button := ToolButton {
+                            floating: true;
                             icon: "back";
                             keys: Shortcuts.back;
                             label: Tr.toolbar-back;
@@ -1402,6 +1494,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         forward-button := ToolButton {
+                            floating: true;
                             icon: "forward";
                             keys: Shortcuts.forward;
                             label: Tr.toolbar-forward;
@@ -1415,6 +1508,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         ToolButton {
+                            floating: true;
                             icon: "up";
                             keys: Shortcuts.up;
                             label: Tr.toolbar-up;
@@ -1431,15 +1525,16 @@ export component MainWindow inherits Window {
                         Rectangle {
                             width: 1px;
                             height: 28px;
-                            background: Theme.border;
+                            background: Theme.lit ? transparent : Theme.border;
                         }
                     }
 
                     HorizontalLayout {
-                        spacing: Theme.gap-xs;
+                        spacing: Theme.lit ? Theme.gap-s : Theme.gap-xs;
 
                         // Nothing is made in an archive: it is unpacked there.
                         TextButton {
+                            floating: true;
                             compact: root.compact;
                             icon: root.in-archive ? "unpack" : "new-folder";
                             keys: root.in-archive ? Shortcuts.unpack : Shortcuts.new-folder;
@@ -1449,6 +1544,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         TextButton {
+                            floating: true;
                             compact: root.compact;
                             icon: "copy";
                             keys: Shortcuts.copy-to;
@@ -1458,6 +1554,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         TextButton {
+                            floating: true;
                             compact: root.compact;
                             icon: "move";
                             keys: Shortcuts.move-to;
@@ -1467,6 +1564,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         TextButton {
+                            floating: true;
                             compact: root.compact;
                             icon: "delete";
                             keys: Shortcuts.trash;
@@ -1476,6 +1574,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         TextButton {
+                            floating: true;
                             compact: root.compact;
                             icon: "rename";
                             keys: Shortcuts.rename;
@@ -1485,6 +1584,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         TextButton {
+                            floating: true;
                             compact: root.compact;
                             icon: "undo";
                             keys: Shortcuts.undo;
@@ -1504,6 +1604,7 @@ export component MainWindow inherits Window {
                     // `state::pane_menus`) shows under it, as the 보기 menu does under its own.
                     Rectangle {
                         select-button := TextButton {
+                            floating: true;
                             compact: root.compact;
                             icon: "select";
                             text: Tr.toolbar-select;
@@ -1517,6 +1618,7 @@ export component MainWindow inherits Window {
                     // `state::view_menu`) shows under it.
                     Rectangle {
                         view-button := TextButton {
+                            floating: true;
                             compact: root.compact;
                             icon: "list-view";
                             text: Tr.toolbar-view;
@@ -1535,10 +1637,11 @@ export component MainWindow inherits Window {
                         min-width: 120px;
                         preferred-width: 260px;
                         max-width: 260px;
-                        height: 32px;
+                        height: Theme.lit ? 36px : 32px;
                         horizontal-stretch: 0;
 
                         filter-box := Field {
+                            floating: true;
                             width: 100%;
                             height: 100%;
                             icon: "search";
@@ -1599,7 +1702,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                Rectangle {
+                if !Theme.lit: Rectangle {
                     y: parent.height - self.height;
                     height: 1px;
                     background: Theme.border;
@@ -1947,6 +2050,9 @@ export component MainWindow inherits Window {
                             root.view-command(0, name);
                             keys.focus();
                         }
+                        trash-command(name) => {
+                            root.pane-menu-command(0, name);
+                        }
                         row-activated(index) => {
                             root.row-activated(0, index);
                         }
@@ -2112,6 +2218,9 @@ export component MainWindow inherits Window {
                         deep-command(name) => {
                             root.view-command(1, name);
                             keys.focus();
+                        }
+                        trash-command(name) => {
+                            root.pane-menu-command(1, name);
                         }
                         row-activated(index) => {
                             root.row-activated(1, index);

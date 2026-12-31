@@ -174,7 +174,7 @@ export component JobPanel inherits Rectangle {
     private property <length> history-head-height: max(28px, Theme.line(Theme.font-small) + 10px);
     private property <length> history-content: (root.history.length - root.history-heads) * root.history-row-height + root.history-heads * root.history-head-height;
 
-    background: Theme.panel;
+    background: Theme.glass-bar;
     accessible-role: groupbox;
     accessible-label: Tr.job-panel-title;
 
@@ -725,7 +725,7 @@ export component JobPanel inherits Rectangle {
                         text: entry.title;
                         font-size: Theme.font-small;
                         font-weight: 600;
-                        color: Theme.muted;
+                        color: Theme.on-band;
                         vertical-alignment: center;
                         overflow: elide;
                     }
@@ -756,7 +756,7 @@ export component JobPanel inherits Rectangle {
                                 horizontal-stretch: 1;
                                 text: entry.title;
                                 font-weight: 600;
-                                color: entry.dimmed ? Theme.faint : Theme.text;
+                                color: entry.dimmed ? Theme.on-glass : Theme.text;
                                 overflow: elide;
                             }
                             Text {
@@ -770,7 +770,7 @@ export component JobPanel inherits Rectangle {
                         Text {
                             text: entry.note;
                             font-size: Theme.font-small;
-                            color: entry.dimmed ? Theme.faint : Theme.muted;
+                            color: entry.dimmed ? Theme.on-glass : Theme.muted;
                             overflow: elide;
                         }
                     }

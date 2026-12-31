@@ -611,12 +611,16 @@ impl AppState {
                 self.close();
                 self.copies_confirmed(spec, record)
             }
-            ConfirmPurpose::DeletePermanently(_)
-            | ConfirmPurpose::DeleteFromTrash(_)
-            | ConfirmPurpose::EmptyTrash(_) => {
+            ConfirmPurpose::DeletePermanently(_) | ConfirmPurpose::DeleteFromTrash(_) => {
                 let spec = confirm.job();
                 self.close();
                 spec.map(|spec| submit(spec, None)).into_iter().collect()
+            }
+            ConfirmPurpose::EmptyTrash(_) => {
+                let spec = confirm.job();
+                self.close();
+                let submitted = spec.map(|spec| self.empty_confirmed(spec));
+                submitted.into_iter().collect()
             }
             ConfirmPurpose::ComposeNames { side, .. } => {
                 let (side, spec) = (*side, confirm.job());
@@ -1283,6 +1287,7 @@ impl AppState {
                 (text, report.undo.clone().map(ToastAction::Undo))
             }
             (Outcome::Completed, JobWork::Redo) => (words::outcome(Outcome::Completed, work), None),
+            (Outcome::Completed, JobWork::Delete) => (self.emptied_text(&report.spec)?, None),
             // Where the items went, with the undo that sends them back to the trash.
             (Outcome::Completed, JobWork::Restore) => return self.restore_toast(report),
             (Outcome::Aborted, _) => (words::outcome(Outcome::Aborted, work), None),

@@ -68,6 +68,42 @@ export global Theme {
     in property <color> scrim: #00000059;
     in property <color> scrim-light: #00000033;
 
+    // A theme of light (`[light]`; `lit`) has a picture of light behind everything, and the panes
+    // and bars over it are glass: `panel`, only so strong that the light shows through and every
+    // text on it reads (a test holds it to 4.5 to 1). In the other themes they are `panel`
+    // itself. What must hide what is under it (menus, dialogs, badges) is `panel` in all.
+    in property <bool> lit: false;
+    in property <color> glass-pane: self.panel;
+    in property <color> glass-active: self.panel;
+    // The toolbar, the sidebar, the preview and the job panel.
+    in property <color> glass-bar: self.panel;
+    // From one end to the other: around the active pane and under the chosen tab, and behind a
+    // selected item. In a theme without light: the accent and `selection`. A renderer that draws
+    // no gradient, or no round corners on one, gets one color.
+    in property <brush> glow: self.accent;
+    in property <brush> band: self.selection;
+    // What is written on the glow; and the second text of a selected item, of the one under the
+    // pointer and of a strip (`raised`): in a theme of light what lies under it is lighter, or
+    // darker, than the panel is.
+    in property <color> on-glow: self.on-accent;
+    out property <color> on-band: self.lit ? self.text : self.muted;
+    // The faintest text on the glass, which the light is under.
+    out property <color> on-glass: self.lit ? self.muted : self.faint;
+    // How many items a list has, written large behind it, and the two beams that cross the window
+    // behind everything. Nothing of either in a theme without light.
+    in property <color> number: transparent;
+    in property <brush> beam: transparent;
+    out property <length> font-number: 10.5 * self.font-title;
+    // The light along a row, by the kind of its file (Rust's `light::hue::Hue`): the longer, the
+    // larger the file is beside the others of the list. Empty in a theme without light.
+    in property <[color]> trails;
+    out property <bool> trailed: self.trails.length > 0;
+    // The corners of a button in the toolbar and of a tab: round ends in a theme of light.
+    out property <length> pill: self.lit ? 100px : self.radius;
+    // How far the band of a selected row stands from the sides of its list, and its corners.
+    out property <length> band-inset: self.lit ? 6px : 0px;
+    out property <length> band-round: self.lit ? 12px : 4px;
+
     // The pages of a document, which are white in every theme, and what lies over their letters:
     // the places that were found, the one the search is at with its edge, and what is picked.
     out property <color> paper: #FFFFFF;
@@ -120,6 +156,11 @@ export global Theme {
     // (`font-scale`, in percent: 90, 100, 115 or 130; THEME-07). Rust gives them to that window's
     // `Theme` before this returns, the row height, the gaps and the font sizes scaled.
     callback pick(choice: int, system-dark: bool, density: int, font-scale: int);
+    // Whether the theme `choice` changes with the system's own colors: 시스템 설정 따르기 (0) and
+    // 빛 (4), as Rust's `ThemeChoice::follows_system` (a test holds them equal).
+    public pure function follows-system(choice: int) -> bool {
+        return choice == 0 || choice == 4;
+    }
     // The tokens are new: for what Rust colors itself (the pieces of a line of code).
     callback given();
 

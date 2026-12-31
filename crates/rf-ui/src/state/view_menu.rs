@@ -26,6 +26,7 @@
 //!   compared by, and which jobs run at the same time, by the names of the settings file;
 //! - `winx:toggle`, `winx:win-e`, `escape:N` and `win-e-opens:N`: the File Explorer
 //!   replacement, Win+E with it, its escape key and what Win+E opens (Windows);
+//! - `system-explorer`: the system's own file manager is the default again (Windows, macOS);
 //! - `resident`: the app starts at sign-in and stays in the tray or the menu bar, or no more
 //!   (Windows, macOS);
 //! - `viewer`: the app is the file viewer of the system, or no more (macOS);
@@ -91,10 +92,14 @@ pub struct ViewMenuFacts {
     pub can_reopen: bool,
     pub can_close_others: bool,
     pub can_close_right: bool,
-    /// The theme (0 시스템 설정 따르기, 1 밝게, 2 어둡게, 3 고대비), the density (0 촘촘하게, 1 보통,
+    /// The theme (`MainWindow.theme-choice`), how its light moves (0 흐르게, 1 잔잔하게, 2 멈춤), the
+    /// density (0 촘촘하게, 1 보통,
     /// 2 넉넉하게), the size of text in percent and the language (0 시스템 설정 따르기, 1 한국어,
     /// 2 English) chosen.
     pub theme_choice: i32,
+    /// The theme of the user's own file, and the system's accent color.
+    pub own_theme: OwnThemeFacts,
+    pub light_motion: i32,
     pub density: i32,
     pub font_scale: i32,
     pub language_choice: i32,
@@ -176,6 +181,8 @@ impl Default for ViewMenuFacts {
             can_close_others: false,
             can_close_right: false,
             theme_choice: 0,
+            own_theme: OwnThemeFacts::default(),
+            light_motion: 0,
             density: 1,
             font_scale: 100,
             language_choice: 0,
@@ -238,6 +245,24 @@ pub struct ViewerFacts {
     pub busy: bool,
     /// The app is the file viewer.
     pub on: bool,
+}
+
+/// What 테마 ▸ 내 테마 offers (THEME-05), and 시스템 강조색 쓰기 (THEME-06).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "what is on and what is there, one fact each"
+)]
+pub struct OwnThemeFacts {
+    /// There is one to choose.
+    pub is_there: bool,
+    /// One file that can be a theme is chosen in the active pane.
+    pub can_use: bool,
+    /// The active pane shows a folder that a file can be written to.
+    pub can_save: bool,
+    /// 밝게 and 어둡게 take the system's accent color, and the theme that shows is one of these.
+    pub follows_accent: bool,
+    pub takes_accent: bool,
 }
 
 /// What the group 탐색기 대체 (실험적) of 설정 shows (WINX-01, WINX-07, WINX-08).
@@ -513,7 +538,12 @@ impl Maker<'_> {
     /// The theme, the density and the size of text (THEME-07), and the language (I18N-01).
     fn theme(&self) -> Vec<MenuItem> {
         let f = self.f;
-        let mut theme = self.choices(
+        let mut theme = vec![
+            MenuItem::submenu((self.word)("view-theme-glow"), self.glow()),
+            MenuItem::submenu((self.word)("view-theme-own"), self.own_theme()),
+            MenuItem::separator(),
+        ];
+        theme.extend(self.choices(
             &[
                 ("theme", "view-theme-light", 1),
                 ("theme", "view-theme-dark", 2),
@@ -521,6 +551,11 @@ impl Maker<'_> {
                 ("theme", "view-theme-system", 0),
             ],
             f.theme_choice,
+        ));
+        theme.push(
+            self.done("accent", "view-theme-accent")
+                .checked_if(f.own_theme.follows_accent)
+                .enabled_if(f.own_theme.takes_accent),
         );
         theme.push(MenuItem::separator());
         theme.extend(self.choices(
@@ -551,6 +586,54 @@ impl Maker<'_> {
             f.language_choice,
         ));
         theme
+    }
+
+    /// The themes of light (THEME-02): the one that is dark or light as the system is, the four
+    /// dark and the four light ones, and how the light moves.
+    fn glow(&self) -> Vec<MenuItem> {
+        let f = self.f;
+        let themes = |items: &[(&str, &str, i32)]| self.choices(items, f.theme_choice);
+        let mut glow = themes(&[("theme", "view-theme-glow-system", 4)]);
+        glow.push(MenuItem::separator());
+        glow.extend(themes(&[
+            ("theme", "view-theme-aurora", 5),
+            ("theme", "view-theme-deep", 6),
+            ("theme", "view-theme-dusk", 7),
+            ("theme", "view-theme-firefly", 8),
+        ]));
+        glow.push(MenuItem::separator());
+        glow.extend(themes(&[
+            ("theme", "view-theme-hologram", 9),
+            ("theme", "view-theme-dew", 10),
+            ("theme", "view-theme-moon", 11),
+            ("theme", "view-theme-dawn", 12),
+        ]));
+        glow.push(MenuItem::separator());
+        glow.extend(self.choices(
+            &[
+                ("motion", "view-motion-flowing", 0),
+                ("motion", "view-motion-calm", 1),
+                ("motion", "view-motion-still", 2),
+            ],
+            f.light_motion,
+        ));
+        glow
+    }
+
+    /// The theme of the user's own (THEME-05): a file of the folder that shows becomes it, and the
+    /// theme that shows is written there as a file to begin with.
+    fn own_theme(&self) -> Vec<MenuItem> {
+        let own = self.f.own_theme;
+        let mut items = self.choices(&[("theme", "view-theme-own-show", 13)], self.f.theme_choice);
+        items[0].enabled = own.is_there;
+        items.extend([
+            MenuItem::separator(),
+            self.done("theme-file:use", "view-theme-own-use")
+                .enabled_if(own.can_use),
+            self.done("theme-file:save", "view-theme-own-save")
+                .enabled_if(own.can_save),
+        ]);
+        items
     }
 
     /// The folder tree (LAY-03): one shared tree, a tree for each pane, or none, F6 to it, and the
@@ -734,6 +817,18 @@ impl Maker<'_> {
             MenuItem::submenu((self.word)("view-photos"), self.photos()),
             MenuItem::submenu((self.word)("view-format"), self.format()),
         ];
+        // Whatever the setting says: what is in place may be more than it knows.
+        let back = match (&f.winx, f.viewer) {
+            (Some(winx), _) => (winx.blocked != 1).then_some(winx.busy),
+            (None, Some(viewer)) => Some(viewer.busy),
+            (None, None) => None,
+        };
+        if let Some(busy) = back {
+            settings.push(
+                self.done("system-explorer", "view-system-explorer")
+                    .enabled_if(!busy),
+            );
+        }
         if let Some(winx) = &f.winx {
             settings.push(MenuItem::submenu((self.word)("view-winx"), self.winx(winx)));
         }

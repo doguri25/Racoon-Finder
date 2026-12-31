@@ -508,6 +508,28 @@ mod tests {
         );
     }
 
+    /// What the ledger had lost and the call took in and put back is a change too: the shell hears
+    /// of it, and the user that something went back.
+    #[test]
+    fn a_lost_registration_that_goes_back_is_told_as_a_change() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let paths = installed(dir.path());
+        paths.ensure_dirs().expect("folders");
+        let fake = FakeBackend::new();
+        let lost = options(true);
+        for change in changes(&lost) {
+            fake.set(&change.target, change.value);
+        }
+        let settled = settle(&paths, Box::new(fake.clone()), None);
+        assert!(settled.result.is_ok(), "{settled:?}");
+        assert!(settled.changed && !settled.held);
+        for change in changes(&lost) {
+            assert_eq!(fake.get(&change.target), None, "{change:?}");
+        }
+        let settled = settle(&paths, Box::new(fake), None);
+        assert!(settled.result.is_ok() && !settled.changed && !settled.held);
+    }
+
     #[test]
     fn turning_the_replacement_off_restores_what_was_there() {
         let dir = tempfile::tempdir().expect("a temp dir");

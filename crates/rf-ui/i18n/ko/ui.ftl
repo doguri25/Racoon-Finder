@@ -93,6 +93,7 @@ command-restore-to = 위치를 골라 꺼내기…
 command-eject = 꺼내기
 command-delete-from-trash = 영구 삭제…
 command-empty-trash = 휴지통 비우기…
+command-restore-all = 모두 복원
 command-refresh = 새로 고침
 # 도구 모음을 숨겼을 때 폴더의 메뉴에 나온다.
 command-show-toolbar = 툴바 보이기
@@ -177,6 +178,25 @@ view-fit-columns = 모든 열 너비 맞추기
 # 화면 낭독기가 듣는 열 머리 메뉴의 이름.
 head-menu-name = 열 머리 메뉴
 view-theme = 테마
+# 하위 메뉴: 폴더의 빛이 비치는 테마와 그 빛의 움직임.
+view-theme-glow = 빛의 테마
+view-theme-glow-system = 빛 (시스템에 맞춤)
+view-theme-aurora = 오로라 (어두움)
+view-theme-deep = 심해 (어두움)
+view-theme-dusk = 노을 (어두움)
+view-theme-firefly = 반딧불 (어두움)
+view-theme-hologram = 홀로그램 (밝음)
+view-theme-dew = 이슬 (밝음)
+view-theme-moon = 달빛 (밝음)
+view-theme-dawn = 새벽 (밝음)
+view-theme-own = 내 테마
+view-theme-own-show = 내 테마 쓰기
+view-theme-own-use = 선택한 파일을 내 테마로 쓰기
+view-theme-own-save = 지금 테마를 이 폴더에 파일로 저장
+view-theme-accent = 시스템 강조색 쓰기 (밝게·어둡게)
+view-motion-flowing = 움직임: 흐르게
+view-motion-calm = 움직임: 잔잔하게
+view-motion-still = 움직임: 멈춤
 view-theme-light = 밝게
 view-theme-dark = 어둡게
 view-theme-high-contrast = 고대비
@@ -283,6 +303,11 @@ view-photos-on-open = 두 번 누르면 사진 뷰어로 열기
 view-slideshow-3 = 슬라이드쇼 3초마다
 view-slideshow-5 = 슬라이드쇼 5초마다
 view-slideshow-10 = 슬라이드쇼 10초마다
+# 이 앱이 맡은 기본 탐색기 자리를 시스템의 것으로 돌려놓는다 (Windows와 macOS). 탐색기 대체가 켜져 있지 않아도 고를 수 있다.
+view-system-explorer = { $os ->
+        [macos] 기본 탐색기를 Finder로 되돌리기
+       *[other] 기본 탐색기를 Windows 탐색기로 되돌리기
+    }
 # 탐색기 대체 (Windows에만 있다, WINX-01·07·08). 아래 두 줄은 켤 수 없는 이유.
 view-winx = 탐색기 대체 (실험적)
 view-winx-on = 켜기
@@ -401,11 +426,12 @@ sidebar-move-up = 위로
 sidebar-move-down = 아래로
 sidebar-add-current = 현재 폴더를 즐겨찾기에 추가
 sidebar-add-this = 이 폴더를 즐겨찾기에 추가
-# 화면 낭독기가 듣는 메뉴의 이름: 즐겨찾기 줄, 사이드바의 빈 곳, 즐겨찾기가 아닌 폴더 줄, 모음의 메뉴.
+# 화면 낭독기가 듣는 메뉴의 이름: 즐겨찾기 줄, 사이드바의 빈 곳, 즐겨찾기가 아닌 폴더 줄, 모음, 휴지통의 메뉴.
 favorite-menu-name = 즐겨찾기 메뉴
 sidebar-menu-name = 사이드바 메뉴
 sidebar-folder-menu-name = 사이드바 폴더 메뉴
 collection-menu-name = 모음 메뉴
+trash-menu-name = 휴지통 메뉴
 sidebar-favorites = 즐겨찾기
 # 사이드바에서 모음들의 머리이고, 보기 메뉴에서 모음을 고르는 항목.
 sidebar-collections = 모음

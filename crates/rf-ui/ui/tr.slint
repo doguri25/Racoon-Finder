@@ -79,6 +79,7 @@ export global Tr {
     in property <string> command-eject;
     in property <string> command-delete-from-trash;
     in property <string> command-empty-trash;
+    in property <string> command-restore-all;
     in property <string> command-refresh;
     in property <string> command-show-toolbar;
     // The names of the menu of items and of the menu of a list's part without items (the
@@ -153,6 +154,24 @@ export global Tr {
     // The name of the menu of the column heads, for the screen readers.
     in property <string> head-menu-name;
     in property <string> view-theme;
+    in property <string> view-theme-glow;
+    in property <string> view-theme-glow-system;
+    in property <string> view-theme-aurora;
+    in property <string> view-theme-deep;
+    in property <string> view-theme-dusk;
+    in property <string> view-theme-firefly;
+    in property <string> view-theme-hologram;
+    in property <string> view-theme-dew;
+    in property <string> view-theme-moon;
+    in property <string> view-theme-dawn;
+    in property <string> view-theme-own;
+    in property <string> view-theme-own-show;
+    in property <string> view-theme-own-use;
+    in property <string> view-theme-own-save;
+    in property <string> view-theme-accent;
+    in property <string> view-motion-flowing;
+    in property <string> view-motion-calm;
+    in property <string> view-motion-still;
     in property <string> view-theme-light;
     in property <string> view-theme-dark;
     in property <string> view-theme-high-contrast;
@@ -253,6 +272,7 @@ export global Tr {
     in property <string> view-slideshow-3;
     in property <string> view-slideshow-5;
     in property <string> view-slideshow-10;
+    in property <string> view-system-explorer;
     in property <string> view-winx;
     in property <string> view-winx-on;
     in property <string> view-winx-win-e;
@@ -342,11 +362,12 @@ export global Tr {
     in property <string> sidebar-add-current;
     in property <string> sidebar-add-this;
     // The names of the menus of a favorite, of the sidebar's empty part, of a folder row that is no
-    // favorite and of a collection, for the screen readers.
+    // favorite, of a collection and of the trash, for the screen readers.
     in property <string> favorite-menu-name;
     in property <string> sidebar-menu-name;
     in property <string> sidebar-folder-menu-name;
     in property <string> collection-menu-name;
+    in property <string> trash-menu-name;
     in property <string> sidebar-favorites;
     in property <string> sidebar-collections;
     in property <string> sidebar-drives;

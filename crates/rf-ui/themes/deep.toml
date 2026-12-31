@@ -1,0 +1,92 @@
+# 심해: blue water that glows where something lives.
+# docs/ux/themes.md says what each token means and which values a file may give it.
+
+[theme]
+scheme = "dark"
+icon-style = "line"
+marks = false
+# How strong a cut item and a hidden item show (their opacity).
+dim-cut = 0.45
+dim-hidden = 0.55
+
+[color]
+bg = "#020F18"
+panel = "#07202E"
+raised = "#FFFFFF13"
+text = "#F2FBFF"
+muted = "#BCD8E6"
+faint = "#86AABC"
+disabled = "#86AABC"
+border = "#9FE3FF30"
+pressed = "#FFFFFF29"
+folder = "#79C8FF"
+warning = "#FFC98A"
+accent = "#4FE3F2"
+on-accent = "#02222A"
+selection = "#1F8BE066"
+text-selection = "#0F5F9C"
+on-text-selection = "#FFFFFF"
+code-letters = "#8BEBC0"
+code-number = "#FFCB9C"
+code-keyword = "#9CC6FF"
+code-tag = "#7DE6EE"
+toast-bg = "#0F3C54"
+toast-text = "#F2FBFF"
+toast-link = "#86F0FA"
+toast-hover = "#FFFFFF1F"
+toast-pressed = "#FFFFFF33"
+shadow = "#00000066"
+shadow-small = "#00000040"
+shadow-toast = "#00000066"
+shadow-dialog = "#00000080"
+scrim = "#010A108C"
+scrim-light = "#010A1066"
+
+[font]
+ui = ""
+list = ""
+mono = ""
+small = 12
+note = 13
+body = 14
+app-name = 15
+heading = 16
+title = 20
+
+[size]
+gap-xs = 4
+gap-s = 8
+gap-m = 12
+gap-l = 16
+row-height = 32
+radius = 10
+radius-large = 20
+
+# The light behind the panes, by what a folder holds, and the glass over it.
+[light]
+folder = "#1D5CFF"
+picture = "#12B5FF"
+video = "#4A6BFF"
+sound = "#1FD9C2"
+document = "#1F8FF0"
+code = "#0FDB9A"
+archive = "#5FA8FF"
+other = "#27597F"
+glow-start = "#35E6FF"
+glow-middle = "#2F8BFF"
+glow-end = "#2FE6B8"
+stream-start = "#B8FBFF"
+stream-middle = "#9CC9FF"
+stream-end = "#A8FFE4"
+glow-text = "#02161F"
+power = 0.76
+curtains = 0.35
+beams = 0
+number = 0
+motes = 0.95
+trail = 0.9
+glow-power = 0.8
+wash = 0.36
+pane = 0.7
+pane-active = 0.74
+bar = 0.69

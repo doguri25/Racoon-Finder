@@ -47,8 +47,9 @@ use crate::format::{
 use crate::hashing::HashFailure;
 use crate::i18n::{self, Arg, Lang, OS_ARG, count, number, os_arg, t, t_static};
 use crate::jobs::JobRow;
+use crate::own_theme::Refused;
 use crate::pack::PackProblem;
-use crate::pane::{Asked, Deep, Flat, Walk};
+use crate::pane::{Asked, Deep, Flat, TrashSum, Walk};
 use crate::pick::Validity;
 use crate::preview::{ArchivePreview, FolderSize, FontPreview, ItemCount, Withheld};
 use crate::search::{Search, SearchError, SearchField, SearchKind};
@@ -58,6 +59,7 @@ use crate::state::pdf_viewer::{self, NoDocument};
 use crate::state::photo::{Loaded, NoPhoto};
 use crate::state::text_viewer::{FileFacts, NoText, Note};
 use crate::state::{ClipboardFailure, Column};
+use crate::theme::ThemeError;
 use crate::update::NoInstall;
 use rf_search::{MAX_FOUND, MAX_PATTERN_CHARS, PatternError};
 
@@ -1539,6 +1541,16 @@ pub fn winx_off() -> &'static str {
     t_static("winx-off")
 }
 
+/// The app is the default file manager no more, so that the system's own is, unless another one had
+/// been; or the app had not been (`changed` false).
+pub fn system_explorer(changed: bool) -> &'static str {
+    t_static(if changed {
+        "system-explorer-back"
+    } else {
+        "system-explorer-already"
+    })
+}
+
 /// The registration was made again with other options (Win+E도, the escape key).
 pub fn winx_updated() -> &'static str {
     t_static("winx-updated")
@@ -1958,6 +1970,45 @@ pub fn log_saved(name: &str) -> String {
 /// The notice of a log that could not be saved, for an error of `kind`.
 pub fn log_failed(kind: ErrorKind) -> String {
     with_reason("job-log-failed", kind)
+}
+
+/// The notice of the file `name` that is the user's own theme from now on (THEME-05).
+pub fn theme_file_taken(name: &str) -> String {
+    t("theme-file-taken", &[("name", name.into())])
+}
+
+/// The notice of the theme that shows, saved as the file `name`.
+pub fn theme_file_saved(name: &str) -> String {
+    t("theme-file-saved", &[("name", name.into())])
+}
+
+/// The notice of a theme that could not be saved as a file.
+pub fn theme_file_not_saved(kind: ErrorKind) -> String {
+    with_reason("theme-file-not-saved", kind)
+}
+
+/// Why a file is not the user's own theme now: a key it is about is named as the file has it.
+pub fn theme_file_refused(why: &Refused) -> String {
+    // The key may be anything that is in the file.
+    let about = |key: &'static str, name: &str| {
+        let shown = name.chars().filter(|c| !c.is_control());
+        t(key, &[("key", shown.take(60).collect::<String>().into())])
+    };
+    match why {
+        Refused::Io(kind) => with_reason("theme-file-unread", *kind),
+        Refused::NotKept(kind) => theme_file_not_saved(*kind),
+        Refused::TooLarge => t("theme-file-large", &[]),
+        Refused::Tokens(ThemeError::Syntax(_)) => t("theme-file-syntax", &[]),
+        Refused::Tokens(ThemeError::Missing(key)) => about("theme-file-missing", key),
+        Refused::Tokens(ThemeError::Unknown(key)) => about("theme-file-unknown", key),
+        Refused::Tokens(ThemeError::Invalid { key, .. }) => about("theme-file-invalid", key),
+        Refused::Faint(key) => about("theme-file-faint", key),
+    }
+}
+
+/// The notice at the start when the user's own theme is chosen and cannot be read any more.
+pub fn theme_file_left() -> &'static str {
+    t_static("theme-file-left")
 }
 
 /// The title of the destination picker that chooses where a job's log goes (PICK-09).
@@ -3003,7 +3054,32 @@ fn sized(key: &str, with_size: &str, n: usize, size: Option<u64>) -> String {
     }
 }
 
-/// The notice when 휴지통 비우기… finds the trash empty.
+/// The notice after 휴지통 비우기… deleted the `n` items its question counted: what came to the
+/// trash since stays, so it says how many went.
+pub fn trash_emptied(n: usize) -> String {
+    t("trash-emptied", &[("count", count(n))])
+}
+
+/// What the strip above the trash's list says it holds: how many items, and their size when the
+/// trash knows it for every one (`항목 12개 · 1.2 GB`), or that it is empty.
+pub fn trash_note(sum: &TrashSum) -> String {
+    if sum.items == 0 {
+        return trash_already_empty().to_owned();
+    }
+    sized("trash-note", "trash-note-sized", sum.items, sum.bytes)
+}
+
+/// `text`, the notice after 모두 복원, and how many items (`stay`) it left in the trash, which does
+/// not keep where they were; `text` as it is for none.
+pub fn and_stay(text: String, stay: usize) -> String {
+    if stay == 0 {
+        text
+    } else {
+        format!("{text} · {}", t("trash-stay", &[("count", count(stay))]))
+    }
+}
+
+/// The notice when 휴지통 비우기… finds the trash empty, and the strip's note then.
 pub fn trash_already_empty() -> &'static str {
     t_static("trash-already-empty")
 }

@@ -85,6 +85,10 @@ export struct FileRow {
     group: int,
     // The way from the listed folder to the one that a head is of, which shows for its name.
     way: string,
+    // In a theme of light: the color of its kind (`Theme.trails`), and how large it is beside the largest
+    // file of the list (0..1; 0 for a folder), which the line at its foot is as long as.
+    hue: int,
+    share: float,
 }
 
 // What a screen reader hears of an item besides its name: that it was cut, what its tag says, where a
@@ -470,7 +474,7 @@ export component FileList inherits Rectangle {
                         for row[i] in root.rows: Rectangle {
                             width: head.content-width;
                             height: Theme.row-height;
-                            background: row.selected ? Theme.selection : touch.has-hover ? Theme.raised : transparent;
+                            background: Theme.lit ? transparent : row.selected ? Theme.band : touch.has-hover ? Theme.raised : transparent;
                             accessible-role: list-item;
                             // A file below the head of its folder stands a step in.
                             property <length> step: row.group == 2 ? 18px : 0px;
@@ -484,6 +488,16 @@ export component FileList inherits Rectangle {
                             accessible-description: RowWords.description(row);
                             accessible-action-default => {
                                 root.row-activated(i);
+                            }
+
+                            // In a theme of light the band has round ends and room at its sides.
+                            if Theme.lit && (row.selected || touch.has-hover): Rectangle {
+                                x: Theme.band-inset;
+                                y: 1px;
+                                width: parent.width - 2 * Theme.band-inset;
+                                height: parent.height - 2px;
+                                border-radius: Theme.band-round;
+                                background: row.selected ? Theme.band : Theme.raised;
                             }
 
                             // A press readies a drag of what it selects, or keeps selected.
@@ -606,7 +620,7 @@ export component FileList inherits Rectangle {
                                     height: parent.height;
                                     text: c + 1 == root.path-column || row.group == 1 ? "" : Cells.text(row, column.id);
                                     font-family: Theme.font-list;
-                                    color: Theme.muted;
+                                    color: row.selected || touch.has-hover ? Theme.on-band : Theme.muted;
                                     horizontal-alignment: column.align-end ? right : left;
                                     vertical-alignment: center;
                                     overflow: elide;
@@ -619,20 +633,34 @@ export component FileList inherits Rectangle {
                                 }
                             }
 
+                            // The trail of a file in a theme of light: the larger the file is, the
+                            // longer. The size is in its column too, for who does not see it.
+                            if Theme.trailed && row.share > 0: Rectangle {
+                                x: head.pad;
+                                y: parent.height - 2px;
+                                width: max(3px, (min(head.content-width, list.visible-width) - 2 * head.pad) * row.share);
+                                height: 2px;
+                                border-radius: 1px;
+                                background: Theme.trails[row.hue];
+                                opacity: row.hidden || row.cut ? Theme.dim-hidden : 1;
+                            }
+
                             if root.active && i == root.cursor: Rectangle {
-                                x: 2px;
-                                width: parent.width - 4px;
-                                border-width: 1px;
+                                x: max(2px, Theme.band-inset);
+                                y: Theme.lit ? 1px : 0px;
+                                width: parent.width - 2 * self.x;
+                                height: parent.height - 2 * self.y;
+                                border-width: Theme.lit ? 1.5px : 1px;
                                 border-color: Theme.accent;
-                                border-radius: 4px;
+                                border-radius: Theme.band-round;
                             }
                             // The folder a drag over this row would go into.
                             if (drop.has-drag && i == drop.target-row) || i == root.outside-target: Rectangle {
-                                x: 2px;
-                                width: parent.width - 4px;
+                                x: max(2px, Theme.band-inset);
+                                width: parent.width - 2 * self.x;
                                 border-width: 2px;
                                 border-color: Theme.accent;
-                                border-radius: 4px;
+                                border-radius: Theme.band-round;
                             }
                             // A selected row, besides its color, in a theme with marks.
                             if Theme.marks && row.selected: SelectedMark { }

@@ -40,8 +40,10 @@ pub(crate) use deep::found_in;
 pub use deep::{Asked, Deep, DeepRequest, Flat, Paths, Recheck, TabPlace, Touched, Walk};
 use told::Gathering;
 
+use crate::dialogs::total_size;
 use crate::facts::Known;
 use crate::history::{History, Way};
+use crate::light::hue::{Hue, Tally};
 use crate::loader::{LoadEvent, LoadRequest};
 use crate::selection::Selection;
 use crate::state::{FolderView, Moved, ShownColumn};
@@ -184,6 +186,30 @@ enum ListKind {
     ByFolder,
 }
 
+/// What the trash holds together (the strip above its list).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrashSum {
+    /// How many items it holds, those inside a folder not counted.
+    pub items: usize,
+    /// Their size, when the trash knows it for every one (a trashed folder's is often not known).
+    pub bytes: Option<u64>,
+    /// How many of them can go back where they were: the trash keeps their original place.
+    pub restorable: usize,
+}
+
+impl TrashSum {
+    fn of(trash: &HashMap<OsString, TrashItem>) -> TrashSum {
+        TrashSum {
+            items: trash.len(),
+            bytes: total_size(trash.values()),
+            restorable: trash
+                .values()
+                .filter(|item| item.original.is_some())
+                .count(),
+        }
+    }
+}
+
 /// One folder tab: where it is, what it lists, in which order, and what is selected.
 ///
 /// The fields change only through the methods, which keep them consistent: `visible` is
@@ -262,6 +288,8 @@ pub struct Tab {
     look: u64,
     /// The rows that were selected at a look, for the status line.
     picked: Cell<Option<(u64, Picked)>>,
+    /// How many of each kind of item the rows are ([`Tab::mix`]), once it was asked for.
+    mix: Cell<Option<Tally>>,
     generation: u64,
     status: LoadStatus,
     /// The folder has been listed since the tab came to it.
@@ -296,6 +324,8 @@ pub struct Tab {
     trash: HashMap<OsString, TrashItem>,
     /// The records of the listing on its way, until its rows come.
     incoming_trash: Option<HashMap<OsString, TrashItem>>,
+    /// What they come to together, counted once as they come ([`Tab::trash_sum`]).
+    trash_sum: Option<TrashSum>,
 }
 
 /// How many rows are selected, and what they are.
@@ -384,6 +414,7 @@ impl Tab {
             selection: Selection::default(),
             look: next_generation(),
             picked: Cell::new(None),
+            mix: Cell::new(None),
             generation: 0,
             status: LoadStatus::Loading,
             was_listed: false,
@@ -400,6 +431,7 @@ impl Tab {
             stands_in_for: None,
             trash: HashMap::new(),
             incoming_trash: None,
+            trash_sum: None,
         }
     }
 
@@ -970,6 +1002,13 @@ impl Tab {
         self.trash.get(name)
     }
 
+    /// How much the trash holds, as the listing of the rows found it: every item, those that a
+    /// filter hides too, as the question before the trash is emptied counts them. `None` outside
+    /// the trash, and until its first listing has come.
+    pub fn trash_sum(&self) -> Option<&TrashSum> {
+        self.trash_sum.as_ref()
+    }
+
     /// Takes the free space of the volume of request `generation`. `false`, and no change,
     /// for another request.
     pub fn apply_space(&mut self, generation: u64, available: u64) -> bool {
@@ -1008,8 +1047,24 @@ impl Tab {
     }
 
     /// How many items the tab shows: its rows but for those that head others.
-    fn items(&self) -> usize {
+    pub fn items(&self) -> usize {
         self.visible.len() - self.heads
+    }
+
+    /// How many of each kind of item the rows are, for the light of the folder ([`crate::light`]):
+    /// counted once for each set of rows, and by a few thousand of them alone in a long list, whose
+    /// shares they tell well enough.
+    pub fn mix(&self) -> Tally {
+        const SEEN: usize = 4096;
+        if let Some(mix) = self.mix.get() {
+            return mix;
+        }
+        let step = self.visible.len() / SEEN + 1;
+        let seen = self.visible.iter().step_by(step);
+        let hues = seen.map(|row| Hue::of_entry(row));
+        let mix = hues.collect::<Tally>().times(step);
+        self.mix.set(Some(mix));
+        mix
     }
 
     /// How many items the tab would show without the filter box's text.
@@ -1214,6 +1269,7 @@ impl Tab {
         self.pending_select.clear();
         self.revealed = None;
         self.trash.clear();
+        self.trash_sum = None;
         self.start_request()
     }
 
@@ -1249,6 +1305,7 @@ impl Tab {
         self.all = shared(entries);
         // The rows of the trash and their records come of one listing.
         if let Some(trash) = self.incoming_trash.take() {
+            self.trash_sum = Some(TrashSum::of(&trash));
             self.trash = trash;
         }
         let pending = std::mem::take(&mut self.pending);
@@ -1283,6 +1340,7 @@ impl Tab {
             (rows.cloned().collect(), 0)
         };
         self.unfiltered = unfiltered;
+        self.mix.set(None);
         self.gathering.look_again();
         self.looks_new();
         self.selection.reconcile(&old, &self.visible);

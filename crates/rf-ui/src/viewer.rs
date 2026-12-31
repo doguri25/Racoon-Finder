@@ -41,6 +41,8 @@ pub enum By {
     User,
     /// The app's start, which sets right what the setting says and never makes the change.
     Start,
+    /// The user, with the item that makes the system's own file manager the default again.
+    Back,
 }
 
 /// What the settings can offer of the file viewer to the app that runs as `exe` with the layout
@@ -85,7 +87,7 @@ fn turn(ledger: &mut Ledger, want: bool, by: By) -> Result<(), RegistrationError
     registration::drop_lost(ledger, GROUP)?;
     match by {
         By::User => registration::make(ledger, GROUP, vec![Change::macos_file_viewer()]),
-        By::Start => Ok(()),
+        By::Start | By::Back => Ok(()),
     }
 }
 
@@ -160,6 +162,33 @@ mod tests {
             assert_eq!(turn(true, By::User), (true, ours.clone()));
             fake.set(&slot, theirs.clone());
             assert_eq!(turn(false, By::User), (false, theirs));
+        }
+    }
+
+    /// The way back gives the place back whether the ledger knows of it or not, and says whether
+    /// there was anything of the app's to give back; another program's value stays.
+    #[test]
+    fn the_way_back_gives_the_place_back() {
+        let slot = Change::macos_file_viewer().target;
+        let ours = Some(text(identity::BUNDLE_ID));
+        let theirs = Some(text("com.example.other"));
+        for (there, left, changed) in [
+            (ours, None, true),
+            (theirs.clone(), theirs, false),
+            (None, None, false),
+        ] {
+            let root = tempfile::tempdir().expect("a temp dir");
+            let fake = FakeBackend::new();
+            fake.set(&slot, there);
+            let settled = settle(
+                &layout(root.path()),
+                Box::new(fake.clone()),
+                false,
+                By::Back,
+            );
+            assert!(settled.result.is_ok(), "{:?}", settled.result);
+            assert_eq!((settled.changed, settled.held), (changed, false));
+            assert_eq!(fake.get(&slot), left);
         }
     }
 
