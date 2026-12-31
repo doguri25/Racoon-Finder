@@ -6516,7 +6516,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "raccoon-finder"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "flate2",
  "image",
@@ -6900,7 +6900,7 @@ dependencies = [
 
 [[package]]
 name = "rf-archive"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "bzip2",
  "chardetng",
@@ -6929,7 +6929,7 @@ dependencies = [
 
 [[package]]
 name = "rf-convert"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -6965,7 +6965,7 @@ dependencies = [
 
 [[package]]
 name = "rf-core"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "bitflags 2.13.2",
  "proptest",
@@ -6977,7 +6977,7 @@ dependencies = [
 
 [[package]]
 name = "rf-ipc"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "rf-core",
  "rustix 1.1.6",
@@ -6989,7 +6989,7 @@ dependencies = [
 
 [[package]]
 name = "rf-jobs"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "blake3",
  "proptest",
@@ -7006,7 +7006,7 @@ dependencies = [
 
 [[package]]
 name = "rf-ledger"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "objc2-core-foundation",
  "rf-core",
@@ -7020,7 +7020,7 @@ dependencies = [
 
 [[package]]
 name = "rf-open"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "rf-core",
  "rf-ipc",
@@ -7030,7 +7030,7 @@ dependencies = [
 
 [[package]]
 name = "rf-platform"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "block2 0.6.2",
  "dirs 7.0.0",
@@ -7065,7 +7065,7 @@ dependencies = [
 
 [[package]]
 name = "rf-preview"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "brotli-decompressor 5.0.3",
  "encoding_rs",
@@ -7092,7 +7092,7 @@ dependencies = [
 
 [[package]]
 name = "rf-rename"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "proptest",
  "regex",
@@ -7105,7 +7105,7 @@ dependencies = [
 
 [[package]]
 name = "rf-search"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -7117,7 +7117,7 @@ dependencies = [
 
 [[package]]
 name = "rf-sync"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "blake3",
  "proptest",
@@ -7129,7 +7129,7 @@ dependencies = [
 
 [[package]]
 name = "rf-ui"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "blake3",
  "chardetng",
@@ -7173,7 +7173,7 @@ dependencies = [
 
 [[package]]
 name = "rf-update"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "ed25519-dalek",
  "rf-core",
@@ -7186,7 +7186,7 @@ dependencies = [
 
 [[package]]
 name = "rf-vfs"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "bitflags 2.13.2",
  "criterion",

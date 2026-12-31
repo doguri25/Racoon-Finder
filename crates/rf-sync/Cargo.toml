@@ -14,8 +14,8 @@ workspace = true
 [dependencies]
 # The hashes that tell files apart, as in rf-jobs; rf-ui says why blake3 is `pure`.
 blake3 = { version = "1.8.7", features = ["pure"] }
-rf-core = { version = "0.13.0", path = "../rf-core" }
-rf-vfs = { version = "0.13.0", path = "../rf-vfs" }
+rf-core = { version = "0.14.0", path = "../rf-core" }
+rf-vfs = { version = "0.14.0", path = "../rf-vfs" }
 serde = { version = "1.0.229", features = ["derive"] }
 
 [dev-dependencies]
