@@ -7,9 +7,9 @@
 # each file is copied to a .new name beside its place and then moved over the old one, so a
 # half-copied file never replaces a good one. Nothing needs root, and nothing else is touched:
 #
-#   ~/.local/lib/<DATA_DIR_NAME>/   the program: the executable, uninstall.sh, the icon, and the
-#                                   empty marker `installed` by which the app's updater knows an
-#                                   installed copy
+#   ~/.local/lib/<DATA_DIR_NAME>/   the program: the executable, uninstall.sh, the icon, LICENSES.txt,
+#                                   and the empty marker `installed` by which the app's updater
+#                                   knows an installed copy
 #   ~/.local/bin/<EXE_NAME>         a symbolic link to the executable; made where nothing is, and
 #                                   replaced only when it is a link to this program or leads nowhere
 #   $XDG_DATA_HOME/applications/<BUNDLE_ID>.desktop            the menu entry (XDG_DATA_HOME
@@ -127,7 +127,7 @@ earlier_lock=$earlier_root/state/instance.lock
 # The files beside this script, as the tar.gz has them. CDPATH would make cd print the folder.
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 icon_file=app-256.png
-for file in "$EXE_NAME" uninstall.sh app.desktop "$icon_file"; do
+for file in "$EXE_NAME" uninstall.sh app.desktop "$icon_file" LICENSES.txt; do
 	if [ ! -f "$here/$file" ]; then
 		fail "$here/$file is missing: nothing was installed. Unpack the whole tar.gz and run install.sh from it." \
 			"$here/$file 파일이 없어 아무것도 설치하지 않았습니다. tar.gz를 통째로 푼 뒤 그 안의 install.sh를 실행하세요."
@@ -252,6 +252,7 @@ mv -f "$paths.new" "$paths"
 put "$here/$EXE_NAME" "$exe" 755
 put "$here/uninstall.sh" "$prog_dir/uninstall.sh" 755
 put "$here/$icon_file" "$prog_dir/$icon_file" 644
+put "$here/LICENSES.txt" "$prog_dir/LICENSES.txt" 644
 : >"$prog_dir/installed"
 
 # The link: a link to this program (however the path is spelled) or to nothing is replaced;

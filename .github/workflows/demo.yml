@@ -82,6 +82,20 @@ jobs:
         env:
           RUSTFLAGS: -C target-feature=+crt-static
 
+      # The licence of the app and those of all that is built into it: a file of every package.
+      - name: Gather the licences
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Python is called one way or the other; a `python3` of Windows may only lead to its store.
+          python=python
+          python --version || python=python3
+          "$python" scripts/licenses.py "$(rustc -vV | sed -n 's/^host: //p')" "$RUNNER_TEMP/LICENSES.txt"
+          if ! grep -q '^slint ' "$RUNNER_TEMP/LICENSES.txt"; then
+            echo "::error file=scripts/licenses.py::the list of licences does not name slint"
+            exit 1
+          fi
+
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -106,6 +120,7 @@ jobs:
           # so deleting the folder removes everything (PRD INST-06, identity::PORTABLE_MARKER).
           New-Item -ItemType File -Path (Join-Path $dir portable) | Out-Null
           Copy-Item installer/demo/windows.txt (Join-Path $dir $env:GUIDE_NAME)
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'LICENSES.txt') $dir
           # The files sit at the top of the zip: Explorer's "Extract All" already makes a folder.
           Compress-Archive -Path (Join-Path $dir '*') -DestinationPath "dist/$($env:PACKAGE).zip"
 
@@ -157,6 +172,7 @@ jobs:
             exit 1
           fi
           cp "$icns" "$app/Contents/Resources/AppIcon.icns"
+          cp "$RUNNER_TEMP/LICENSES.txt" "$app/Contents/Resources/"
           sed "s/__VERSION__/$version/g" "$plist" > "$app/Contents/Info.plist"
           plutil -lint "$app/Contents/Info.plist"
           # The words of each language: the item of the Services menu, and why the app asks for Finder.
@@ -472,11 +488,11 @@ jobs:
           # The install and removal scripts, the menu entry's template they fill in, and the
           # app's icon, 256 px (scripts/make-icons.py draws it), for the menu (installer/linux).
           cp installer/linux/install.sh installer/linux/uninstall.sh installer/linux/app.desktop "dist/$PACKAGE/"
-          cp installer/icons/app-256.png "dist/$PACKAGE/"
+          cp installer/icons/app-256.png "$RUNNER_TEMP/LICENSES.txt" "dist/$PACKAGE/"
           cp installer/demo/linux.txt "dist/$PACKAGE/$GUIDE_NAME"
           # tar keeps the modes: the program and the scripts run as they come out of it.
           chmod 755 "dist/$PACKAGE/raccoon-finder" "dist/$PACKAGE/install.sh" "dist/$PACKAGE/uninstall.sh"
-          chmod 644 "dist/$PACKAGE/app.desktop" "dist/$PACKAGE/app-256.png" "dist/$PACKAGE/$GUIDE_NAME"
+          chmod 644 "dist/$PACKAGE/app.desktop" "dist/$PACKAGE/app-256.png" "dist/$PACKAGE/LICENSES.txt" "dist/$PACKAGE/$GUIDE_NAME"
           tar -czf "dist/$PACKAGE.tar.gz" -C dist "$PACKAGE"
 
       # The Linux package's install.sh and uninstall.sh (installer/linux), as a person runs them,
@@ -517,7 +533,7 @@ jobs:
           data_root=$HOME/.local/share/$data_dir_name
           installed() {
             local file
-            for file in "$prog/$exe_name" "$prog/uninstall.sh" "$prog/app-256.png" "$prog/installed" "$entry" "$icon"; do
+            for file in "$prog/$exe_name" "$prog/uninstall.sh" "$prog/app-256.png" "$prog/LICENSES.txt" "$prog/installed" "$entry" "$icon"; do
               test -f "$file" || { echo "::error::after $1, $file is missing"; exit 1; }
             done
             test -x "$prog/$exe_name" && test -x "$prog/uninstall.sh" || { echo "::error::after $1, the program is not executable"; exit 1; }
@@ -681,7 +697,7 @@ jobs:
             $zip = "pkg/RaccoonFinder-demo-windows-$arch.zip"
             $src = Join-Path $env:RUNNER_TEMP "src-$arch"
             Expand-Archive -Path $zip -DestinationPath $src -Force
-            foreach ($file in 'raccoon-finder.exe', 'rf-open.exe') {
+            foreach ($file in 'raccoon-finder.exe', 'rf-open.exe', 'LICENSES.txt') {
               if (-not (Test-Path (Join-Path $src $file))) { throw "$zip has no $file" }
             }
             & $iscc "/DAppVersion=$version" "/DArch=$arch" "/DSource=$src" "/O$out" installer/windows/raccoon-finder.iss

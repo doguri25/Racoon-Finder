@@ -197,6 +197,8 @@ Name: "resident"; Description: "{cm:RfResident}"; Flags: unchecked
 ; %APPDATA%\RaccoonFinder and %LOCALAPPDATA%\RaccoonFinder.
 Source: "{#Source}\raccoon-finder.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Source}\rf-open.exe"; DestDir: "{app}"; Flags: ignoreversion
+; The licence of the app and those of all that is built into it (scripts/licenses.py).
+Source: "{#Source}\LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; The AppUserModelID is the same as identity::AUMID, so notifications show the app's name and icon.

@@ -2,7 +2,7 @@
 
 `raccoon-finder.iss` is an [Inno Setup 6](https://jrsoftware.org/isinfo.php) script. CI builds it
 twice per run (job `installer` in `.github/workflows/demo.yml`), once per CPU architecture, from the
-`raccoon-finder.exe` and `rf-open.exe` of the portable zip. The installer is **per user** (no
+`raccoon-finder.exe`, `rf-open.exe` and `LICENSES.txt` of the portable zip. The installer is **per user** (no
 administrator prompt) and installs to `%LOCALAPPDATA%\Programs\RaccoonFinder`.
 
 ## Build locally
@@ -15,7 +15,7 @@ ISCC.exe /DAppVersion=0.13.0 /DArch=x64 /DSource=C:\path\to\folder installer\win
 | --- | --- |
 | `AppVersion` | plain `x.y.z`, the workspace version (CI reads it from the root `Cargo.toml`) |
 | `Arch` | `x64` (accepts x64 and Windows on ARM through emulation) or `arm64` (ARM only) |
-| `Source` | folder that holds `raccoon-finder.exe` and `rf-open.exe`, the launcher of the File Explorer replacement (no `portable` file is installed even if one is there) |
+| `Source` | folder that holds `raccoon-finder.exe`, `rf-open.exe`, the launcher of the File Explorer replacement, and `LICENSES.txt`, which `scripts/licenses.py` writes (no `portable` file is installed even if one is there) |
 
 The output is `RaccoonFinder-setup-<AppVersion>-windows-<Arch>.exe` in `installer\windows\Output`
 (`/O<dir>` changes it). Inno Setup **6.3 or newer** is needed: 6.3 added the `x64compatible`
