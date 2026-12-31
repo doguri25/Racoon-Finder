@@ -394,7 +394,7 @@ fn each_lock_says_what_it_is() {
     assert_eq!(text(&words_of(&document, 0)), "Locked page");
 
     let secret = password("비밀");
-    assert_eq!(format!("{secret:?}"), "Password");
+    assert_eq!(format!("{secret:?}"), "Password(..)");
 }
 
 #[test]

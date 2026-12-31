@@ -661,6 +661,8 @@ mod tests {
     fn what_the_kernel_says_of_a_disk_tells_whether_it_is_taken_away() {
         let sys = tempfile::tempdir().unwrap();
         let disk = |at: &str, removable: &str, kind: Option<&str>| {
+            // Windows takes no colon in a name, and nothing is read from it here.
+            let at = at.replace(':', if cfg!(windows) { "-" } else { ":" });
             let disk = sys.path().join(at);
             std::fs::create_dir_all(disk.join("device")).unwrap();
             std::fs::write(disk.join("removable"), removable).unwrap();

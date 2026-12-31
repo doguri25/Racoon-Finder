@@ -24,13 +24,17 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
+  # Lines for the backtraces, and nothing for a debugger: what the tests are linked from is far
+  # smaller, and Windows and macOS took half an hour to build it.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   test:
     if: ${{ !inputs.measure }}
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # The first run after the dependencies changed builds all of them; the next ones find them kept.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -53,6 +57,9 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          # A test that fails says nothing about what was built.
+          cache-on-failure: true
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
@@ -116,6 +123,8 @@ jobs:
           "RF_TEST_CLONES=R:\temp", "RF_TEST_SERVER=$served" | Add-Content $env:GITHUB_ENV
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo test --locked --no-run -p rf-platform -p rf-vfs -p rf-jobs
       - run: cargo test --locked --no-fail-fast -p rf-platform -p rf-vfs -p rf-jobs
         env:
