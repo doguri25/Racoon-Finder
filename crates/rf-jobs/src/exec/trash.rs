@@ -6,6 +6,9 @@
 //!
 //! A restore is undone by sending what came back to the trash again (`UndoRecord::Restored`); a
 //! delete from the trash cannot be undone and leaves no record.
+//!
+//! These jobs move and delete the items themselves, which the system's shell does not see: each
+//! tells it once at its end that the trash changed ([`tell_changed`]).
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,7 +21,7 @@ use super::{At, Attempt, Ctx, Failed};
 use crate::conflict::{Conflict, ConflictAction};
 use crate::naming::{MAX_NUMBERED, numbered_name};
 use crate::report::{FailureReason, Stage, Totals};
-use crate::spec::ErrorPolicy;
+use crate::spec::{ErrorPolicy, JobSpec};
 use crate::undo::{TrashedItem, UndoRecord};
 
 /// Every step reports its failure and goes on to the next item.
@@ -50,6 +53,35 @@ fn trash_failure(stage: Stage, error: Error) -> Failed {
 /// The place of `item` in the trash as a local path: what its failures name as their source.
 fn place_of(item: &TrashItem) -> Option<VPath> {
     VPath::local(&item.location).ok()
+}
+
+/// Whether a job of `spec` takes items out of the trash by itself, which the system is not told
+/// of: a restore, a delete from the trash, and an undo that puts back what a job sent there. What
+/// goes to the trash goes through the system, which knows then.
+pub(crate) fn takes_out(spec: &JobSpec) -> bool {
+    match spec {
+        JobSpec::RestoreFromTrash { .. } | JobSpec::DeleteFromTrash { .. } => true,
+        JobSpec::Undo(record) => puts_back(record),
+        _ => false,
+    }
+}
+
+/// Whether an undo of `record` puts items back from the trash.
+fn puts_back(record: &UndoRecord) -> bool {
+    match record {
+        UndoRecord::Trashed { .. } => true,
+        UndoRecord::Synced { steps, .. } => steps.iter().any(puts_back),
+        _ => false,
+    }
+}
+
+/// Tells the system that the trash changed ([`Provider::trash_changed`]): once at the end of a
+/// job that [`takes_out`] items, on the job's thread, also after a cancel or a failure, before
+/// which some may have gone. Nothing without a provider of the trash.
+pub(crate) fn tell_changed(ctx: &Ctx<'_>) {
+    if let Ok(provider) = ctx.provider(&ShellPlace::Trash.path()) {
+        provider.trash_changed();
+    }
 }
 
 /// Puts each `(item, to)` back from the trash, as one step under [`ERRORS`] (see

@@ -872,4 +872,10 @@ pub trait Provider: Send + Sync + Debug {
             self.scheme()
         )))
     }
+
+    /// Tells the system that items left the trash this provider shows, so that what shows the
+    /// trash (the desktop of Windows) follows: what a job that took items out of it calls once,
+    /// after the last one. For the shell provider it is `TrashSource::changed`; the default
+    /// implementation does nothing.
+    fn trash_changed(&self) {}
 }

@@ -4,14 +4,19 @@
 
 mod common;
 
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
+
 use common::*;
-use rf_core::{ErrorKind, Os};
+use rf_core::{Error, ErrorKind, Os, Result};
 use rf_jobs::{
-    DefaultLanes, DeleteMethod, DeleteSpec, ErrorPolicy, ExecEnv, JobId, JobKind, JobReport,
-    JobSpec, LaneId, LanePolicy, NonInteractive, Outcome, Resolver, Stage, execute,
+    CreateKind, DefaultLanes, DeleteMethod, DeleteSpec, ErrorPolicy, ExecEnv, JobId, JobKind,
+    JobReport, JobSpec, LaneId, LanePolicy, NonInteractive, Outcome, Resolver, Stage, SyncedBy,
+    TrashedItem, UndoRecord, execute,
 };
 use rf_platform::TrashItem;
-use rf_vfs::Vfs;
+use rf_vfs::{ShellProvider, SystemDrives, TrashSource, Vfs};
 
 fn run_with(spec: &JobSpec, vfs: &Vfs, resolver: &dyn Resolver) -> JobReport {
     execute(
@@ -93,14 +98,14 @@ fn a_trash_record_without_a_stamp_still_undoes_by_its_place() {
     std::fs::create_dir(&bin).unwrap();
     let (original, location) = (dir.path().join("a.txt"), bin.join("a.txt"));
     std::fs::write(&location, "A").unwrap();
-    let uri = |path: &std::path::Path| serde_json::to_string(&v(path).to_uri()).unwrap();
+    let uri = |path: &Path| serde_json::to_string(&v(path).to_uri()).unwrap();
     let old = format!(
         r#"{{"Trashed":{{"items":[{{"original":{},"location":{}}}]}}}}"#,
         uri(&original),
         uri(&location)
     );
-    let record: rf_jobs::UndoRecord = serde_json::from_str(&old).unwrap();
-    let rf_jobs::UndoRecord::Trashed { items } = &record else {
+    let record: UndoRecord = serde_json::from_str(&old).unwrap();
+    let UndoRecord::Trashed { items } = &record else {
         panic!("{record:?}");
     };
     assert_eq!(items[0].stamp, None);
@@ -110,8 +115,8 @@ fn a_trash_record_without_a_stamp_still_undoes_by_its_place() {
     assert_eq!(rep.outcome, Outcome::Completed, "{:?}", rep.failures);
     assert_eq!(std::fs::read_to_string(&original).unwrap(), "A");
 
-    let stamped = rf_jobs::UndoRecord::Trashed {
-        items: vec![rf_jobs::TrashedItem {
+    let stamped = UndoRecord::Trashed {
+        items: vec![TrashedItem {
             original: v(&original),
             location: Some(v(&location)),
             stamp: Some(rf_platform::TrashStamp {
@@ -124,10 +129,7 @@ fn a_trash_record_without_a_stamp_still_undoes_by_its_place() {
     };
     let text = serde_json::to_string(&stamped).unwrap();
     assert!(text.contains("\"stamp\""), "{text}");
-    assert_eq!(
-        serde_json::from_str::<rf_jobs::UndoRecord>(&text).unwrap(),
-        stamped
-    );
+    assert_eq!(serde_json::from_str::<UndoRecord>(&text).unwrap(), stamped);
 }
 
 /// Without a provider of `shell://trash` nothing is done, and each item says so.
@@ -200,22 +202,131 @@ fn only_the_failed_items_of_a_job_on_the_trash_are_tried_again() {
     );
 }
 
+/// A trash that does whatever it is asked, but for an item called `stays.txt`, and notes on which
+/// thread it was told that it changed.
+#[derive(Debug, Default)]
+struct ToldTrash(Mutex<Vec<ThreadId>>);
+
+impl ToldTrash {
+    fn answer(item: &TrashItem) -> Result<()> {
+        if item.name == "stays.txt" {
+            Err(Error::Unsupported("it stays".to_owned()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl TrashSource for ToldTrash {
+    fn list(&self) -> Result<Vec<TrashItem>> {
+        Ok(Vec::new())
+    }
+
+    fn restore(&self, item: &TrashItem, _to: &Path) -> Result<()> {
+        ToldTrash::answer(item)
+    }
+
+    fn delete_forever(&self, item: &TrashItem) -> Result<()> {
+        ToldTrash::answer(item)
+    }
+
+    fn changed(&self) {
+        self.0.lock().unwrap().push(std::thread::current().id());
+    }
+}
+
+/// The system hears that the trash changed once from each job that takes items out of it by
+/// itself, however many, on the job's own thread: also from one that failed on the way, whose
+/// other items are gone. A job that leaves the trash as it is, or sends items there through the
+/// system, which knows then, says nothing.
+#[test]
+fn the_trash_is_told_once_by_each_job_that_takes_items_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let item = |name: &str| TrashItem::at(bin.join(name), false);
+    let back = |name: &str| (item(name), dir.path().join(name));
+    // What an undo of a trash puts back is really there.
+    let (original, location) = (dir.path().join("undone.txt"), bin.join("undone.txt"));
+    std::fs::write(&location, "A").unwrap();
+    let trashed = UndoRecord::Trashed {
+        items: vec![TrashedItem {
+            original: v(&original),
+            location: Some(v(&location)),
+            stamp: None,
+        }],
+    };
+    let made = UndoRecord::Created {
+        path: v(dir.path().join("made")),
+        kind: CreateKind::Dir,
+    };
+    std::fs::create_dir(dir.path().join("made")).unwrap();
+    let in_a_sync = UndoRecord::Synced {
+        items: 1,
+        steps: vec![trashed.clone()],
+        by: SyncedBy::default(),
+    };
+    for (spec, times) in [
+        (
+            JobSpec::DeleteFromTrash {
+                items: vec![item("a.txt"), item("b.txt"), item("c.txt")],
+            },
+            1,
+        ),
+        (
+            JobSpec::DeleteFromTrash {
+                items: vec![item("a.txt"), item("stays.txt")],
+            },
+            1,
+        ),
+        (
+            JobSpec::RestoreFromTrash {
+                items: vec![back("a.txt"), back("b.txt")],
+            },
+            1,
+        ),
+        (JobSpec::Undo(trashed), 1),
+        (JobSpec::Undo(in_a_sync), 1),
+        (JobSpec::Undo(made), 0),
+        (
+            JobSpec::Create {
+                parent: v(dir.path()),
+                name: "new".into(),
+                kind: CreateKind::Dir,
+            },
+            0,
+        ),
+    ] {
+        let trash = Arc::new(ToldTrash::default());
+        let mut vfs = Vfs::with_local();
+        vfs.register(Arc::new(ShellProvider::with_sources(
+            trash.clone(),
+            Arc::new(SystemDrives),
+        )));
+        let job = std::thread::scope(|scope| {
+            let job = scope.spawn(|| {
+                run_with(&spec, &vfs, &NonInteractive);
+                std::thread::current().id()
+            });
+            job.join().unwrap()
+        });
+        assert_eq!(*trash.0.lock().unwrap(), vec![job; times], "{spec:?}");
+    }
+}
+
 /// A freedesktop trash in a temporary folder, the local disk whose trash it is, and the trash as
 /// `shell://trash`.
 #[cfg(unix)]
 mod in_a_trash_of_its_own {
-    use std::path::{Path, PathBuf};
-    use std::sync::Arc;
+    use std::path::PathBuf;
     use std::sync::mpsc::Receiver;
     use std::time::Duration;
 
     use rf_jobs::testkit::{Fault, FaultyProvider, ScriptedResolver, wait_finished};
     use rf_jobs::{
         ConflictAction, ConflictAnswer, EngineConfig, FailureReason, JobEngine, JobEvent,
-        TrashedItem, UndoRecord,
     };
     use rf_platform::FreedesktopTrash;
-    use rf_vfs::{ShellProvider, SystemDrives};
 
     use super::*;
 

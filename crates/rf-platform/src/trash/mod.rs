@@ -390,6 +390,18 @@ pub fn delete_forever(item: &TrashItem) -> Result<()> {
     imp::delete_forever(item)
 }
 
+/// Tells the system that items left the trash through the calls here, which the shell does not
+/// see: on Windows the desktop's recycle bin then shows whether it holds anything
+/// (`SHUpdateRecycleBinIcon`). Nothing elsewhere: Finder and the desktops of Linux watch the
+/// folders of their trash. Items sent to the trash need no such call, as the shell sends them.
+///
+/// It asks the shell, which may look at every bin: once after all the items of a job, never on
+/// the UI thread.
+pub fn refresh_icon() {
+    #[cfg(windows)]
+    imp::refresh_icon();
+}
+
 /// What marks the error of an item that is not the one that was listed (see
 /// [`is_changed_since_listed`]).
 #[derive(Debug)]

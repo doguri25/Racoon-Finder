@@ -22,10 +22,12 @@ use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{Bool, ProtocolObject};
 use objc2::{AllocAnyThread, MainThreadMarker, define_class, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSWindowDidExitFullScreenNotification,
+    NSApplication, NSApplicationActivationPolicy, NSColor, NSColorSpace,
+    NSWindowDidExitFullScreenNotification, NSWorkspace,
 };
 use objc2_foundation::{
-    NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSString,
+    NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol,
+    NSProcessInfo, NSString,
 };
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
@@ -34,6 +36,7 @@ use objc2_user_notifications::{
 };
 
 use super::ASK_WAIT;
+use super::signals::color_of;
 
 /// An icon of the menu bar.
 pub const TRAY: bool = true;
@@ -252,8 +255,31 @@ impl Drop for FullScreenEnd {
 /// Whether 손쉬운 사용 ▸ 디스플레이 ▸ 대비 증가 is on.
 pub fn high_contrast() -> bool {
     // In a pool of its own, as `notify`: it may be asked from a thread without one.
+    autoreleasepool(|_| NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast())
+}
+
+/// Whether 손쉬운 사용 ▸ 동작 ▸ 동작 줄이기 is on.
+pub fn reduced_motion() -> bool {
+    autoreleasepool(|_| NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion())
+}
+
+/// Whether 배터리 ▸ 저전력 모드 is on.
+pub fn saves_power() -> bool {
+    autoreleasepool(|_| NSProcessInfo::processInfo().isLowPowerModeEnabled())
+}
+
+/// The accent color of 화면 모드, in sRGB: the system may give it in another space.
+pub fn accent_color() -> Option<[u8; 3]> {
     autoreleasepool(|_| {
-        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast()
+        let accent =
+            NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+        // A color of a wider space may come out a little past the ends of this one.
+        let channels = [
+            accent.redComponent(),
+            accent.greenComponent(),
+            accent.blueComponent(),
+        ];
+        color_of(channels.map(|channel| channel.clamp(0.0, 1.0)))
     })
 }
 

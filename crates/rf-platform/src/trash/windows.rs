@@ -1,6 +1,6 @@
 #![allow(
     unsafe_code,
-    reason = "IFileOperation COM, the user's SID and the drive types"
+    reason = "IFileOperation COM, the user's SID, the drive types and the bin's icon"
 )]
 
 //! The Windows recycle bin through the shell's `IFileOperation`, and the bin as a place: its
@@ -424,6 +424,17 @@ pub fn delete_forever(item: &TrashItem) -> Result<()> {
     super::remove_tree(&extended).map_err(|e| io_error("delete_forever", &item.location, e))?;
     super::remove_recycle_record(&location);
     Ok(())
+}
+
+// The `windows` crate has no binding of it. Its C signature is `void SHUpdateRecycleBinIcon(void)`
+// (`shellapi.h`), and shell32.dll exports it by that name.
+windows_core::link!("shell32.dll" "system" fn SHUpdateRecycleBinIcon());
+
+/// Has the shell look at the bins again and draw the desktop's recycle bin as full or empty: the
+/// items here are deleted and put back one by one, which the shell is not told of.
+pub fn refresh_icon() {
+    // SAFETY: the function takes nothing and gives nothing back, and may be called on any thread.
+    unsafe { SHUpdateRecycleBinIcon() };
 }
 
 /// The progress sink, in a module of its own because the `implement` macro writes code that

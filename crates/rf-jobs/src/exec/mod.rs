@@ -262,6 +262,9 @@ fn run(ctx: &mut Ctx<'_>, spec: &JobSpec) {
         JobSpec::RestoreFromTrash { items } => trash::run_restore(ctx, items),
         JobSpec::DeleteFromTrash { items } => trash::run_delete(ctx, items),
     }
+    if trash::takes_out(spec) {
+        trash::tell_changed(ctx);
+    }
 }
 
 /// The text of a panic payload: the message of `panic!` with a `&str` or a `String`.

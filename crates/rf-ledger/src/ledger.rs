@@ -477,6 +477,11 @@ impl Ledger {
         Ok(ApplyOutcome::Recorded(id))
     }
 
+    /// The number of the next entry. It grows with each entry, also with one that is gone again.
+    pub fn next_id(&self) -> EntryId {
+        EntryId(self.next_id)
+    }
+
     /// Records `change` for `group` as made with nothing there before, when the system holds it
     /// and the ledger does not know: what the app left there itself before its data folder was
     /// deleted, or what another program gave back to it. Only the caller can tell the app's own

@@ -119,6 +119,10 @@ pub trait TrashSource: Send + Sync + fmt::Debug {
     fn restore(&self, item: &TrashItem, to: &Path) -> Result<()>;
     /// Deletes `item` for good (see `rf_platform::trash::delete_forever`).
     fn delete_forever(&self, item: &TrashItem) -> Result<()>;
+    /// Tells the system that the trash changed, so that what shows it (the desktop) follows (see
+    /// `rf_platform::trash::refresh_icon`). A job calls it once, after its last item. Nothing for
+    /// a trash that the system does not show.
+    fn changed(&self) {}
 }
 
 /// The system trash of `rf_platform::trash`.
@@ -136,6 +140,10 @@ impl TrashSource for SystemTrash {
 
     fn delete_forever(&self, item: &TrashItem) -> Result<()> {
         rf_platform::trash::delete_forever(item)
+    }
+
+    fn changed(&self) {
+        rf_platform::trash::refresh_icon();
     }
 }
 
@@ -436,6 +444,10 @@ impl Provider for ShellProvider {
     fn trash_items(&self) -> Result<Vec<TrashItem>> {
         self.trash.list()
     }
+
+    fn trash_changed(&self) {
+        self.trash.changed();
+    }
 }
 
 #[cfg(test)]
@@ -453,6 +465,7 @@ mod tests {
     enum Asked {
         Restore(PathBuf, PathBuf),
         DeleteForever(PathBuf),
+        Changed,
     }
 
     /// A trash that lists the items it was given and notes what it is asked.
@@ -479,6 +492,9 @@ mod tests {
         fn delete_forever(&self, item: &TrashItem) -> Result<()> {
             self.note(Asked::DeleteForever(item.location.clone()));
             Ok(())
+        }
+        fn changed(&self) {
+            self.note(Asked::Changed);
         }
     }
 
@@ -686,6 +702,13 @@ mod tests {
                 Asked::DeleteForever(a.location.clone()),
             ]
         );
+    }
+
+    #[test]
+    fn the_trash_is_told_that_it_changed() {
+        let (trash, shell) = provider(vec![item("a.txt", false)]);
+        shell.trash_changed();
+        assert_eq!(*trash.asked.lock().unwrap(), [Asked::Changed]);
     }
 
     #[test]

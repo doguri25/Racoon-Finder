@@ -35,6 +35,29 @@
 //! D-Bus or a file to read: not looked at). It reads a setting and returns at once: the UI thread
 //! may call it, as the window starts and as the system's colors change, never per frame.
 //!
+//! What the light behind the panes and the accent color follow is the system's too:
+//!
+//! - [`reduced_motion()`], whether it asks apps to move less: on Windows 애니메이션 효과 turned off
+//!   (`SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION)`), on macOS 동작 줄이기
+//!   (`NSWorkspace.accessibilityDisplayShouldReduceMotion`), on Linux the settings portal
+//!   (`org.freedesktop.appearance` `reduced-motion` on, or GNOME's `enable-animations` off);
+//! - [`saves_power()`], whether it saves power now: Windows' battery saver
+//!   (`GetSystemPowerStatus`), macOS' 저전력 모드 (`NSProcessInfo.isLowPowerModeEnabled`), on Linux
+//!   the `power-saver` profile of the daemon of the power profiles;
+//! - [`accent_color()`]: on Windows `AccentColor` of the user's `DWM` key in the registry, on macOS
+//!   `NSColor.controlAccentColor`, on Linux the portal's `accent-color`.
+//!
+//! On Windows and macOS these read a setting and return at once. **On Linux they ask over D-Bus and
+//! may wait, each a second at most**, so they are for a worker thread on every system, never for the
+//! UI thread: as the window starts and as it comes to the front. When there is no answer in that
+//! time they give the last one there was, so that a busy desktop changes nothing of what the window
+//! shows. Before the first answer that is `false` or `None`, and nothing tells it from a real one.
+//! The desktop may need longer than a second to answer at first, right after sign-in above all: who
+//! asks as the app starts should ask once more some seconds later.
+//!
+//! The other way round, [`color_title_bar()`] has the system draw a window's title bar in the
+//! theme's colors (Windows 11).
+//!
 //! On macOS the app has a menu bar too, whose first menu is the app's ([`AppMenu`]): what it says of
 //! itself, the services, hiding and quitting. The menu that Slint makes for each window has these in
 //! English alone. And the system asks an app to quit in one way for ⌘Q, that menu, the Dock and
@@ -46,6 +69,8 @@ use std::time::Duration;
 use rf_core::InstallMode;
 use rf_core::identity::AUMID;
 
+use crate::shell::Owner;
+
 #[cfg(target_os = "macos")]
 use self::macos as imp;
 #[cfg(not(target_os = "macos"))]
@@ -53,8 +78,11 @@ use self::xdg_or_toast as imp;
 
 #[cfg(target_os = "macos")]
 mod app_menu;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+mod signals;
 #[cfg(windows)]
 mod taskbar;
 #[cfg(windows)]
@@ -297,6 +325,90 @@ pub fn high_contrast() -> bool {
     }
 }
 
+/// Whether the system asks apps to move less (see the module). `false` where it cannot tell. For a
+/// worker thread: on Linux it waits for the desktop's answer, a second at most, and gives the last
+/// one when that is not enough.
+pub fn reduced_motion() -> bool {
+    #[cfg(windows)]
+    {
+        windows::reduced_motion()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::reduced_motion()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::reduced_motion()
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        false
+    }
+}
+
+/// Whether the system saves power now, as the user or a low battery has it do (see the module):
+/// not whether it runs on its battery. `false` where it cannot tell. For a worker thread, as
+/// [`reduced_motion()`].
+pub fn saves_power() -> bool {
+    #[cfg(windows)]
+    {
+        windows::saves_power()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::saves_power()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::saves_power()
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        false
+    }
+}
+
+/// The system's accent color, as the red, green and blue of sRGB; `None` where it has none or
+/// cannot tell.
+///
+/// For a worker thread, as [`reduced_motion()`]. Any thread may ask on macOS too: `NSColor` is not
+/// bound to the main one. Its accent color has a shade for light windows and one for dark ones,
+/// and gives that of the appearance the asking thread draws in, which on a worker need not be the
+/// window's: the caller sees to the contrast in any case.
+pub fn accent_color() -> Option<[u8; 3]> {
+    #[cfg(windows)]
+    {
+        windows::accent_color()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::accent_color()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::accent_color()
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// Has the system draw the title bar of `window` on `background` and its title in `text`, each the
+/// red, green and blue of sRGB; `None` gives that one back to the system. It stays so until the
+/// next call, for as long as the window lives.
+///
+/// Windows 11 alone. An older Windows has no such colors and leaves the title bar as it is, and so
+/// does every other system; no window ([`Owner::NONE`]) is none to color. Quick, and for the thread
+/// of the window.
+pub fn color_title_bar(window: Owner, background: Option<[u8; 3]>, text: Option<[u8; 3]>) {
+    #[cfg(windows)]
+    windows::color_title_bar(window, background, text);
+    #[cfg(not(windows))]
+    let _ = (window, background, text);
+}
+
 /// Whether the GTK theme `theme` (as `GTK_THEME` gives it, perhaps with `:dark` after it) is
 /// one of high contrast: GTK's `HighContrast` and `HighContrastInverse`, libadwaita's
 /// `Adwaita-hc`, and the like.
@@ -351,6 +463,22 @@ mod tests {
             first,
             std::env::var("GTK_THEME").is_ok_and(|theme| names_high_contrast(&theme))
         );
+    }
+
+    #[test]
+    fn the_signals_for_the_light_can_be_read() {
+        // What they say depends on the system (the runner's desktop, or none at all on Linux);
+        // they answer without panicking, and the same twice while nothing changes them. Not so
+        // the desktop of Linux, whose first answer may come too late for who asked first.
+        let first = (reduced_motion(), saves_power(), accent_color());
+        let again = (reduced_motion(), saves_power(), accent_color());
+        assert!(cfg!(target_os = "linux") || first == again, "{first:?}");
+    }
+
+    #[test]
+    fn no_window_has_no_title_bar_to_color() {
+        color_title_bar(Owner::NONE, Some([1, 2, 3]), None);
+        color_title_bar(Owner::NONE, None, None);
     }
 
     /// The version of Slint whose tray icon the Windows code (`taskbar.rs`) knows.

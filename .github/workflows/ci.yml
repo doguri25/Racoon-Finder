@@ -48,7 +48,7 @@ jobs:
               "$codename" "$codename" "$codename" | sudo tee /etc/apt/sources.list.d/ubuntu-archive.sources > /dev/null
           fi
           sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0 dbus-daemon
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -66,6 +66,12 @@ jobs:
         # A clipboard owner that hangs cannot take the job's time.
         timeout-minutes: 5
         run: cargo test -p rf-platform --test clipboard --locked -- --ignored --test-threads=1
+      # The settings portal and the daemon of the power profiles, played by the tests on a bus of their own.
+      - name: what a Linux desktop says over D-Bus
+        if: runner.os == 'Linux'
+        # A bus that hangs cannot take the job's time.
+        timeout-minutes: 5
+        run: cargo test -p rf-platform --lib --locked desktop::linux -- --ignored
       # A test binary that crashes on macOS leaves a report with the faulting thread's backtrace.
       - name: upload macOS crash reports
         if: failure() && runner.os == 'macOS'

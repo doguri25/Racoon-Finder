@@ -1677,6 +1677,10 @@ impl Provider for FaultyProvider {
         self.inner.trash_items()
     }
 
+    fn trash_changed(&self) {
+        self.inner.trash_changed();
+    }
+
     fn data_ranges(&self, path: &VPath) -> Result<Option<Vec<Range<u64>>>> {
         self.inner.data_ranges(path)
     }
