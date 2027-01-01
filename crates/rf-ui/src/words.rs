@@ -61,6 +61,7 @@ use crate::state::pdf_viewer::{self, NoDocument};
 use crate::state::photo::{Loaded, NoPhoto};
 use crate::state::text_viewer::{FileFacts, NoText, Note};
 use crate::state::{ClipboardFailure, Column};
+use crate::stickers::file::News;
 use crate::theme::ThemeError;
 use crate::update::NoInstall;
 use rf_search::{MAX_FOUND, MAX_PATTERN_CHARS, PatternError};
@@ -1117,6 +1118,22 @@ pub fn collections_unreadable() -> &'static str {
 /// `backup`.
 pub fn collections_backed_up(backup: &std::path::Path) -> String {
     t("collections-backed-up", &[("path", shown_path(backup))])
+}
+
+/// The notice when the labels and tags could not be written.
+pub fn labels_not_saved() -> &'static str {
+    t_static("labels-not-saved")
+}
+
+/// What the start tells of the file of the labels and tags.
+pub fn labels_news(news: &News) -> String {
+    match news {
+        News::Unreadable => t_static("labels-unreadable").to_owned(),
+        News::Newer => t_static("labels-newer").to_owned(),
+        News::Damaged(copy) => t("labels-damaged", &[("path", shown_path(copy))]),
+        News::Older(Some(copy)) => t("labels-older-copied", &[("path", shown_path(copy))]),
+        News::Older(None) => t_static("labels-older").to_owned(),
+    }
 }
 
 /// Why a job refused an item, or part of one: one sentence for each rule of the jobs, or for

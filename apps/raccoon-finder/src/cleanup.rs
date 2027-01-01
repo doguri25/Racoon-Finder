@@ -6,9 +6,10 @@
 //!   ([`crate::earlier`]), which is all it changes.
 //! - `--cleanup` asks a running app to end (a `quit.request` file beside its instance lock,
 //!   [`rf_ui::instance::ask_to_quit`]) and waits up to [`QUIT_WAIT`] for the lock to be free;
-//!   copies `settings.toml` to the `--backup-settings` file if asked to, and the collections to one
-//!   beside it ([`removal::backups`]); then [`rf_ledger::run_cleanup`] puts every recorded system change back and deletes what
-//!   [`rf_core::AppPaths::owned_paths`] names, and nothing else.
+//!   copies `settings.toml` to the `--backup-settings` file if asked to, and the collections and the
+//!   labels and tags to files beside it ([`removal::backups`]); then [`rf_ledger::run_cleanup`] puts
+//!   every recorded system change back and deletes what [`rf_core::AppPaths::owned_paths`] names, and
+//!   nothing else.
 //! - A portable install has no uninstaller and is not touched: deleting its folder is the
 //!   removal.
 //!
@@ -102,8 +103,8 @@ pub fn parse(args: &[OsString]) -> Result<Option<Command>, Usage> {
 /// One step of a clean removal, in the order it runs ([`plan_with_backup`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// Copy the settings file `from`, or that of the collections, to `to` (a name taken gets `-2`, `-3`, … before its
-    /// extension).
+    /// Copy the settings file `from`, or that of the collections or of the labels and tags, to `to` (a
+    /// name taken gets `-2`, `-3`, … before its extension).
     BackupSettings { from: PathBuf, to: PathBuf },
     /// A step of [`rf_ledger::plan_cleanup`].
     Ledger(CleanupAction),
@@ -296,8 +297,9 @@ mod tests {
 
     use rf_core::{BaseDirs, Os};
     use rf_ledger::FakeBackend;
+    use rf_ui::config_file::ConfigFile;
     use rf_ui::removal::back_up;
-    use rf_ui::settings;
+    use rf_ui::{settings, stickers};
 
     use super::*;
 
@@ -498,6 +500,9 @@ mod tests {
         assert_eq!(text(&out), "포터블 설치는 폴더를 지우면 됩니다.\n");
     }
 
+    /// The files of the labels and tags, in the data folder.
+    const LABELS: [ConfigFile; 2] = [stickers::file::FILE, stickers::file::OLD];
+
     /// The preferences file some systems keep (macOS): `ensure_dirs` does not make it.
     fn make_preferences(paths: &AppPaths) {
         if let Some(file) = paths.preferences_file() {
@@ -524,6 +529,9 @@ mod tests {
         .expect("a thumbnail");
         std::fs::write(paths.log_dir().join("job.log"), b"log").expect("a log");
         std::fs::write(paths.data_dir().join("journal"), b"journal").expect("a journal");
+        for labels in LABELS {
+            std::fs::write(labels.path(paths.data_dir()), b"{}").expect("labels");
+        }
         std::fs::write(
             paths
                 .temp_dir()
@@ -573,6 +581,9 @@ mod tests {
             assert!(!owned.exists(), "{owned:?} is deleted");
         }
         assert!(!paths.cache_dir().join("thumbs").exists());
+        for labels in LABELS {
+            assert!(!labels.path(paths.data_dir()).exists(), "{}", labels.name);
+        }
         assert!(
             !paths
                 .temp_dir()
@@ -583,7 +594,7 @@ mod tests {
         for file in &kept {
             assert_eq!(std::fs::read(file).expect("kept"), b"keep", "{file:?}");
         }
-        // Exactly one backup file appeared, with the settings in it.
+        // The backup appeared, with the settings in it and the labels beside it, and nothing else.
         assert_eq!(
             std::fs::read_to_string(&to).expect("backup"),
             "theme = \"dark\"\n"
@@ -603,7 +614,10 @@ mod tests {
             .filter(|name| name.contains("settings-backup"))
             .collect();
         backups.sort();
-        assert_eq!(backups, ["settings-backup.toml"]);
+        assert_eq!(
+            backups,
+            ["settings-backup-labels.jsonl", "settings-backup.toml"]
+        );
         assert!(
             text(&out).ends_with("정리를 마쳤습니다.\n"),
             "{}",

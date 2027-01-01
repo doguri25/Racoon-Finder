@@ -177,6 +177,7 @@ mod requests;
 mod resident;
 mod sorter;
 mod spring;
+pub mod stickers;
 mod system_menu;
 #[doc(hidden)]
 pub mod testkit;
@@ -217,6 +218,8 @@ use properties::{Hasher, Measurer};
 pub use requests::serve_requests;
 use sorter::Sorter;
 use spring::Spring;
+use stickers::KeptStickers;
+pub use stickers::LastStickers;
 use text::TextPlace;
 use thumber::Thumber;
 use told::FactsReader;
@@ -435,6 +438,7 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
     let (collections, collections_backup) = KeptCollections::of(collections, &saver);
     let mut shared = Shared::new(jobs, files, settings.clone(), saver);
     shared.collections = Rc::new(collections);
+    shared.stickers = Rc::new(KeptStickers::new(paths.data_dir().to_owned()));
     winx::set_run(
         winx_offer,
         Rc::clone(&shared.settings),
@@ -496,6 +500,8 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
     windows::post_active(Controller::check_resident_at_start);
     // The setting of the file viewer follows what is in place (MACX-01).
     windows::post_active(Controller::check_viewer_at_start);
+    // The labels and tags come after the window shows, however many there are.
+    windows::post_active(Controller::read_stickers);
     find_places_for(ids);
     id
 }
@@ -755,6 +761,11 @@ pub fn final_collections() -> Option<LastCollections> {
     with(windows::active()?, |c| c.collections.last()).flatten()
 }
 
+/// The labels and tags to write as the app ends, when this run changed them.
+pub fn final_stickers() -> Option<LastStickers> {
+    with(windows::active()?, |c| c.stickers.end()).flatten()
+}
+
 /// How long the app's end waits for the clipboard to be emptied of a cut cancelled with Esc
 /// that it may still hold ([`AppState::cut_left_on_clipboard`]).
 pub const CLEAR_AT_END: Duration = Duration::from_millis(500);
@@ -779,8 +790,8 @@ const PRINT_WAIT: Duration = Duration::from_secs(20);
 
 /// What the app's end does on a worker, after the windows' part ([`End`]): the cancelled cuts
 /// the clipboard may still hold are emptied (waiting [`CLEAR_AT_END`] at most for them all; one
-/// that stays is noted in the log), `last`, the text of the settings, and the collections are
-/// written (waiting [`FINAL_SAVE_WAIT`] at most for both), the update's check or download, told to stop, ends (waiting
+/// that stays is noted in the log), `last`, the text of the settings, the collections, and the labels
+/// and tags are written (waiting [`FINAL_SAVE_WAIT`] at most for them all), the update's check or download, told to stop, ends (waiting
 /// [`update::STOP_WAIT`] at most: curl does not outlive the app, nor what it wrote), then the
 /// engine shuts down and the jobs' questions are released ([`Jobs::close_down`]), the copies made
 /// of files in archives to open them are deleted ([`Files::delete_copies`]), and the last
@@ -794,6 +805,7 @@ fn end_work(end: End) {
         notifier,
         last,
         collections,
+        stickers,
         cleared,
         update,
         files,
@@ -815,6 +827,9 @@ fn end_work(end: End) {
     }
     if let Some(collections) = collections {
         collections.save_within(until.saturating_duration_since(Instant::now()));
+    }
+    if let Some(stickers) = stickers {
+        stickers.save_within(until.saturating_duration_since(Instant::now()));
     }
     update.wait(update::STOP_WAIT);
     jobs.close_down(QUIT_TIMEOUT);
@@ -869,6 +884,8 @@ struct End {
     last: Option<String>,
     /// The collections, when this run changed them.
     collections: Option<LastCollections>,
+    /// The labels and tags, when this run changed them.
+    stickers: Option<LastStickers>,
     /// The answers of the clipboard's workers to the emptying of the cancelled cuts, one for
     /// each window that had one due.
     cleared: Vec<Receiver<Result<bool, ClipboardFailure>>>,
@@ -926,6 +943,13 @@ fn menu_choice_shift(os: Os, live: bool, heard: bool) -> bool {
 /// change whether an undo may start, and so the button of the first row.
 fn redraws_history(event: &JobEvent) -> bool {
     !matches!(event, JobEvent::Progress { .. })
+}
+
+/// Rows that `set` gives to the window; none yet.
+fn rows_shown<T: Clone + 'static>(set: impl FnOnce(ModelRc<T>)) -> Rc<VecModel<T>> {
+    let rows = Rc::new(VecModel::default());
+    set(ModelRc::from(Rc::clone(&rows)));
+    rows
 }
 
 /// Gives the window the payloads of the drags it starts with: a drag only begins on a press whose
@@ -2494,6 +2518,8 @@ pub struct Controller {
     save_failure_told: Rc<Cell<bool>>,
     /// The collections, and what writes them.
     collections: Rc<KeptCollections>,
+    /// The labels and tags, and what reads and writes them.
+    stickers: Rc<KeptStickers>,
     /// The disks that are being ejected: the state reads them too.
     ejects: Ejects,
     /// The row of the sidebar that its menu opened for last.
@@ -2631,6 +2657,7 @@ struct Shared {
     save_timer: Rc<slint::Timer>,
     save_failure_told: Rc<Cell<bool>>,
     collections: Rc<KeptCollections>,
+    stickers: Rc<KeptStickers>,
     /// The disks that are being ejected.
     ejects: Ejects,
     notifier: OsNotifier,
@@ -2682,6 +2709,10 @@ impl Shared {
                 Collections::default(),
                 saver.writable(),
                 &saver,
+            )),
+            stickers: Rc::new(KeptStickers::empty(
+                saver.config_dir().to_owned(),
+                saver.writable(),
             )),
             saver,
             save_timer: Rc::new(slint::Timer::default()),
@@ -2770,10 +2801,8 @@ impl Controller {
     ) -> Controller {
         let panel = PanelPlace::new(Rc::clone(&shared.job_kept));
         window.take_models(&panel);
-        let open_with_apps = Rc::new(VecModel::default());
-        window.set_open_with_apps(ModelRc::from(Rc::clone(&open_with_apps)));
-        let visit_rows = Rc::new(VecModel::default());
-        window.set_visit_entries(ModelRc::from(Rc::clone(&visit_rows)));
+        let open_with_apps = rows_shown(|rows| window.set_open_with_apps(rows));
+        let visit_rows = rows_shown(|rows| window.set_visit_entries(rows));
         set_first_drag_payloads(window);
         let icons = Iconer::new(shared.icons, shared.icon_source);
         let look = shared.settings.borrow().look();
@@ -2814,6 +2843,7 @@ impl Controller {
             save_timer: shared.save_timer,
             save_failure_told: shared.save_failure_told,
             collections: shared.collections,
+            stickers: shared.stickers,
             ejects: shared.ejects,
             shown_drag: Cell::new(0),
             shown_links: Cell::new(LinkFacts::default()),
@@ -2880,6 +2910,7 @@ impl Controller {
             save_timer: Rc::clone(&self.save_timer),
             save_failure_told: Rc::clone(&self.save_failure_told),
             collections: Rc::clone(&self.collections),
+            stickers: Rc::clone(&self.stickers),
             ejects: self.ejects.clone(),
             notifier: self.notifier.clone(),
             tray: Rc::clone(&self.tray),
@@ -3155,6 +3186,7 @@ impl Controller {
             notifier: self.notifier.clone(),
             last,
             collections: self.collections.last(),
+            stickers: self.stickers.end(),
             cleared,
             update,
             files: self.files.clone(),
@@ -6448,6 +6480,14 @@ mod tests {
         let collections = KeptCollections::new(Collections::default(), true, &saver);
         assert!(collections.last().is_none(), "nothing changed");
         collections.change(Arc::default());
+        // Labels whose file was not read before the app ends.
+        let data = dir.path().join("data");
+        let stickers = Rc::new(KeptStickers::new(data.clone()));
+        stickers.change(|all| {
+            let mut names = [const { None }; 7];
+            names[0] = Some("중요".to_owned());
+            all.name_labels(names);
+        });
         // A notification on its way to the system.
         let (sent, shown) = std::sync::mpsc::channel();
         let notifier = OsNotifier::new(move |title, _| {
@@ -6475,6 +6515,7 @@ mod tests {
             notifier: notifier.clone(),
             last: Some("theme = \"dark\"\n".to_owned()),
             collections: collections.last(),
+            stickers: stickers.end(),
             cleared: vec![cleared],
             update: update::Stopping::default(),
             files: files.clone(),
@@ -6492,6 +6533,9 @@ mod tests {
             "theme = \"dark\"\n"
         );
         assert!(crate::collections::FILE.path(&config).is_file());
+        let labels = crate::stickers::file::load(&data).stickers;
+        let red = crate::stickers::Label::Red;
+        assert_eq!(labels.label_name(red), Some("중요"));
         // Without a text to write (taken by an end before), and with a clipboard that never
         // answers two windows' cuts, it waits a moment for the clipboard and ends the engine.
         let (_never, unanswered) = std::sync::mpsc::channel();
@@ -6503,6 +6547,7 @@ mod tests {
             notifier,
             last: None,
             collections: None,
+            stickers: None,
             cleared: vec![unanswered, unanswered_too],
             update: update::Stopping::default(),
             files,

@@ -84,6 +84,17 @@ settings-unreadable = Couldn't read the settings file, so the app started with t
 # $path: where the settings file was moved to.
 settings-backed-up = The settings file couldn't be read, so it was set aside and the app started with the defaults: { $path }
 
+## The file of the labels and tags
+
+labels-not-saved = Couldn't save the labels and tags, so what was changed now may not come back next time
+labels-unreadable = The file of the labels and tags can't be read or copied, so changes to them won't be saved this time
+labels-newer = A newer version of the app saved the file of the labels and tags, so this version neither reads nor saves it
+# $path: where the damaged file was copied to.
+labels-damaged = The file of the labels and tags is damaged, so the app took what it could read and kept the file as it was: { $path }
+# Nothing could be read of the file, so what it was before the last day it was saved on was read.
+labels-older = The file of the labels and tags is missing, so the app started with an older copy
+labels-older-copied = The file of the labels and tags can't be read, so the app started with an older copy and kept the file as it was: { $path }
+
 ## Replacing File Explorer (Windows): turned on and off in the settings and by --winx on|off
 
 winx-on = Folders now open in this app instead of File Explorer. Hold the escape key while opening one to use File Explorer this once

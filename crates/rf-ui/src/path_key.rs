@@ -8,7 +8,7 @@
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::iter::successors;
-use std::path::{MAIN_SEPARATOR, Path};
+use std::path::{Component, MAIN_SEPARATOR, Path};
 
 use rf_core::{Os, VPath};
 use rf_vfs::{NameFolding, name_text};
@@ -46,6 +46,35 @@ pub(crate) fn with_holders(path: &VPath) -> impl Iterator<Item = VPath> + use<> 
     successors(Some(path.clone()), |path| {
         path.parent().or_else(|| path.holder())
     })
+}
+
+/// What a folder is found by among others of one disk: its names as [`path_key`] has them, with a `/`
+/// between two, and nothing for a root. All that is below it starts with its key and a `/`.
+pub(crate) fn way_key(way: &Path) -> String {
+    let mut key = String::with_capacity(way.as_os_str().len());
+    for part in way.components() {
+        let name = match part {
+            Component::Normal(name) => name,
+            Component::Prefix(prefix) => prefix.as_os_str(),
+            Component::RootDir | Component::CurDir | Component::ParentDir => continue,
+        };
+        if !key.is_empty() {
+            key.push('/');
+        }
+        if let Some(text) = name.to_str() {
+            key.push_str(&folded(text));
+        } else {
+            // No name that is text has a NUL, so none has this key.
+            key.push('\0');
+            for byte in name.as_encoded_bytes() {
+                key.extend(
+                    [byte >> 4, byte & 15]
+                        .map(|half| char::from(b"0123456789abcdef"[usize::from(half)])),
+                );
+            }
+        }
+    }
+    key
 }
 
 fn text(path: &VPath) -> Option<&str> {
@@ -109,10 +138,30 @@ mod tests {
         assert!(any_holder(&inside, |key| key == path_key(&at("a"))));
     }
 
+    #[test]
+    fn the_key_of_a_way_is_that_of_its_names() {
+        let folding = NameFolding::of(Os::CURRENT);
+        let way = Path::new("Ab").join("c d");
+        assert_eq!(way_key(Path::new("")), "");
+        assert_eq!(way_key(&way).split('/').count(), 2);
+        assert_eq!(
+            way_key(&way) == way_key(&Path::new("aB").join("C D")),
+            folding.ignores_case()
+        );
+        // A root has no name of its own, or that of its drive alone, and what is below it has that first.
+        let below = std::env::temp_dir();
+        let root = below.ancestors().last().expect("a root");
+        assert!(!way_key(root).contains('/'));
+        assert!(way_key(&below).starts_with(&way_key(root)));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_name_that_is_no_text_is_told_from_others() {
         use std::os::unix::ffi::OsStrExt as _;
+        let way = |name: &[u8]| way_key(Path::new(OsStr::from_bytes(name)));
+        assert_ne!(way(b"\xff"), way(b"\xfe"));
+        assert!(way(b"a/\xff").starts_with("a/"));
         let named = |name: &[u8]| {
             VPath::local(
                 at("a")

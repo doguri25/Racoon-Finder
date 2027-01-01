@@ -52,6 +52,7 @@ pub mod search;
 pub mod selection;
 pub mod settings;
 pub mod state;
+pub mod stickers;
 pub mod text;
 pub mod theme;
 pub mod thumbs;
@@ -288,7 +289,7 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     // `None` when the end through the close button has taken them already: every window's
     // place and tabs, from the window active last of those that show their folders.
     let last = controller::final_settings();
-    let kept = controller::final_collections();
+    let kept = Kept::last();
     // Stops the listings and the watches before the windows go.
     drop(requests);
     controller::end();
@@ -390,24 +391,52 @@ impl slint::winit_030::CustomApplicationHandler for LoopHooks {
     }
 }
 
+/// What the app keeps besides the settings, when this run changed it and it is not written yet.
+#[derive(Clone)]
+struct Kept {
+    collections: Option<controller::LastCollections>,
+    stickers: Option<controller::LastStickers>,
+}
+
+impl Kept {
+    /// What the end through the close button has not taken.
+    fn last() -> Kept {
+        Kept {
+            collections: controller::final_collections(),
+            stickers: controller::final_stickers(),
+        }
+    }
+
+    fn is_some(&self) -> bool {
+        self.collections.is_some() || self.stickers.is_some()
+    }
+
+    /// Writes it, and waits up to `wait` for each. Blocks.
+    fn save_within(self, wait: Duration) {
+        if let Some(collections) = self.collections {
+            collections.save_within(wait);
+        }
+        if let Some(stickers) = self.stickers {
+            stickers.save_within(wait);
+        }
+    }
+}
+
 /// The end of the app after the event loop, when the close button did not end it: `last`, the
-/// text of the settings, and `kept`, the collections when they changed, are written (waiting
-/// [`controller::FINAL_SAVE_WAIT`] at most for each), then the
-/// engine shuts down, unless it has, and the copies `files` made to open files of archives are
-/// deleted. Blocks.
+/// text of the settings, and what is `kept` besides them, are written (waiting
+/// [`controller::FINAL_SAVE_WAIT`] at most for each), then the engine shuts down, unless it has,
+/// and the copies `files` made to open files of archives are deleted. Blocks.
 fn finish(
     jobs: &jobs::Jobs,
     saver: &config_file::Saver,
     last: Option<String>,
-    kept: Option<controller::LastCollections>,
+    kept: Kept,
     files: &files::Files,
 ) {
     if let Some(text) = last {
         let _ = saver.save_within(text, controller::FINAL_SAVE_WAIT);
     }
-    if let Some(kept) = kept {
-        kept.save_within(controller::FINAL_SAVE_WAIT);
-    }
+    kept.save_within(controller::FINAL_SAVE_WAIT);
     if !jobs.is_closed() {
         jobs.close_down(jobs::QUIT_TIMEOUT);
     }

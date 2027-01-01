@@ -1,5 +1,6 @@
 //! A small file of the app's config folder: `settings.toml` ([`crate::settings`]) and
-//! `collections.toml` ([`crate::collections`]). It is read whole, written atomically (to a temporary
+//! `collections.toml` ([`crate::collections`]), and one of its data folder, the labels and tags
+//! ([`crate::stickers`]). It is read whole, written atomically (to a temporary
 //! file beside it, synced to the disk, then renamed over the old one), so that a crash leaves the old
 //! file or the new one, never half of one; and one that cannot be used is moved out of the way, never
 //! copied over.
@@ -46,14 +47,21 @@ impl ConfigFile {
 
     /// The text of the file in `config_dir`; `InvalidData` for one that is too large or not UTF-8.
     pub fn read(self, config_dir: &Path) -> io::Result<String> {
-        let mut text = String::new();
+        String::from_utf8(self.read_bytes(config_dir)?)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.utf8_error()))
+    }
+
+    /// The bytes of the file in `config_dir`, for one of which a part may be used although another is
+    /// no text; `InvalidData` for one that is too large.
+    pub(crate) fn read_bytes(self, config_dir: &Path) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
         File::open(self.path(config_dir))?
             .take(self.limit + 1)
-            .read_to_string(&mut text)?;
-        if text.len() as u64 > self.limit {
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > self.limit {
             return Err(too_large());
         }
-        Ok(text)
+        Ok(bytes)
     }
 
     /// Writes `text` as the file in `config_dir` (made if missing), atomically: to a temporary file
@@ -128,7 +136,7 @@ fn backup_path(config_dir: &Path, name: &str, tries: u32) -> Option<PathBuf> {
 }
 
 /// Writes `bytes` to a new file at `path` and makes it durable.
-fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = File::create(path)?;
     file.write_all(bytes)?;
     rf_platform::sync_file(&file)
@@ -226,8 +234,17 @@ impl Saver {
     /// write goes on, and the file is the old one or the new one either way). For the app's
     /// end, which must not hang on a disk. Blocks: call it on a worker thread.
     pub fn save_within(&self, text: String, wait: Duration) -> Option<io::Result<()>> {
+        self.save_made_within(move || Ok(text), wait)
+    }
+
+    /// [`Saver::save_within`] for a text that `make` makes on the worker thread: the wait is for that too.
+    pub fn save_made_within(
+        &self,
+        make: impl FnOnce() -> io::Result<String> + Send + 'static,
+        wait: Duration,
+    ) -> Option<io::Result<()>> {
         let (sent, result) = mpsc::channel();
-        let started = self.save_in_background(text, move |done| {
+        let started = self.save_made_in_background(make, move |done| {
             let _ = sent.send(done);
         });
         if let Err(error) = started {

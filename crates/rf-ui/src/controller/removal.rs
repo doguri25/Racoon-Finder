@@ -129,10 +129,10 @@ impl Controller {
         // closed yet: the removal may still stop.
         let text = if backup { self.settings_text() } else { None };
         let saver = self.saver.clone();
-        let collections = if backup {
-            self.collections.last()
+        let (collections, stickers) = if backup {
+            (self.collections.last(), self.stickers.last())
         } else {
-            None
+            (None, None)
         };
         let started = std::thread::Builder::new()
             .name("rf-ui-remove".to_owned())
@@ -153,6 +153,9 @@ impl Controller {
                 let saved = || {
                     if let Some(collections) = collections {
                         collections.save_within(FINAL_SAVE_WAIT);
+                    }
+                    if let Some(stickers) = stickers {
+                        stickers.save_within(FINAL_SAVE_WAIT);
                     }
                     text.and_then(|text| saver.save_within(text, FINAL_SAVE_WAIT))
                 };
@@ -177,21 +180,26 @@ impl Controller {
             return;
         };
         // From here on nothing writes into the folders being deleted: no thumbnail, no look at
-        // requests, no save of the settings or the collections, and no job. (The icons write
+        // requests, no save of the settings, the collections or the labels, and no job. (The icons write
         // nothing: they only rest.)
         self.thumber.stop();
         self.icons.stop();
         let mut end = self.end_parts();
         end.last = None;
         end.collections = None;
-        let savers = [self.saver.clone(), self.collections.saver()];
+        end.stickers = None;
+        let savers = [
+            self.saver.clone(),
+            self.collections.saver(),
+            self.stickers.saver(),
+        ];
         let copied = copies.iter().map(|copy| words::removal_backup_done(copy));
         let backed_up: Vec<String> = copied.collect();
         let started = std::thread::Builder::new()
             .name("rf-ui-remove-app".to_owned())
             .spawn(move || {
                 end_work(end);
-                // Both, whether the first one stops or not.
+                // All of them, whether the first one stops or not.
                 let hangs = savers.map(|saver| !saver.stop_within(FINAL_SAVE_WAIT));
                 if hangs.contains(&true) {
                     // A write of one of them still hangs and could make the folder again.
@@ -253,9 +261,9 @@ fn documents_folder() -> Option<PathBuf> {
         .and_then(|folder| folder.as_local().map(Path::to_path_buf))
 }
 
-/// The first part of the removal: the settings and the collections copied into the folder `documents`
-/// when `backup` asks for it, after `save` has written what the window shows. The copies; `Err` is the
-/// sentence that says nothing was deleted.
+/// The first part of the removal: the settings, the collections, and the labels and tags copied into the
+/// folder `documents` when `backup` asks for it, after `save` has written what the window shows. The
+/// copies; `Err` is the sentence that says nothing was deleted.
 fn back_up_first(
     paths: &AppPaths,
     backup: bool,
@@ -330,14 +338,17 @@ mod tests {
             std::fs::write(&file, "theme = \"dark\"\n").expect("saved");
             let kept = paths.config_dir().join(crate::collections::FILE.name);
             std::fs::write(kept, "").expect("saved");
+            let labels = crate::stickers::file::FILE.path(paths.data_dir());
+            std::fs::write(labels, "").expect("saved");
             Some(Ok(()))
         })
         .expect("copied");
-        // The window names both.
-        let [copy, collections] = copies.as_slice() else {
-            panic!("not the settings and the collections: {copies:?}");
+        // The window names them all.
+        let [copy, collections, labels] = copies.as_slice() else {
+            panic!("not the settings, the collections and the labels: {copies:?}");
         };
         assert!(collections.is_file() && collections != copy);
+        assert!(labels.is_file() && labels != copy && labels != collections);
         assert_eq!(
             copy.canonicalize().expect("exists"),
             documents

@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use rf_core::{AppPaths, InstallMode, Os};
 use rf_ledger::{CleanupAction, CleanupReport, LedgerError, SystemBackend};
 
-use crate::{collections, own_theme, registration, settings, words};
+use crate::{collections, own_theme, registration, settings, stickers, words};
 
 /// The name of the uninstaller the Windows installer puts beside the executable.
 pub const UNINSTALLER: &str = "unins000.exe";
@@ -157,7 +157,8 @@ pub fn report_lines(report: &CleanupReport) -> Vec<String> {
 }
 
 /// The files that a backup of the settings to `to` copies, each with the name of its copy: the
-/// settings, and the collections and the user's own theme beside them when there are any.
+/// settings, and the collections, the user's own theme, and the labels and tags beside them when there
+/// are any.
 pub fn backups(paths: &AppPaths, to: &Path) -> Vec<(PathBuf, PathBuf)> {
     let settings = paths.config_dir().join(settings::FILE_NAME);
     let kept = collections::FILE.path(paths.config_dir());
@@ -169,10 +170,16 @@ pub fn backups(paths: &AppPaths, to: &Path) -> Vec<(PathBuf, PathBuf)> {
     if theme.exists() {
         files.push((theme, with_suffix(to, "-theme")));
     }
+    let labels = stickers::file::FILE.path(paths.data_dir());
+    if labels.exists() {
+        // No settings file, which the name of the copy says as well.
+        let to = with_suffix(to, "-labels").with_extension("jsonl");
+        files.push((labels, to));
+    }
     files
 }
 
-/// Copies the settings of the app to `to` and the collections beside it ([`backups`]), each to the
+/// Copies the settings of the app to `to` and the rest of what it keeps beside it ([`backups`]), each to the
 /// first free name after its own ([`back_up`]). The copies; none when there is nothing to copy.
 /// Nothing is changed when it fails, and the caller then stops: nothing is deleted before the
 /// backup is made.
@@ -553,6 +560,37 @@ mod tests {
         let error = back_up_settings(&paths, &inside).expect_err("refused");
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert!(!inside.exists());
+    }
+
+    #[test]
+    fn a_backup_takes_the_labels() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let paths = installed_under(root.path());
+        paths.ensure_dirs().expect("folders");
+        let documents = root.path().join("home").join("Documents");
+        std::fs::create_dir_all(&documents).expect("documents");
+        let to = backup_target(&documents);
+        assert_eq!(backups(&paths, &to).len(), 1, "there are none yet");
+        let text = "{\"format\":1}\n{\"end\":1}\n";
+        let labels = stickers::file::FILE;
+        labels.write(paths.data_dir(), text).expect("labels");
+
+        // Without settings too: what the app has is copied.
+        let copies = back_up_settings(&paths, &to).expect("copied");
+
+        let [copy] = copies.as_slice() else {
+            panic!("one copy: {}", copies.len());
+        };
+        let name = copy.file_name().and_then(|name| name.to_str());
+        let name = name.expect("a name");
+        assert!(name.contains("-labels"), "{name}");
+        assert_eq!(copy.extension(), Some("jsonl".as_ref()));
+        assert_eq!(std::fs::read_to_string(copy).expect("the copy"), text);
+        // A second backup leaves the first one.
+        labels.write(paths.data_dir(), "{}\n").expect("labels");
+        let again = back_up_settings(&paths, &to).expect("copied");
+        assert_ne!(again, copies);
+        assert_eq!(std::fs::read_to_string(copy).expect("the copy"), text);
     }
 
     #[test]
