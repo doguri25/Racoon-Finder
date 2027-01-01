@@ -186,6 +186,7 @@ shell-blocked =
         [pack] pack
         [convert] convert
         [collect] add to a collection
+        [sticker] add a label or a tag
        *[favorite] add to Favorites
     } in { $place ->
         [trash] the { $os ->
@@ -202,6 +203,7 @@ shell-blocked =
             [pack] Copy it to a folder first.
             [convert] Copy it to a folder first.
             [collect] Copy it to a folder first.
+            [sticker] Copy it to a folder first.
            *[other] Only the inside of a ZIP or 7z in a folder, not split, can be changed.
         }
         [collection] a collection. It lists items of other folders and is no folder itself.

@@ -1,10 +1,15 @@
-//! The words of labels and tags (META): what a label is called, and what the filter by them says.
+//! The words of labels and tags (META): what a label is called, what the filter by them says, and what the
+//! windows that give them do.
+
+use std::ffi::OsStr;
 
 use fluent_bundle::FluentValue;
 
-use super::{LastSound, last_sound};
-use crate::i18n::{count, t};
-use crate::stickers::Label;
+use super::{LastSound, item_count, last_sound};
+use crate::i18n::{count, t, t_static};
+use crate::state::{Spread, TagProblem};
+use crate::stickers::past::Said;
+use crate::stickers::{LONGEST_LABEL_NAME, LONGEST_TAG, Label, MOST_ITEMS, MOST_KINDS, MOST_TAGS};
 
 /// What `label` is called: the name `given` by the user, or that of its color.
 pub fn label_name(label: Label, given: Option<&str>) -> String {
@@ -58,6 +63,73 @@ impl FilteredBy<'_> {
     }
 }
 
+/// What a screen reader says for a row with the label called `label` and the tags `tags`, either of which may
+/// be empty: `라벨 중요, 태그 여행`.
+pub fn worn_says(label: &str, tags: &str) -> String {
+    let say = |key, name: &str| (!name.is_empty()).then(|| t(key, &[("name", name.into())]));
+    let parts = [
+        say("filter-chip-label", label),
+        say("filter-chip-tag", tags),
+    ];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
+}
+
+/// The notice when `items` stay as they were, since there can be no more labels (`what`), or tags.
+pub fn stickers_over(what: Said, items: usize) -> String {
+    let (items, most) = (("count", count(items)), ("items", count(MOST_ITEMS)));
+    match what {
+        Said::Label => t("labels-over", &[items, most]),
+        Said::Tags => {
+            let (tags, kinds) = (("tags", count(MOST_TAGS)), ("kinds", count(MOST_KINDS)));
+            t("tags-over", &[items, most, tags, kinds])
+        }
+    }
+}
+
+/// The notice when an undo or a redo is asked for while a change of labels or tags waits or is being made.
+pub fn stickers_busy() -> &'static str {
+    t_static("stickers-busy")
+}
+
+/// What 태그 달기 is about: the item `name`, or so many `items`.
+pub fn tagged_items(name: Option<&OsStr>, items: usize) -> String {
+    name.map_or_else(
+        || item_count(items),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// What a screen reader says for the chip of the tag `name`.
+pub fn tag_says(name: &str, spread: Spread) -> String {
+    let key = match spread {
+        Spread::All => "filter-chip-tag",
+        Spread::Some => "tag-says-some",
+        Spread::Taken => "tag-says-taken",
+    };
+    t(key, &[("name", name.into())])
+}
+
+/// Why what is typed gives no tag.
+pub fn tag_problem(problem: TagProblem) -> String {
+    match problem {
+        TagProblem::TooLong => t("tag-too-long", &[("most", count(LONGEST_TAG))]),
+        TagProblem::TooMany => t("tag-too-many", &[("most", count(MOST_TAGS))]),
+    }
+}
+
+/// What a screen reader says for the field with the name of `label`.
+pub fn label_field(label: Label) -> String {
+    t("label-field", &[("name", label_name(label, None).into())])
+}
+
+/// Why the names of the labels cannot be taken.
+pub fn label_name_too_long() -> String {
+    t(
+        "label-name-too-long",
+        &[("most", count(LONGEST_LABEL_NAME))],
+    )
+}
+
 /// The line of the filter's menu for the label or the tag `name`, which `items` of the folder have.
 pub fn filter_menu_item(name: &str, items: usize) -> String {
     t(
@@ -88,6 +160,32 @@ mod tests {
             ["빨강", "주황", "노랑", "초록", "파랑", "보라", "회색"]
         );
         assert_eq!(label_name(Label::Red, Some("중요")), "중요");
+    }
+
+    #[test]
+    fn a_row_says_its_label_and_its_tags() {
+        assert_eq!(
+            worn_says("중요", "여행, 독서"),
+            "라벨 중요, 태그 여행, 독서"
+        );
+        assert_eq!(worn_says("중요", ""), "라벨 중요");
+        assert_eq!(worn_says("", "여행"), "태그 여행");
+        assert_eq!(worn_says("", ""), "");
+    }
+
+    #[test]
+    fn the_windows_say_what_they_are_about() {
+        assert_eq!(tagged_items(Some(OsStr::new("a.txt")), 1), "a.txt");
+        assert_eq!(tagged_items(None, 1_200), "항목 1,200개");
+        assert_eq!(
+            tag_says("여행", Spread::Some),
+            "태그 여행, 일부 항목에만 있음"
+        );
+        assert_eq!(
+            stickers_over(Said::Label, 3),
+            "라벨이나 태그는 항목 100,000개까지 붙일 수 있어 항목 3개는 그대로 두었습니다"
+        );
+        assert_eq!(label_field(Label::Red), "빨강 라벨의 이름");
     }
 
     #[test]

@@ -1,21 +1,25 @@
 use std::sync::Mutex;
 use std::time::Instant;
 
-use rf_core::FileId;
+use i_slint_backend_testing::ElementHandle;
+use rf_core::{Entry, EntryKind, FileId};
 use rf_jobs::{
     DeleteMethod, DeleteSpec, ErrorPolicy, JobEvent, JobId, JobSpec, MovedItem, Outcome, UndoRecord,
 };
+use slint::Model as _;
 
 use super::super::super::testkit::Bench;
 use super::super::{FILE, file};
 use super::*;
-use crate::jobs::Started;
-use crate::state::AppState;
+use crate::jobs::{History, JobEffect, Started};
+use crate::keys::{Command, Mods};
+use crate::state::{AppState, Effect, LEFT, Paging, StickerAsk};
 use crate::stickers::disks::DiskSeen;
 use crate::stickers::file::Loaded;
 use crate::stickers::meet::Met;
-use crate::stickers::tests::{at, give, items, label_at, whole};
-use crate::stickers::{Label, Proof, Targets};
+use crate::stickers::tests::{at, give, items, label_at, tag, whole};
+use crate::stickers::{Change, Label, MOST_TAGS, Proof, Targets};
+use crate::windows::with_window;
 use crate::words::JobWork;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -603,5 +607,295 @@ fn a_disk_that_was_ejected_since_was_not_seen() {
         }));
         assert_eq!(labels(c, ["a/x", "a/y"]), [label, None]);
     }
+    bench.finish();
+}
+
+/// A window over the folder `dir` with the files `names`.
+fn bench_with(dir: &tempfile::TempDir, names: &[String]) -> Bench {
+    i_slint_backend_testing::init_no_event_loop();
+    let files = names.iter().map(|name| Entry::new(name, EntryKind::File));
+    let dir = dir.path();
+    let files: Vec<Entry> = files.collect();
+    Bench::new(dir, dir, dir, &files, (1280.0, 800.0))
+}
+
+/// Asks for `ask` as the keys and the menu do, for what is chosen on the left.
+fn ask(c: &Controller, ask: StickerAsk) {
+    c.update(|state| state.sticker_ask(LEFT, ask));
+}
+
+/// How many items have the label `label`, as the window knows it.
+fn count(c: &Controller, label: Label) -> usize {
+    let state = c.state.borrow();
+    let all = state.as_ref().expect("a state").stickers();
+    all.used().label(label)
+}
+
+/// The thread of the windows does not make very many wait: a worker gives them their label, in one step that
+/// one undo takes back.
+#[test]
+fn very_many_are_labelled_in_parts_and_undone_at_once() {
+    static HANDED: Mutex<Vec<Posted>> = Mutex::new(Vec::new());
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let files = (0..12_000).map(|number| format!("{number}.txt"));
+    let bench = bench_with(&dir, &files.collect::<Vec<_>>());
+    let c = bench.controller();
+    c.stickers
+        .back
+        .set(|_, work| HANDED.lock().expect("no test panicked").push(work));
+    let red_are = |number: usize| take_until(c, &HANDED, || count(c, Label::Red) == number);
+    c.update(|state| {
+        let (all, paging) = (Command::SelectAll, Paging { line: 1, page: 10 });
+        let effects = state.key(all, Mods::NONE, paging, Instant::now());
+        effects.unwrap_or_default()
+    });
+    ask(c, StickerAsk::Label(Some(Label::Red)));
+    assert_eq!(count(c, Label::Red), 0, "the window goes on meanwhile");
+    // A wish for one of them meanwhile comes after it, as the user had it.
+    c.update(|state| state.click_row(LEFT, 0, false, false));
+    ask(c, StickerAsk::Label(Some(Label::Blue)));
+    red_are(11_999);
+    assert_eq!(count(c, Label::Blue), 1);
+    assert_eq!(c.undoes(), Some(Said::Label));
+    c.update(AppState::undo);
+    assert_eq!((count(c, Label::Red), count(c, Label::Blue)), (12_000, 0));
+    c.update(AppState::undo);
+    red_are(0);
+    assert_eq!(c.undoes(), None, "one step for all of them");
+    bench.finish();
+}
+
+/// The engine has one job that can be undone, and one that can be done again.
+fn with_jobs(c: &Controller) {
+    let record = |name: &str| UndoRecord::Renamed {
+        from: at("any"),
+        to: at(name),
+    };
+    c.update(|state| {
+        state.set_history(History {
+            top: Some(record("one")),
+            can_redo: true,
+            undo: vec![record("one")],
+            redo: vec![record("two")],
+            order: HistoryOrder {
+                undo: Some(0),
+                redo: Some(1),
+                next: 2,
+                jobs: 2,
+            },
+            ..History::default()
+        });
+        Vec::new()
+    });
+}
+
+/// What `key` does in the window, which is not done.
+fn asks(c: &Controller, key: fn(&mut AppState) -> Vec<Effect>) -> Vec<Effect> {
+    key(c.state.borrow_mut().as_mut().expect("a state"))
+}
+
+/// While what the user has asked for waits for a worker, the window does not show it yet. Ctrl+Z means that,
+/// and not the job before it, whose files would go back.
+#[test]
+fn an_undo_while_labels_are_given_undoes_no_job() {
+    static HANDED: Handed = Mutex::new(Vec::new());
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let files = (0..=MUCH_TO_TURN).map(|number| format!("{number}.txt"));
+    let bench = bench_with(&dir, &files.collect::<Vec<_>>());
+    let c = bench.controller();
+    c.stickers
+        .back
+        .set(|_, work| HANDED.lock().expect("no test panicked").push(work));
+    with_jobs(c);
+    let job = |effect| vec![Effect::Job(effect)];
+    assert_eq!(asks(c, AppState::undo), job(JobEffect::Undo));
+    assert_eq!(asks(c, AppState::redo), job(JobEffect::Redo));
+    let busy = vec![Effect::Notice(words::stickers_busy().to_owned())];
+    let is_busy = || {
+        assert_eq!(asks(c, AppState::undo), busy);
+        assert_eq!(asks(c, AppState::redo), busy);
+    };
+    let is_done = || c.stickers.turns.borrow().is_empty();
+    let all_red = || count(c, Label::Red) == MUCH_TO_TURN + 1;
+
+    c.update(|state| {
+        let (all, paging) = (Command::SelectAll, Paging { line: 1, page: 10 });
+        let effects = state.key(all, Mods::NONE, paging, Instant::now());
+        effects.unwrap_or_default()
+    });
+    ask(c, StickerAsk::Label(Some(Label::Red)));
+    is_busy();
+    take_until(c, &HANDED, is_done);
+    assert!(all_red());
+    assert_eq!(c.undoes(), Some(Said::Label));
+
+    // The same while it is undone, and done again.
+    c.update(AppState::undo);
+    is_busy();
+    take_until(c, &HANDED, is_done);
+    assert_eq!(count(c, Label::Red), 0);
+    assert_eq!(asks(c, AppState::undo), job(JobEffect::Undo));
+    c.update(AppState::redo);
+    is_busy();
+    take_until(c, &HANDED, is_done);
+    assert!(all_red());
+    bench.finish();
+}
+
+/// Nor does one before the file of the labels was read, in any window.
+#[test]
+fn an_undo_before_the_file_is_read_undoes_no_job() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let bench = bench_with(&dir, &["a.txt".to_owned()]);
+    let c = bench.controller();
+    with_jobs(c);
+    *c.stickers.held.borrow_mut() = Held::Waiting(Vec::new());
+    let before = bench.beside();
+    c.update(|state| state.click_row(LEFT, 0, false, false));
+    ask(c, StickerAsk::Label(Some(Label::Red)));
+    let since = bench.beside();
+    let in_all = || {
+        let undo = |c: &Controller| asks(c, AppState::undo);
+        let others = [&before.window, &since.window].map(|other| with_window(other, undo));
+        others.into_iter().flatten().chain([undo(c)])
+    };
+    let busy = vec![Effect::Notice(words::stickers_busy().to_owned())];
+    assert!(in_all().all(|undoes| undoes == busy));
+    c.stickers_came(Loaded {
+        writable: true,
+        ..Loaded::default()
+    });
+    assert_eq!(in_all().count(), 3);
+    for undoes in in_all() {
+        assert!(
+            matches!(undoes[..], [Effect::TurnStickers { again: false, .. }]),
+            "{undoes:?}"
+        );
+    }
+    bench.finish();
+}
+
+/// The files show at their new place while a worker follows the move: what the user gives one of them there
+/// takes none of its tags.
+#[test]
+fn a_label_given_before_the_job_was_followed_leaves_the_tags() {
+    static HANDED: Handed = Mutex::new(Vec::new());
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let bench = bench_with(&dir, &["x".to_owned()]);
+    let c = bench.controller();
+    c.stickers
+        .back
+        .set(|_, work| HANDED.lock().expect("no test panicked").push(work));
+    let tags = Change {
+        add: vec![tag("trip"), tag("work")],
+        ..Change::default()
+    };
+    c.stickers
+        .change(move |all| all.change(&items("a", &["x"]), &tags));
+    let here = VPath::local(dir.path().join("x")).expect("local");
+    let many = (0..3_000).map(|n| (at(&format!("a/{n}")), at(&format!("b/{n}"))));
+    c.labels_follow(
+        moved(std::iter::once((at("a/x"), here.clone())).chain(many)),
+        later(),
+    );
+    assert!(c.stickers.working.get());
+    c.update(|state| state.click_row(LEFT, 0, false, false));
+    ask(c, StickerAsk::Label(Some(Label::Red)));
+    let worn = || c.stickers.all().at(&here).cloned().unwrap_or_default();
+    assert_eq!((worn().label, worn().tags.len()), (Some(Label::Red), 0));
+
+    take_until(c, &HANDED, || c.stickers.turns.borrow().is_empty());
+    assert_eq!(worn().label, Some(Label::Red));
+    assert_eq!(worn().tags, [tag("trip"), tag("work")]);
+    c.update(AppState::undo);
+    assert_eq!(worn().label, None);
+    assert_eq!(worn().tags, [tag("trip"), tag("work")]);
+    bench.finish();
+}
+
+/// A label that the user gives before the file of them was read is given all the same, and taken off nothing:
+/// the window did not know what there was.
+#[test]
+fn a_label_given_before_the_file_is_read_comes_with_it() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let bench = bench_with(&dir, &["a.txt".to_owned()]);
+    let c = bench.controller();
+    let worn = || {
+        let row = bench.window.get_left_pane().rows.row_data(0);
+        row.expect("the row").worn.to_string()
+    };
+    *c.stickers.held.borrow_mut() = Held::Waiting(Vec::new());
+    c.update(|state| state.click_row(LEFT, 0, false, false));
+    ask(c, StickerAsk::Label(Some(Label::Red)));
+    ask(c, StickerAsk::NameLabels);
+    c.update(|state| {
+        state.label_name_edited(Label::Red, "중요");
+        state.label_names_confirmed()
+    });
+    assert_eq!(worn(), "");
+    c.stickers_came(Loaded {
+        writable: true,
+        ..Loaded::default()
+    });
+    assert_eq!(worn(), "라벨 중요");
+    assert_eq!(c.undoes(), Some(Said::Label));
+    bench.finish();
+}
+
+/// What the user wants before the file is read is the label: it does not come off an item that had it all
+/// along, which the window did not show yet.
+#[test]
+fn a_label_that_the_file_has_stays_when_it_was_asked_for() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let bench = bench_with(&dir, &["a.txt".to_owned()]);
+    let c = bench.controller();
+    *c.stickers.held.borrow_mut() = Held::Waiting(Vec::new());
+    c.update(|state| state.click_row(LEFT, 0, false, false));
+    ask(c, StickerAsk::Label(Some(Label::Red)));
+    let mut stickers = Stickers::default();
+    let had = Targets {
+        folder: VPath::local(dir.path()).expect("the folder"),
+        names: vec![("a.txt".into(), false)],
+    };
+    stickers.change(&[had], &give(Label::Red));
+    c.stickers_came(Loaded {
+        stickers,
+        writable: true,
+        news: None,
+    });
+    assert_eq!(count(c, Label::Red), 1);
+    // Now that it shows, the same takes it off.
+    ask(c, StickerAsk::Label(Some(Label::Red)));
+    assert_eq!(count(c, Label::Red), 0);
+    bench.finish();
+}
+
+/// A tag that an item has no room for is not given, and the window says so.
+#[test]
+fn what_has_no_room_is_told() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let bench = bench_with(&dir, &["a.txt".to_owned(), "b.txt".to_owned()]);
+    let c = bench.controller();
+    let all = [("a.txt".into(), false)].into();
+    let folder = VPath::local(dir.path()).expect("the folder");
+    let full = vec![Targets { folder, names: all }];
+    let many = (0..MOST_TAGS).map(|number| tag(&format!("t{number}")));
+    let add = many.collect();
+    c.stickers.change(move |all| {
+        let many = Change {
+            add,
+            ..Change::default()
+        };
+        all.change(&full, &many)
+    });
+    c.share_stickers();
+    let told = words::stickers_over(Said::Tags, 1);
+    let tells = || ElementHandle::find_by_accessible_label(&bench.window, &told).count();
+    c.update(|state| state.click_row(LEFT, 1, false, false));
+    ask(c, StickerAsk::Tag(tag("one more")));
+    assert_eq!(tells(), 0, "there was room");
+    c.update(|state| state.click_row(LEFT, 0, false, false));
+    ask(c, StickerAsk::Tag(tag("one more")));
+    assert!(tells() > 0, "it is told");
     bench.finish();
 }

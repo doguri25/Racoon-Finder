@@ -1626,8 +1626,12 @@ impl AppState {
     }
 
     /// Ctrl+Z, or the toolbar's button: the last thing done is undone, a change of a collection
-    /// ([`AppState::turn_step`]), one of labels and tags ([`AppState::turn_stickers`]) or a job.
+    /// ([`AppState::turn_step`]), one of labels and tags ([`AppState::turn_stickers`]) or a job. While the
+    /// last one is still to be done to labels and tags, the user means that, and nothing before it is undone.
     pub(crate) fn undo(&mut self) -> Vec<Effect> {
+        if self.stickers_wait {
+            return vec![Effect::Notice(words::stickers_busy().to_owned())];
+        }
         match self.to_undo() {
             Some(ToTurn::Collection(_)) => self.turn_step(false),
             Some(ToTurn::Stickers(_, stamp)) => self.turn_stickers(false, stamp),
@@ -1647,8 +1651,11 @@ impl AppState {
     }
 
     /// Ctrl+Y, Ctrl+Shift+Z: what was undone last is done again, a change of a collection, one of labels
-    /// and tags or a job.
+    /// and tags or a job. As with [`AppState::undo`], not while labels and tags are changed.
     pub(crate) fn redo(&mut self) -> Vec<Effect> {
+        if self.stickers_wait {
+            return vec![Effect::Notice(words::stickers_busy().to_owned())];
+        }
         match self.to_redo() {
             Some(ToTurn::Collection(_)) => self.turn_step(true),
             Some(ToTurn::Stickers(_, stamp)) => self.turn_stickers(true, stamp),

@@ -94,6 +94,7 @@ shell-blocked =
         [pack] 압축할
         [convert] 바꿀
         [collect] 모음에 담을
+        [sticker] 라벨이나 태그를 붙일
        *[favorite] 즐겨찾기에 추가할
     } 수 없습니다. { $place ->
         [trash] 항목은 복원하거나 영구 삭제할 수 있습니다.
@@ -107,6 +108,7 @@ shell-blocked =
             [pack] 먼저 폴더로 복사하세요.
             [convert] 먼저 폴더로 복사하세요.
             [collect] 먼저 폴더로 복사하세요.
+            [sticker] 먼저 폴더로 복사하세요.
            *[other] 폴더에 있는 ZIP과 7z(나뉜 것 제외)만 안을 고칠 수 있습니다.
         }
         [collection] 모음은 여러 곳에 있는 항목을 모아 보여 줄 뿐 폴더가 아닙니다.

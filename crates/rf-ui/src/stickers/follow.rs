@@ -5,8 +5,10 @@
 //!   then, so that a worker looks at what was moved again ([`Followed::to_prove`]).
 //! - What comes to a place that was free has its own or none: what is known from there is of a file that went
 //!   while nobody looked. Where something was replaced, the place keeps what it has unless the one that comes
-//!   has its own, since to the user it is a newer one of the same. What the user gave while the job ran stays
-//!   in any case, and so does what a worker found there meanwhile, which came with the job ([`super::Times`]).
+//!   has its own, since to the user it is a newer one of the same. What the user gave or took there while the
+//!   job ran, or before it was followed, was done to the file that came, and is done to what that brings along
+//!   ([`carried`]). What a worker found there meanwhile stays in any case: it came with the job
+//!   ([`super::Times`]).
 //!   A job that goes on tells of what the run before the last end of the app did as well: there that is so for
 //!   all that was given or found since the app runs ([`JobReport::done_before`]).
 //! - What went to the trash is kept apart ([`Trashed`]), and comes back with it, under any name. So does what
@@ -30,7 +32,9 @@ use rf_jobs::{
 use rf_vfs::{NameFolding, TrashItem};
 
 use super::disks::together;
+use super::given::carried;
 use super::meet::folder_and_name;
+use super::past::Brought;
 use super::{Disk, Folder, Item, Sticker, Stickers, Trashed, below_root};
 use crate::path_key::way_key;
 use crate::state::{Moved, now_of};
@@ -323,6 +327,7 @@ impl Stickers {
             stays: HashSet::new(),
             spelled: HashMap::new(),
             last: None,
+            brought: HashMap::new(),
             hidden: 0,
             packed: 0,
             is_other: false,
@@ -560,8 +565,9 @@ impl Stickers {
 
     /// Whether `worn` has what it wears, or its place, since `then`.
     fn is_here_since(&self, worn: &Worn, then: SystemTime) -> bool {
-        let given = self.item(worn).and_then(|item| item.times.given);
-        given >= Some(then) || self.is_found_since(worn, then)
+        let item = self.item(worn);
+        let given = item.and_then(|item| item.times.given.since(then));
+        given.is_some() || self.is_found_since(worn, then)
     }
 
     /// Whether a worker found since `then` that `worn` had come to its place.
@@ -733,6 +739,9 @@ struct Following<'a> {
     spelled: HashMap<String, HashMap<String, Arc<OsStr>>>,
     /// The last folder that something came to.
     last: Option<Target>,
+    /// What came to places that the user may have done something to meanwhile, by the keys of these: for what
+    /// can be undone of that.
+    brought: HashMap<String, Brought>,
     /// So many items went to the trash, and so many into archives.
     hidden: usize,
     packed: usize,
@@ -787,7 +796,6 @@ impl<'a> Following<'a> {
         let places = worn.iter().map(|worn| &worn.path);
         let places = places.chain(packed.iter().map(|one| &one.at));
         let moved = Moved::items(report, places.chain(self.all.past.places()));
-        self.all.past.follow(&moved, self.heard);
 
         // All of them leave before any arrives: two may have changed places.
         let gone = match &report.undo {
@@ -856,6 +864,11 @@ impl<'a> Following<'a> {
         }
         self.note_merges(merges);
         self.unmerge();
+        let (past, heard) = (&mut self.all.past, self.heard);
+        past.carry(std::mem::take(&mut self.brought), |path, at| {
+            moved.now_by_this_run(path).is_some() && heard.is_none_or(|heard| at < heard)
+        });
+        past.follow(&moved, heard);
     }
 
     /// The places that were surely free before something was moved there. One that is only spelled otherwise
@@ -918,26 +931,63 @@ impl<'a> Following<'a> {
         }
     }
 
-    /// `item` is at `to` now. It wins over what is there, unless it wears nothing or that [`is_since`] then.
+    /// `item` is at `to` now. It wins over what is there, unless it wears nothing or a worker has found since
+    /// then that it came. What the user has done since then to what showed there was done to this item, which
+    /// was on its way or there already: it keeps what that did not change.
     fn arrive(&mut self, to: &VPath, item: Arc<Item>, since: SystemTime) {
-        if to.as_local().is_none() {
+        let Some(path) = to.as_local() else {
             return self.pack(to, item);
-        }
-        self.put(to, |following, there| match there {
-            Some(there) if item.sticker.is_empty() || is_since(&there, since) => {
-                following.all.used.take(&item.sticker);
-                there
+        };
+        let key = self.all.past.has_since(since).then(|| way_key(path));
+        self.put(to, |following, there| {
+            let Some(there) = there else {
+                // What was done there may be undone by now.
+                following.note_brought(key, since, None, &item.sticker);
+                return item;
+            };
+            let used = &mut following.all.used;
+            if item.sticker.is_empty() || there.times.found >= Some(since) {
+                used.take(&item.sticker);
+                return there;
             }
-            Some(there) => {
-                following.all.used.take(&there.sticker);
-                item
+            let Some(was) = there.times.given.since(since).cloned() else {
+                used.take(&there.sticker);
+                return item;
+            };
+            used.take(&item.sticker);
+            let both = carried(&was, &there.sticker, &item.sticker);
+            if both.is_empty() {
+                // Nothing of what came is left, and something has to be there.
+                return there;
             }
-            None => item,
+            used.take(&there.sticker);
+            used.add(&both);
+            following.note_brought(key, since, Some(was), &item.sticker);
+            let mut item = Arc::unwrap_or_clone(item);
+            item.times.given = item.times.given.of_both(&there.times.given);
+            item.wear(both);
+            Arc::new(item)
         });
     }
 
+    /// An item that wore `on` came to the place with the key `key`, if anything was done since then that can be
+    /// undone: see [`Brought`].
+    fn note_brought(
+        &mut self,
+        key: Option<String>,
+        since: SystemTime,
+        was: Option<Sticker>,
+        on: &Sticker,
+    ) {
+        if let Some(key) = key {
+            let on = on.clone();
+            self.brought.insert(key, Brought { since, was, on });
+        }
+    }
+
     /// The folder that is `one` went into another, which was there already: that has the tags of both, and the
-    /// label of the one that came when it has one. What the undo needs for it.
+    /// label of the one that came when it has one. What the user has done to it since then comes on top of
+    /// that. What the undo needs for it.
     fn merge(&mut self, one: Arrival) -> Option<Merge> {
         let Arrival {
             from,
@@ -958,11 +1008,16 @@ impl<'a> Following<'a> {
                 Some(there) => {
                     let used = &mut following.all.used;
                     used.take(&item.sticker);
-                    if is_since(&there, since) {
+                    if there.times.found >= Some(since) {
                         there
                     } else {
                         used.take(&there.sticker);
-                        let mut both = together(&there, &item);
+                        let mut folder = Item::clone(&there);
+                        if let Some(was) = there.times.given.since(since) {
+                            folder.sticker = was.clone();
+                        }
+                        let mut both = together(&folder, &item);
+                        both.wear(carried(&folder.sticker, &there.sticker, &both.sticker));
                         // It is the folder that was there.
                         (both.proof, both.as_of) = (there.proof, there.as_of);
                         used.add(&both.sticker);
@@ -1408,10 +1463,12 @@ impl<'a> Following<'a> {
             now,
             hidden,
             packed,
+            brought,
             is_other,
             followed,
             ..
         } = self;
+        all.past.carry(brought, |_, _| false);
         if hidden > 0 {
             all.drop_old_hidden(now, hidden);
         }
@@ -1428,12 +1485,6 @@ impl<'a> Following<'a> {
         }
         followed
     }
-}
-
-/// Whether the user has given `item` what it wears since `then`, or a worker found since that it had come to
-/// its place: with the job, which tells of it only now.
-fn is_since(item: &Item, then: SystemTime) -> bool {
-    item.times.given.max(item.times.found) >= Some(then)
 }
 
 /// Whether `from` and `to` are one place, which some systems let be spelled in more than one way.

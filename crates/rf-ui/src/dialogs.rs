@@ -31,7 +31,7 @@ use crate::pack::PackDraft;
 use crate::pick::Picker;
 use crate::resolver::QuestionId;
 use crate::search::{Search, SearchError, SearchForm};
-use crate::state::FolderView;
+use crate::state::{FolderView, LabelNames, TagForm};
 use crate::unpack::Unpack;
 use crate::update::NewVersion;
 use crate::words::{self, JobWork};
@@ -62,6 +62,10 @@ pub enum Modal {
     Search(Box<SearchDialog>),
     /// The new names of many items (REN-01).
     Batch(Box<Batch>),
+    /// The tags of the chosen items (태그 달기…, META-02).
+    Tags(Box<TagForm>),
+    /// What the labels are called (라벨 이름 바꾸기…, META-01).
+    LabelNames(Box<LabelNames>),
     /// The properties of the chosen items and the checksums of their files (OPS-06, OPS-10).
     /// What it shows is the state's (`AppState::properties`): it changes as workers report,
     /// which this window's place among the others does not.
@@ -87,6 +91,8 @@ impl Modal {
             | Modal::Pattern(_)
             | Modal::Search(_)
             | Modal::Batch(_)
+            | Modal::Tags(_)
+            | Modal::LabelNames(_)
             | Modal::Properties => {}
         }
     }
@@ -111,6 +117,8 @@ impl Modal {
             | Modal::Pattern(_)
             | Modal::Search(_)
             | Modal::Batch(_)
+            | Modal::Tags(_)
+            | Modal::LabelNames(_)
             | Modal::Properties => None,
         }
     }

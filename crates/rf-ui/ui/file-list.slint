@@ -19,7 +19,7 @@ import { Icon, OwnIcon, StateBadge } from "icons.slint";
 import { FileHead, ColumnView } from "file-head.slint";
 import { ScrollCue, EdgeScroll, SelectBox } from "widgets.slint";
 import { AppMenuArea } from "menu.slint";
-import { ItemMenu, DropFrame, DragPointer, DragSeen, ListSettle, ListScroll, DropPlace, DropAt, RowMarks, TagWords, CloudWords, MarkSizes, FolderText } from "list-parts.slint";
+import { ItemMenu, DropFrame, DragPointer, DragSeen, ListSettle, ListScroll, DropPlace, DropAt, RowMarks, NameStain, TagWords, CloudWords, MarkSizes, FolderText } from "list-parts.slint";
 import { Tr } from "tr.slint";
 
 export { ColumnView }
@@ -51,6 +51,11 @@ export struct FileRow {
     // The label the user gave it here, and its tags (라벨, 태그): `tags` are those of Finder.
     label-name: string,
     tag-names: string,
+    // The label's number (`Theme.label-color`), 0 for none; whether it has tags; and what a screen reader
+    // hears of both.
+    label: int,
+    tagged: bool,
+    worn: string,
     // The line icon of the row, in every view (`Icon.name`).
     icon: string,
     is-dir: bool,
@@ -102,13 +107,14 @@ export struct FileRow {
 }
 
 // What a screen reader hears of an item besides its name: that it was cut, what its tag says, where a
-// cloud drive has its content, the tags that Finder gave it, and how large a folder is.
+// cloud drive has its content, the label and the tags it has, the tags that Finder gave it, and
+// how large a folder is.
 export global RowWords {
     pure function joined(first: string, second: string) -> string {
         return first == "" ? second : second == "" ? first : first + ", " + second;
     }
     public pure function description(row: FileRow) -> string {
-        return self.joined(self.joined(self.joined(self.joined(row.cut ? Tr.row-cut : "", TagWords.long(row.tag)), CloudWords.long(row.cloud)), row.tags), row.size-spoken);
+        return self.joined(self.joined(self.joined(self.joined(row.cut ? Tr.row-cut : "", TagWords.long(row.tag)), CloudWords.long(row.cloud)), self.joined(row.worn, row.tags)), row.size-spoken);
     }
 }
 
@@ -576,11 +582,13 @@ export component FileList inherits Rectangle {
                             // child).
                             line := Rectangle {
                                 // The marks of a name, unless they leave no room for the name: the
-                                // tag with its word goes first, then the others. The row still tells
-                                // of them (its description).
+                                // tag with its word goes first, then the others, and last the square of
+                                // its label. The row still tells of them (its description).
                                 private property <length> most-marks: name-end - name-text.x - min(name-text.preferred-width, 24px) - 6px;
-                                private property <int> tag: mark-sizes.of(row.tag, row.cloud, row.dots) <= self.most-marks ? row.tag : 0;
-                                private property <length> marks: mark-sizes.of(self.tag, row.cloud, row.dots);
+                                private property <bool> tagged: row.tagged && !root.shows[18];
+                                private property <int> tag: mark-sizes.worn(row.label, self.tagged, row.tag, row.cloud, row.dots) <= self.most-marks ? row.tag : 0;
+                                private property <bool> all-marks: mark-sizes.worn(row.label, self.tagged, self.tag, row.cloud, row.dots) <= self.most-marks;
+                                private property <length> marks: self.all-marks ? mark-sizes.worn(row.label, self.tagged, self.tag, row.cloud, row.dots) : mark-sizes.worn(row.label, false, 0, 0, 0);
                                 private property <bool> marked: self.marks > 0px && self.marks <= self.most-marks;
 
                                 min-width: head.content-width;
@@ -602,6 +610,15 @@ export component FileList inherits Rectangle {
                                     side: 16px;
                                     source: row.own-icon;
                                     badge: row.badge;
+                                }
+                                // The color of its label behind the name, as wide as its letters; a
+                                // selected row has the square alone.
+                                if row.label > 0 && !row.selected && Theme.stain > 0: NameStain {
+                                    x: name-text.x - 6px;
+                                    y: (parent.height - self.height) / 2;
+                                    width: min(name-text.preferred-width, name-text.width) + 12px;
+                                    height: min(parent.height - 4px, Theme.line(Theme.font-body) + 3px);
+                                    label: row.label;
                                 }
                                 name-text := Text {
                                     x: head.pad + root.check-room + step + root.icon-room;
@@ -625,9 +642,11 @@ export component FileList inherits Rectangle {
                                     ink: Theme.text;
                                 }
                                 if line.marked: RowMarks {
+                                    label: row.label;
+                                    tagged: line.tagged && line.all-marks;
                                     tag: line.tag;
-                                    cloud: row.cloud;
-                                    dots: row.dots;
+                                    cloud: line.all-marks ? row.cloud : 0;
+                                    dots: line.all-marks ? row.dots : 0;
                                     width: line.marks;
                                     x: name-text.x + name-text.width + 6px;
                                     y: (parent.height - self.height) / 2;

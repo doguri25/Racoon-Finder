@@ -639,6 +639,14 @@ impl AppState {
     /// [`Selection::user_cursor`]: crate::selection::Selection::user_cursor
     pub(super) fn chosen_entries(&self, side: usize) -> Vec<(VPath, &Entry)> {
         let tab: &Tab = self.tab(side);
+        let rows = self.chosen_rows(side).into_iter();
+        rows.filter_map(|entry| Some((tab.path_of(entry)?, entry)))
+            .collect()
+    }
+
+    /// The rows of [`AppState::chosen_entries`] alone, whose paths take a while to make for very many.
+    pub(super) fn chosen_rows(&self, side: usize) -> Vec<&Entry> {
+        let tab: &Tab = self.tab(side);
         let mut rows = tab.selection().indices(tab.visible());
         if rows.is_empty() {
             rows.extend(
@@ -647,12 +655,8 @@ impl AppState {
                     .filter(|&row| row < tab.visible().len()),
             );
         }
-        rows.into_iter()
-            .filter_map(|row| {
-                let entry: &Entry = &tab.visible()[row];
-                Some((tab.path_of(entry)?, entry))
-            })
-            .collect()
+        let visible = tab.visible();
+        rows.into_iter().map(|row| &*visible[row]).collect()
     }
 
     /// Makes `path` the picker's target: a worker looks at it, and the picker's tree shows it

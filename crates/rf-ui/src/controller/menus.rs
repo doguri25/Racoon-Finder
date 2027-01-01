@@ -34,6 +34,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::batch::BatchMenu;
 use crate::keys::{self, Mods};
+use crate::state::WornMenu;
 use crate::state::list_menus::{
     DropMenuFacts, ListMenuFacts, VisitLine, blank_menu, convert_menu, drop_menu, open_with_menu,
     row_menu, visits_menu,
@@ -433,6 +434,7 @@ impl Menus {
                     shortcut: item.shortcut.as_str().into(),
                     checkable: item.checked.is_some(),
                     checked: item.checked == Some(true),
+                    swatch: item.swatch.map_or(0, |label| i32::from(label.number())),
                     enabled: item.enabled,
                     separator: item.is_separator(),
                     submenu: item.children().is_some(),
@@ -601,13 +603,7 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
         ),
         About::Filter => (
             word("filter-menu-name"),
-            filter_menu(
-                window.get_filter_by(),
-                &crate::windows::with_window(window, super::Controller::worn_menu)
-                    .unwrap_or_default(),
-                &word,
-                &key,
-            ),
+            filter_menu(window.get_filter_by(), &worn_facts(window), &word, &key),
         ),
         About::Favorite { facts, .. } => (
             word("favorite-menu-name"),
@@ -638,6 +634,11 @@ fn visit_items(window: &MainWindow) -> Vec<MenuItem> {
         })
         .collect();
     visits_menu(&lines)
+}
+
+/// What the filter box's menu has about labels and tags.
+fn worn_facts(window: &MainWindow) -> WornMenu {
+    crate::windows::with_window(window, super::Controller::worn_menu).unwrap_or_default()
 }
 
 /// The name and the items of a menu of the window that renames several items.
@@ -693,6 +694,14 @@ fn row_is(window: &MainWindow, tree: i32, row: i32) -> RowIs {
     } else {
         RowIs::Folder { ejects: row.ejects }
     }
+}
+
+/// The key that gives the label with the number in `name` (`label-1`); empty for another name.
+fn label_shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> SharedString {
+    let number = name.strip_prefix("label-").and_then(|n| n.parse().ok());
+    let at = number.and_then(|number: usize| number.checked_sub(1));
+    at.and_then(|at| shortcuts.get_labels().row_data(at))
+        .unwrap_or_default()
 }
 
 /// The key the window shows for the `Shortcuts` property `name` (of those the menus the app
@@ -754,7 +763,9 @@ fn shortcut(shortcuts: &Shortcuts<'_>, name: &str) -> String {
         "open-location" => shortcuts.get_open_location(),
         "unpack" => shortcuts.get_unpack(),
         "pack" => shortcuts.get_pack(),
-        _ => SharedString::new(),
+        "label-off" => shortcuts.get_label_off(),
+        "edit-tags" => shortcuts.get_edit_tags(),
+        _ => label_shortcut(shortcuts, name),
     };
     key.into()
 }
@@ -803,6 +814,8 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
             c.collections_to_fill(usize::from(side == 1))
         })
         .unwrap_or_default(),
+        stickers: crate::windows::with_window(window, |c| c.sticker_menu(usize::from(side == 1)))
+            .flatten(),
         can_undo: menu.get_can_undo(),
         undoes: crate::windows::with_window(window, super::Controller::undoes).flatten(),
         can_redo: menu.get_can_redo(),

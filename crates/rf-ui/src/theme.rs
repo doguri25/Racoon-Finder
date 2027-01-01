@@ -15,11 +15,13 @@
 //! 오로라 or 홀로그램 in their place.
 
 mod light;
+mod stain;
 
 use std::ops::RangeInclusive;
 use std::sync::OnceLock;
 
 pub use light::LightTokens;
+pub use stain::{label_color, stain_strength, stain_veil};
 
 use crate::settings::{Density, FontScale, ThemeChoice};
 

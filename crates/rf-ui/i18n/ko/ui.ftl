@@ -106,6 +106,11 @@ command-add-favorite = 즐겨찾기에 추가
 # 모음(FIND-07): 여러 폴더의 항목을 옮기지 않고 한 목록에 모은 것. 메뉴에서 모음을 고른다.
 command-collect = 모음에 담기
 command-new-collection = 새 모음…
+# 항목에 색 라벨과 태그를 붙이는 하위 메뉴와 그 항목 (META).
+command-stickers = 라벨과 태그
+command-label-off = 라벨 떼기
+command-tags = 태그 달기…
+command-label-names = 라벨 이름 바꾸기…
 # 모음의 메뉴에서: 목록에서만 뺀다. 원본은 그대로 있다.
 command-take-out = 모음에서 빼기
 command-take-out-missing = 없는 항목 모두 빼기
@@ -667,6 +672,18 @@ pattern-mode = 고른 항목
 pattern-replace = 선택 바꾸기
 pattern-add = 선택에 더하기
 pattern-select = 선택
+# 태그를 다는 창 (META-02): 항목에 있는 태그가 칩으로 보이고, 아래 칸에 친다.
+tags-window = 태그 달기
+tags-field = 태그
+tags-hint = 태그를 쓰고 Enter
+tags-none = 아직 태그가 없습니다
+# 칩에 덧붙는 말: 여러 항목 가운데 일부에만 있는 태그.
+tags-some = 일부
+# 칸 아래에 나오는, 이미 쓰고 있는 태그의 목록.
+tags-used = 쓰고 있는 태그
+# 라벨 일곱의 이름을 바꾸는 창 (META-01).
+label-names-window = 라벨 이름 바꾸기
+label-names-note = 비우면 색의 이름을 씁니다
 # 압축 파일의 암호를 묻는 창.
 password-title = 암호 입력
 password-field = 암호

@@ -8,6 +8,7 @@ use rf_vfs::convert::PictureFormat;
 
 use crate::convert::ConvertOffer;
 use crate::i18n::{Lang, Localizer};
+use crate::state::StickerMenu;
 use crate::state::list_menus::{
     DropMenuFacts, LIST_MENU_NAMES, ListMenuFacts, VisitLine, blank_menu, drop_menu,
     list_menus_words, open_with_menu, row_menu, visits_menu,
@@ -15,6 +16,7 @@ use crate::state::list_menus::{
 use crate::state::menu::{MAX_DEPTH, MenuItem, depth_of};
 use crate::state::view_menu::PATH_FORMS;
 use crate::stickers::past::Said;
+use crate::stickers::{Label, Tag};
 
 /// The keys of a system: each command's own name in angle brackets, but those it has no key
 /// for (`none`).
@@ -118,6 +120,7 @@ fn the_item_menu_has_its_items_in_their_order_with_their_keys() {
             "터미널에서 열기",
             SYSTEM_FILES,
             "즐겨찾기에 추가",
+            "라벨과 태그",
             "모음에 담기",
             "이름 바꾸기",
             "-",
@@ -149,6 +152,7 @@ fn the_item_menu_has_its_items_in_their_order_with_their_keys() {
             "open-terminal",
             "open-system-files",
             "add-favorite",
+            "",
             "",
             "rename",
             "delete",
@@ -243,6 +247,7 @@ fn the_item_menu_offers_what_the_items_and_the_system_allow() {
             "-",
             "열기",
             "빠른 보기",
+            "라벨과 태그",
             "모음에 담기",
             "이름 한꺼번에 바꾸기…",
             "-",
@@ -259,10 +264,12 @@ fn the_item_menu_offers_what_the_items_and_the_system_allow() {
     );
     assert_eq!(titled(&items, "여기로 이동").id.as_str(), "paste-move-into");
     assert_eq!(titled(&items, "여기로 이동").shortcut, "<paste-move>");
-    // The clipboard holds no files: the pastes are off, nothing else.
+    // The clipboard holds no files, and nothing is known of the labels: the pastes and the sub-menu of
+    // those are off, nothing else.
     assert!(!titled(&items, "붙여넣기").enabled);
     assert!(!titled(&items, "여기로 이동").enabled);
-    assert_eq!(items.iter().filter(|item| !item.enabled).count(), 2);
+    assert!(!titled(&items, "라벨과 태그").enabled);
+    assert_eq!(items.iter().filter(|item| !item.enabled).count(), 3);
     let pasting = row(
         &ListMenuFacts {
             can_paste: true,
@@ -287,14 +294,21 @@ fn the_trash_and_this_pc_have_their_own_item_menus() {
     let items = row(&trash, WINDOWS);
     assert_eq!(
         titles(&items),
-        ["복원", "위치를 골라 꺼내기…", "-", "영구 삭제…"]
+        [
+            "복원",
+            "위치를 골라 꺼내기…",
+            "라벨과 태그",
+            "-",
+            "영구 삭제…"
+        ]
     );
     assert_eq!(
         ids(&items),
-        ["restore", "restore-elsewhere", "delete-from-trash"]
+        ["restore", "restore-elsewhere", "", "delete-from-trash"]
     );
     assert!(!items[0].enabled, "no place the trash keeps");
-    assert_eq!(items[3].shortcut, "<trash>");
+    assert!(!items[2].enabled, "nothing in the trash has a label");
+    assert_eq!(items[4].shortcut, "<trash>");
     let kept = row(
         &ListMenuFacts {
             can_restore: true,
@@ -310,8 +324,9 @@ fn the_trash_and_this_pc_have_their_own_item_menus() {
         },
         WINDOWS,
     );
-    assert_eq!(titles(&pc), ["열기"]);
-    assert_eq!(ids(&pc), ["open"]);
+    assert_eq!(titles(&pc), ["열기", "라벨과 태그"]);
+    assert_eq!(ids(&pc), ["open", ""]);
+    assert!(!pc[1].enabled, "a drive has none");
     assert_eq!(pc[0].shortcut, "<open>");
 }
 
@@ -335,6 +350,7 @@ fn an_archive_has_its_own_menus() {
             "-",
             "열기",
             "빠른 보기",
+            "라벨과 태그",
             "-",
             "속성"
         ]
@@ -356,6 +372,7 @@ fn an_archive_has_its_own_menus() {
             "open-as-archive",
             "open-location",
             "quick-look",
+            "",
             "properties"
         ]
     );
@@ -530,6 +547,84 @@ fn sounds_and_videos_say_what_converts_them() {
     assert_eq!(titles(&converts(&[Kind::Sound], true))[0], "MP3");
     assert_eq!(converts(&[Kind::Archive], true), []);
     assert_eq!(converts(&[Kind::Picture, Kind::Sound], false), []);
+}
+
+/// 라벨과 태그 ▸ has the seven labels with their colors and keys, a mark on what all items have, the tags that
+/// are used most, and the two windows.
+#[test]
+fn the_item_menu_gives_labels_and_tags() {
+    let names = ["중요", "주황", "노랑", "초록", "파랑", "보라", "회색"];
+    let shown = StickerMenu {
+        labels: names.map(|name| (name.to_owned(), name == "중요")).into(),
+        labelled: true,
+        tags: ["여행", "open"]
+            .map(|text| (Tag::new(text).expect("a tag"), text == "여행"))
+            .into(),
+    };
+    let with = |stickers: StickerMenu| {
+        let facts = ListMenuFacts {
+            stickers: Some(stickers),
+            ..everything()
+        };
+        let items = row(&facts, WINDOWS);
+        let item = titled(&items, "라벨과 태그");
+        assert!(item.enabled);
+        item.children().expect("a sub-menu").to_vec()
+    };
+    let items = with(shown.clone());
+    let all_titles = titles(&items);
+    assert_eq!(all_titles[..7], names);
+    assert_eq!(
+        all_titles[7..],
+        [
+            "라벨 떼기",
+            "-",
+            "태그 달기…",
+            "여행",
+            "open",
+            "-",
+            "라벨 이름 바꾸기…"
+        ]
+    );
+    assert_eq!(
+        ids(&items),
+        [
+            "label:red",
+            "label:orange",
+            "label:yellow",
+            "label:green",
+            "label:blue",
+            "label:purple",
+            "label:gray",
+            "label-off",
+            "tags",
+            "tag:여행",
+            "tag:open",
+            "label-names"
+        ]
+    );
+    for (item, label) in items.iter().zip(Label::ALL) {
+        assert_eq!(item.swatch, Some(label));
+        assert_eq!(item.shortcut, format!("<label-{}>", label.number()));
+        assert_eq!(item.checked, Some(label == Label::Red));
+    }
+    assert!(items[7..].iter().all(|item| item.swatch.is_none()));
+    assert_eq!(items[7].shortcut, "<label-off>");
+    assert_eq!(items[9].shortcut, "<edit-tags>");
+    assert_eq!(items[10].checked, Some(true));
+    assert_eq!(items[11].checked, Some(false));
+    assert!(items[7].enabled);
+    // No label to take off, and no tag in use yet: the line that parts them from the names stays one.
+    let none = with(StickerMenu {
+        labelled: false,
+        tags: Vec::new(),
+        ..shown
+    });
+    assert!(!none[7].enabled);
+    assert_eq!(
+        titles(&none)[8..],
+        ["-", "태그 달기…", "-", "라벨 이름 바꾸기…"]
+    );
 }
 
 /// 풀어진 이름 합치기… is beside 이름 바꾸기, for what has such a name or may have one in it.

@@ -1,13 +1,15 @@
 //! The light's pictures and its rest, at times the tests give; and what lies on the glass stays
 //! readable in every theme, whatever the light does.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::*;
 use crate::light::hue::{Hue, Tally};
 use crate::light::paint::paint;
-use crate::theme::{Builtin, contrast};
+use crate::stickers::Label;
+use crate::theme::{Builtin, contrast, label_color, stain_strength, stain_veil};
 
 const LEFT: Area = Area {
     x: 246.0,
@@ -389,10 +391,9 @@ fn lowest(scene: &Scene, tokens: &Tokens) -> f64 {
     low
 }
 
-/// WCAG's 4.5 : 1 for every text on the glass, over every pixel of the light: whatever kind of
-/// items a folder has, while a job runs either way, and while rings run.
-#[test]
-fn text_on_the_glass_is_readable_over_any_light() {
+/// Calls `each` with the pictures of `theme` in which its light is the fullest: whatever kind of items a folder
+/// has, while a job runs either way, and while rings run. And with what the picture is of.
+fn fullest_scenes(theme: Builtin, mut each: impl FnMut(&Scene, &str)) {
     let kinds = [
         Hue::Folder,
         Hue::Picture,
@@ -403,6 +404,41 @@ fn text_on_the_glass_is_readable_over_any_light() {
         Hue::Archive,
         Hue::Other,
     ];
+    let start = Instant::now();
+    for (at, kind) in kinds.into_iter().enumerate() {
+        let mut stage = stage(theme, Motion::Flowing, start);
+        let mut now = start + Duration::from_secs(5);
+        let next = kinds[(at + 3) % kinds.len()];
+        stage.show(0, Some(sky("/one", &[(kind, 400)])), now);
+        stage.show(1, Some(sky("/two", &[(next, 90), (kind, 60)])), now);
+        now += FADE;
+        // A copy one way, then one the other way, each until it is nearly done.
+        for (id, (from, to)) in [(0, 1), (1, 0)].into_iter().enumerate() {
+            let id = u32::try_from(id).expect("small");
+            stage.work(id, Some(from), Some(to), now);
+            stage.progress(id, 0.8);
+            now += Duration::from_secs(1);
+            for step in 0..24 {
+                let Some((scene, _)) = stage.next(now) else {
+                    break;
+                };
+                if step % 6 == 5 {
+                    each(&scene, &format!("{theme:?} {kind:?} {id} {step}"));
+                }
+                now += ms(100);
+                if step == 11 {
+                    stage.work_ended(id, End::Done, now);
+                    stage.turn_to(0, now);
+                }
+            }
+        }
+    }
+}
+
+/// WCAG's 4.5 : 1 for every text on the glass, over every pixel of the light: whatever kind of
+/// items a folder has, while a job runs either way, and while rings run.
+#[test]
+fn text_on_the_glass_is_readable_over_any_light() {
     std::thread::scope(|scope| {
         for theme in &Builtin::ALL[3..] {
             scope.spawn(move || {
@@ -410,34 +446,87 @@ fn text_on_the_glass_is_readable_over_any_light() {
                 // On what is opaque even in these: menus, dialogs, quick look.
                 let faint = contrast(tokens.color.faint, tokens.color.panel);
                 assert!(faint >= 4.5, "{theme:?}: {faint:.2}");
-                let start = Instant::now();
-                for (at, kind) in kinds.into_iter().enumerate() {
-                    let mut stage = stage(*theme, Motion::Flowing, start);
-                    let mut now = start + Duration::from_secs(5);
-                    let next = kinds[(at + 3) % kinds.len()];
-                    stage.show(0, Some(sky("/one", &[(kind, 400)])), now);
-                    stage.show(1, Some(sky("/two", &[(next, 90), (kind, 60)])), now);
-                    now += FADE;
-                    // A copy one way, then one the other way, each until it is nearly done.
-                    for (id, (from, to)) in [(0, 1), (1, 0)].into_iter().enumerate() {
-                        let id = u32::try_from(id).expect("small");
-                        stage.work(id, Some(from), Some(to), now);
-                        stage.progress(id, 0.8);
-                        now += Duration::from_secs(1);
-                        for step in 0..24 {
-                            let Some((scene, _)) = stage.next(now) else {
-                                break;
-                            };
-                            if step % 6 == 5 {
-                                let low = lowest(&scene, &tokens);
-                                assert!(low >= 4.5, "{theme:?} {kind:?} {id} {step}: {low:.2}");
-                            }
-                            now += ms(100);
-                            if step == 11 {
-                                stage.work_ended(id, End::Done, now);
-                                stage.turn_to(0, now);
-                            }
-                        }
+                fullest_scenes(*theme, |scene, what| {
+                    let low = lowest(scene, &tokens);
+                    assert!(low >= 4.5, "{what}: {low:.2}");
+                });
+            });
+        }
+    });
+}
+
+/// Every color that a row of a list can lie on in `theme`, over the pictures of its light where it has one:
+/// the pane, the large number on it, and the ground of the row under the pointer.
+fn row_grounds(theme: Builtin) -> HashSet<Rgba> {
+    let tokens = theme.tokens();
+    let mut grounds = HashSet::new();
+    if let Some(light) = &tokens.light {
+        fullest_scenes(theme, |scene, _| {
+            let picture = paint(scene);
+            let (columns, rows) = (picture.width() as usize, picture.height() as usize);
+            for (at, pixel) in picture.as_slice().iter().enumerate() {
+                #[expect(clippy::cast_precision_loss, reason = "a few hundred cells a side")]
+                let (x, y) = (
+                    ((at % columns) as f32 + 0.5) * scene.width / columns as f32,
+                    ((at / columns) as f32 + 0.5) * scene.height / rows as f32,
+                );
+                let within = |area: Area| {
+                    (area.x..=area.x + area.width).contains(&x)
+                        && (area.y..=area.y + area.height).contains(&y)
+                };
+                let under = Rgba::rgb(pixel.r, pixel.g, pixel.b);
+                for (area, share) in [(LEFT, light.pane_active), (RIGHT, light.pane)] {
+                    if within(area) {
+                        let glass = over(tokens.color.panel, under, share);
+                        grounds.insert(glass);
+                        grounds.insert(over(tokens.color.text, glass, light.number));
+                    }
+                }
+            }
+        });
+    } else {
+        grounds.insert(tokens.color.panel);
+    }
+    let raised = tokens.color.raised;
+    let share = f32::from(raised.alpha) / 255.0;
+    let pointed: Vec<Rgba> = grounds
+        .iter()
+        .map(|ground| over(raised, *ground, share))
+        .collect();
+    grounds.extend(pointed);
+    grounds
+}
+
+/// A name with a label reads in every theme, with each of the seven colors behind it, over every pixel that a
+/// row can lie on, also where the color fades out; and the color shows, but for high contrast, where the
+/// number of the label tells it.
+#[test]
+fn names_are_readable_on_every_stain() {
+    std::thread::scope(|scope| {
+        for theme in &Builtin::ALL {
+            scope.spawn(move || {
+                let tokens = theme.tokens();
+                let strength = stain_strength(&tokens);
+                if *theme == Builtin::HighContrast {
+                    assert!(strength <= 0.0, "{strength}");
+                    return;
+                }
+                assert!(strength >= 0.12, "{theme:?}: {strength}");
+                let (grounds, veil) = (row_grounds(*theme), stain_veil(&tokens));
+                for label in Label::ALL {
+                    for share in [1.0, 0.5, 0.25] {
+                        let stained = |ground| {
+                            let veiled = over(tokens.color.panel, ground, veil);
+                            over(over(label_color(label), veiled, strength), ground, share)
+                        };
+                        let low = grounds
+                            .iter()
+                            .map(|ground| contrast(tokens.color.text, stained(*ground)))
+                            .fold(f64::MAX, f64::min);
+                        assert!(
+                            low >= 4.5,
+                            "{theme:?} {label:?} {strength} x {share}: {low:.2}"
+                        );
                     }
                 }
             });

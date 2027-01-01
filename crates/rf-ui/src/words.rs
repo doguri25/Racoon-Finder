@@ -3394,6 +3394,8 @@ pub enum Blocked {
     Search,
     Pack,
     Collect,
+    /// To give a label or a tag.
+    Sticker,
 }
 
 impl Blocked {
@@ -3414,6 +3416,7 @@ impl Blocked {
             | Blocked::Share
             | Blocked::Pack
             | Blocked::Collect
+            | Blocked::Sticker
             | Blocked::Favorite => true,
             Blocked::Copy
             | Blocked::Transfer
@@ -3466,6 +3469,7 @@ fn blocked(place: &'static str, what: Blocked) -> String {
         Blocked::Search => "search",
         Blocked::Pack => "pack",
         Blocked::Collect => "collect",
+        Blocked::Sticker => "sticker",
     };
     t(
         "shell-blocked",

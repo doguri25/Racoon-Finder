@@ -64,10 +64,11 @@ use crate::selection::Selection;
 use crate::settings::{DragDefault, FilterBy, FontScale, OpenIn};
 use crate::state::drop_rule::DropChoice;
 use crate::state::{
-    AppState, Column, Completion, DropSpot, HistoryView, LEFT, LinkFacts, MenuFacts, Names,
-    PLAYER_STEP, PathForm, PlayerShown, PreviewShown, RIGHT, RecentAt, SelectState, ViewMode,
-    WornChip,
+    AppState, Column, Completion, DropSpot, HistoryView, LEFT, LabelNames, LinkFacts, MenuFacts,
+    Names, PLAYER_STEP, PathForm, PlayerShown, PreviewShown, RIGHT, RecentAt, SelectState, Spread,
+    TagForm, ViewMode, WornChip,
 };
+use crate::stickers::Label;
 use crate::theme::{self, Colors, Fonts, IconStyle, LightTokens, Rgba, Sizes, Tokens};
 use crate::tree::{NodeId, Tree, TreeRowData};
 use crate::windows::WindowId;
@@ -76,11 +77,12 @@ use crate::{
     ColumnView, CompareKeys, CompareWindow, ConfirmView, ConflictView, ConvertView, Crumb,
     DialogKind, DragPointer, DropAt, DropPlace, DupsKeys, DupsWindow, ErrorView, FactRow, FileRow,
     FilterChip, FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, ItemMenu, JobGraph,
-    JobRowView, JobTray, JobWindow, LinkEntry, MainWindow, MessageView, NameView, NoticeWindow,
-    PackView, PaneView, PasswordView, PatternView, PdfKeys, PdfWindow, PhotoKeys, PhotoWindow,
-    PickTarget, PickView, PlaceFit, PlayerView, PreflightView, PreviewKind, PreviewView,
-    PropertiesView, RecentRowView, RecoveryView, RowKind, SearchView, SectionHead, Shortcuts,
-    TabItem, TextKeys, TextWindow, Theme, Tr, TrashView, TreeRow, VisitEntry,
+    JobRowView, JobTray, JobWindow, LabelNamesView, LinkEntry, MainWindow, MessageView, NameView,
+    NoticeWindow, PackView, PaneView, PasswordView, PatternView, PdfKeys, PdfWindow, PhotoKeys,
+    PhotoWindow, PickTarget, PickView, PlaceFit, PlayerView, PreflightView, PreviewKind,
+    PreviewView, PropertiesView, RecentRowView, RecoveryView, RowKind, SearchView, SectionHead,
+    Shortcuts, TabItem, TagChipView, TagsView, TextKeys, TextWindow, Theme, Tr, TrashView, TreeRow,
+    VisitEntry,
 };
 
 mod sizes;
@@ -1076,9 +1078,12 @@ impl FileRows {
             return;
         };
         if let Some(label) = sticker.label {
+            row.label = i32::from(label.number());
             row.label_name = words::label_name(label, worn.label_name(label)).into();
         }
+        row.tagged = !sticker.tags.is_empty();
         row.tag_names = sticker.tags_text().into();
+        row.worn = words::worn_says(&row.label_name, &row.tag_names).into();
     }
 
     /// Writes into `row`, that of `entry`, the tags that Finder gave it.
@@ -1847,6 +1852,9 @@ pub fn file_row(entry: &Entry, selected: bool, tz: &TimeZone, show_extensions: b
         // The label and the tags, which the list knows ([`FileRows::wear`]).
         label_name: SharedString::new(),
         tag_names: SharedString::new(),
+        label: 0,
+        tagged: false,
+        worn: SharedString::new(),
         kind: kind_label(entry).into(),
         extension: file_extension(entry)
             .map(|ext| ext.to_string_lossy().to_lowercase())
@@ -2658,6 +2666,10 @@ pub fn show_shortcuts(window: &MainWindow, os: Os) {
     shown.set_paste_move(key(Command::PasteMove));
     shown.set_copy_path(key(Command::CopyPath));
     shown.set_copy_path_form(PathForm::of_key(os).number());
+    let labels = Label::ALL.map(|label| key(Command::GiveLabel(label)));
+    shown.set_labels(ModelRc::from(labels));
+    shown.set_label_off(key(Command::TakeLabelOff));
+    shown.set_edit_tags(key(Command::EditTags));
     shown.set_properties(key(Command::Properties));
     shown.set_open_terminal(key(Command::OpenTerminal));
     shown.set_system_menu(key(Command::SystemMenu));
@@ -2845,6 +2857,9 @@ where
     // Asked only for a light: a window that is asked draws each picture with more work from then on.
     let blended = light.is_some() && blends(window.window());
     show_glass(&shown, color, light.as_ref(), blended);
+    shown.set_stain(theme::stain_strength(tokens));
+    shown.set_stain_veil(theme::stain_veil(tokens));
+    shown.set_stain_fades(blended);
     shown.invoke_given();
 }
 
@@ -3448,6 +3463,8 @@ pub fn dialog_kind(modal: Option<&Modal>, quitting: bool) -> DialogKind {
         Some(Modal::Pattern(_)) => DialogKind::Pattern,
         Some(Modal::Search(_)) => DialogKind::Search,
         Some(Modal::Batch(_)) => DialogKind::Batch,
+        Some(Modal::Tags(_)) => DialogKind::Tags,
+        Some(Modal::LabelNames(_)) => DialogKind::LabelNames,
         Some(Modal::Properties) => DialogKind::Properties,
     }
 }
@@ -3993,6 +4010,54 @@ pub fn convert_view(draft: &ConvertDraft) -> ConvertView {
             .map(words::convert_problem)
             .unwrap_or_default()
             .into(),
+    }
+}
+
+/// 태그 달기, numbered `serial` (a new number starts its keys again).
+pub fn tags_view(form: &TagForm, serial: i32) -> TagsView {
+    let chips = form.chips.iter().map(|(tag, spread)| TagChipView {
+        text: tag.text().into(),
+        says: words::tag_says(tag.text(), *spread).into(),
+        spread: match spread {
+            Spread::All => 0,
+            Spread::Some => 1,
+            Spread::Taken => 2,
+        },
+    });
+    let offers = form.offers.iter().map(|tag| SharedString::from(tag.text()));
+    TagsView {
+        serial,
+        items: words::tagged_items(form.only(), form.items).into(),
+        chips: chips.collect::<Vec<_>>().as_slice().into(),
+        text: form.text.as_str().into(),
+        takes: form.takes,
+        offers: offers.collect::<Vec<_>>().as_slice().into(),
+        at: form.at.and_then(|at| i32::try_from(at).ok()).unwrap_or(-1),
+        problem: form
+            .problem
+            .map(words::tag_problem)
+            .unwrap_or_default()
+            .into(),
+    }
+}
+
+/// 라벨 이름 바꾸기, numbered in the same way.
+pub fn label_names_view(names: &LabelNames, serial: i32) -> LabelNamesView {
+    LabelNamesView {
+        serial,
+        colors: Label::ALL
+            .map(|label| SharedString::from(words::label_name(label, None)))
+            .into(),
+        says: Label::ALL
+            .map(|label| SharedString::from(words::label_field(label)))
+            .into(),
+        texts: names.had.each_ref().map(SharedString::from).into(),
+        wrong: Label::ALL.map(|label| names.is_wrong(label)).into(),
+        problem: if names.can_confirm() {
+            SharedString::new()
+        } else {
+            words::label_name_too_long().into()
+        },
     }
 }
 

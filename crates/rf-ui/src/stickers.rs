@@ -38,6 +38,7 @@ pub mod disks;
 pub mod file;
 mod folders;
 pub mod follow;
+mod given;
 pub mod meet;
 pub mod past;
 #[cfg(test)]
@@ -46,6 +47,7 @@ pub mod tests;
 use came::Came;
 use folders::Folders;
 use follow::{InTrash, Merge, Packed};
+use given::Given;
 use meet::ByMade;
 use past::{Past, Was};
 
@@ -57,6 +59,8 @@ pub const MOST_TAGS: usize = 50;
 pub const MOST_KINDS: usize = 1_000;
 /// The most characters a tag can have.
 pub const LONGEST_TAG: usize = 50;
+/// The most characters that the user can give a label as its name.
+pub const LONGEST_LABEL_NAME: usize = 30;
 
 /// The color an item is labeled with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -100,7 +104,7 @@ impl Label {
         }
     }
 
-    fn of_key(key: &str) -> Option<Label> {
+    pub(crate) fn of_key(key: &str) -> Option<Label> {
         Label::ALL.into_iter().find(|label| label.key() == key)
     }
 }
@@ -156,6 +160,11 @@ impl Tag {
 
     pub fn text(&self) -> &str {
         &self.0.text
+    }
+
+    /// Whether `part` is in it, which is without what two spellings of one tag may differ in.
+    pub(crate) fn has(&self, part: &str) -> bool {
+        self.0.key.contains(part)
     }
 }
 
@@ -252,10 +261,10 @@ pub struct Item {
 
 /// What came about for an item in this run, and when: a job that was under way then tells of it only once it has
 /// ended, and what it has done to the place does not count against this. No file has any of it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Times {
-    /// The user last gave or took something of its sticker.
-    given: Option<SystemTime>,
+    /// The user gave or took something of its sticker, and what that was.
+    given: Given,
     /// A worker found that it had come to its place.
     found: Option<SystemTime>,
     /// A worker told what is at its place, which may be another one than before.
@@ -505,6 +514,22 @@ impl Used {
     }
 }
 
+impl Item {
+    /// It wears `sticker` from now on; what it wore.
+    fn wear(&mut self, sticker: Sticker) -> Sticker {
+        // What a later version said in the place of what is said now.
+        for (key, said) in [
+            ("l", sticker.label.is_some()),
+            ("t", !sticker.tags.is_empty()),
+        ] {
+            if said {
+                self.extra.remove(key);
+            }
+        }
+        std::mem::replace(&mut self.sticker, sticker)
+    }
+}
+
 impl Folder {
     /// The item `name`, when it has a label or a tag.
     pub fn get(&self, name: &OsStr) -> Option<&Item> {
@@ -533,17 +558,8 @@ impl Folder {
         };
         let item = Arc::make_mut(item);
         item.dir = dir;
-        // What a later version said in the place of what is said now.
-        for (key, said) in [
-            ("l", sticker.label.is_some()),
-            ("t", !sticker.tags.is_empty()),
-        ] {
-            if said {
-                item.extra.remove(key);
-            }
-        }
-        item.sticker = sticker;
-        item.times.given = Some(given);
+        let was = item.wear(sticker);
+        item.times.given.note(given, was);
         if item.sticker.is_empty() && item.extra.is_empty() {
             self.items.remove(name);
         }
@@ -874,6 +890,18 @@ impl Stickers {
             self.names = names;
             self.changed();
         }
+    }
+
+    /// Gives those labels of `names` that name, and leaves the others what they are called.
+    pub(crate) fn rename_labels(&mut self, names: Vec<(Label, Option<String>)>) {
+        let mut all = self
+            .names
+            .clone()
+            .map(|name| name.map(|name| name.to_string()));
+        for (label, name) in names {
+            all[label as usize] = name;
+        }
+        self.name_labels(all);
     }
 
     /// Whether there are items, in the trash or not.

@@ -13,7 +13,7 @@ use super::super::file::to_text;
 use super::super::meet::Met;
 use super::super::past::{Past, Said};
 use super::super::tests::{add, at, give, items, label_at, tag, whole};
-use super::super::{Label, Proof, Used};
+use super::super::{Change, Label, LabelChange, Proof, Used};
 use super::*;
 
 /// The disk `id` with its root at `root`.
@@ -505,6 +505,255 @@ fn what_the_user_gave_while_the_job_ran_stays() {
     assert_eq!(label_at(&all, "b/x.txt"), Some(Label::Blue));
     assert_eq!(label_at(&all, "b/y.txt"), Some(Label::Gray));
     assert_eq!(label_at(&all, "a/x.txt"), None);
+    is_counted(&all);
+}
+
+/// The user does `change` to the item at `path` in a window, a minute after the job of `done` began.
+fn on_the_way(all: &mut Stickers, done: &JobReport, path: &str, change: &Change) {
+    all.asked_at(Some(done.started + Duration::from_secs(60)));
+    let (folder, name) = in_folder(path);
+    let order = HistoryOrder::default();
+    let targets = items(folder, &[&name]);
+    let (changed, _) = all.change_in_step(&targets, change, Said::Label, order, None);
+    assert_eq!(changed.items, 1, "{path}");
+    all.asked_at(None);
+}
+
+/// Ctrl+Z, or `again` Ctrl+Y, for the labels and tags: the items that it was done to.
+fn turn(all: &mut Stickers, again: bool) -> Vec<VPath> {
+    let turned = all.turn(again, HistoryOrder::default()).expect("a step");
+    turned.paths
+}
+
+/// The label and the tags of the item at `path`.
+fn worn(all: &Stickers, path: &str) -> (Option<Label>, Vec<String>) {
+    let sticker = all.at(&at(path)).cloned().unwrap_or_default();
+    let tags = sticker.tags.iter().map(|tag| tag.text().to_owned());
+    (sticker.label, tags.collect())
+}
+
+/// What [`worn`] gives for the label `label` and the tags `tags`.
+fn wears(label: Option<Label>, tags: &[&str]) -> (Option<Label>, Vec<String>) {
+    (label, tags.iter().map(|tag| (*tag).to_owned()).collect())
+}
+
+fn take_off() -> Change {
+    Change {
+        label: LabelChange::TakeOff,
+        ..Change::default()
+    }
+}
+
+fn drop_tag(text: &str) -> Change {
+    Change {
+        drop: vec![tag(text)],
+        ..Change::default()
+    }
+}
+
+/// The file shows at its new place before the job tells of it, with nothing of its own yet: what the user
+/// gives it there comes on top of what it brings along.
+#[test]
+fn what_the_user_gave_on_the_way_takes_nothing_from_what_comes() {
+    let mut all = known(&one(), &[("a/y.txt", Label::Blue)]);
+    all.change(&items("a", &["x.txt"]), &add(&["trip", "work"]));
+    all.change(&items("a", &["y.txt"]), &add(&["trip"]));
+    let moves = [("a/x.txt", "b/x.txt"), ("a/y.txt", "b/y.txt")];
+    let moved = left(a_move(&moves, &[], &[]));
+    on_the_way(&mut all, &moved, "b/x.txt", &give(Label::Red));
+    on_the_way(&mut all, &moved, "b/y.txt", &add(&["new"]));
+    all.follow(&moved);
+
+    assert_eq!(
+        worn(&all, "b/x.txt"),
+        wears(Some(Label::Red), &["trip", "work"])
+    );
+    assert_eq!(
+        worn(&all, "b/y.txt"),
+        wears(Some(Label::Blue), &["trip", "new"])
+    );
+    assert_eq!(all.used().items(), 2, "nothing is left at the old places");
+    is_counted(&all);
+
+    // An undo takes what the user gave, and leaves what the file had.
+    assert_eq!(turn(&mut all, false), [at("b/y.txt")]);
+    assert_eq!(worn(&all, "b/y.txt"), wears(Some(Label::Blue), &["trip"]));
+    assert_eq!(turn(&mut all, false), [at("b/x.txt")]);
+    assert_eq!(worn(&all, "b/x.txt"), wears(None, &["trip", "work"]));
+    assert_eq!(turn(&mut all, true), [at("b/x.txt")]);
+    assert_eq!(
+        worn(&all, "b/x.txt"),
+        wears(Some(Label::Red), &["trip", "work"])
+    );
+    is_counted(&all);
+
+    // All of it goes back with the file, and the undo finds it there.
+    let back = a_move(&[("b/x.txt", "a/x.txt")], &[], &[]);
+    let mut back = undone(&moved, back);
+    back.started += Duration::from_secs(600);
+    all.follow(&back);
+    assert_eq!(
+        worn(&all, "a/x.txt"),
+        wears(Some(Label::Red), &["trip", "work"])
+    );
+    assert_eq!(turn(&mut all, false), [at("a/x.txt")]);
+    assert_eq!(worn(&all, "a/x.txt"), wears(None, &["trip", "work"]));
+    is_counted(&all);
+}
+
+/// What was undone before the job told of it can be done again all the same.
+#[test]
+fn what_the_user_undid_on_the_way_is_done_again_to_what_came() {
+    let mut all = known(&one(), &[("a/x.txt", Label::Blue)]);
+    let moved = left(a_move(&[("a/x.txt", "b/x.txt")], &[], &[]));
+    on_the_way(&mut all, &moved, "b/x.txt", &add(&["new"]));
+    all.asked_at(Some(moved.started + Duration::from_secs(90)));
+    assert_eq!(turn(&mut all, false), [at("b/x.txt")]);
+    all.asked_at(None);
+    all.follow(&moved);
+    assert_eq!(worn(&all, "b/x.txt"), wears(Some(Label::Blue), &[]));
+    assert_eq!(turn(&mut all, true), [at("b/x.txt")]);
+    assert_eq!(worn(&all, "b/x.txt"), wears(Some(Label::Blue), &["new"]));
+    is_counted(&all);
+}
+
+/// Where the file took the place of another one, the sticker of that one showed until the job told: only what
+/// the user has done to it goes to the file that is there now.
+#[test]
+fn what_the_user_did_to_a_place_goes_to_the_file_that_took_it() {
+    let names = ["tag", "label", "off", "drop", "all"];
+    let mut all = known(&one(), &[]);
+    let old = names.map(|name| format!("{name}.txt"));
+    let old: Vec<&str> = old.iter().map(String::as_str).collect();
+    for (folder, label, tags) in [
+        ("a", Label::Red, ["same", "its"]),
+        ("b", Label::Gray, ["same", "old"]),
+    ] {
+        all.change(&items(folder, &old), &give(label));
+        all.change(&items(folder, &old), &add(&tags));
+    }
+    let moves = old
+        .iter()
+        .map(|name| pair(&format!("a/{name}"), &format!("b/{name}")));
+    let moved = left(UndoRecord::Moved {
+        moves: moves.collect(),
+        created_dirs: Vec::new(),
+        removed_dirs: Vec::new(),
+        overwritten: old.len() as u64,
+        copied_dirs: Vec::new(),
+    });
+    on_the_way(&mut all, &moved, "b/tag.txt", &add(&["new"]));
+    on_the_way(&mut all, &moved, "b/label.txt", &give(Label::Green));
+    on_the_way(&mut all, &moved, "b/off.txt", &take_off());
+    on_the_way(&mut all, &moved, "b/drop.txt", &drop_tag("same"));
+    for change in [give(Label::Green), add(&["new"]), drop_tag("same")] {
+        on_the_way(&mut all, &moved, "b/all.txt", &change);
+    }
+    all.follow(&moved);
+
+    let red = Some(Label::Red);
+    for (name, is) in [
+        ("tag", wears(red, &["same", "its", "new"])),
+        ("label", wears(Some(Label::Green), &["same", "its"])),
+        ("off", wears(None, &["same", "its"])),
+        ("drop", wears(red, &["its"])),
+        ("all", wears(Some(Label::Green), &["its", "new"])),
+    ] {
+        assert_eq!(worn(&all, &format!("b/{name}.txt")), is, "{name}");
+    }
+    is_counted(&all);
+    // One after another, back to what the file had.
+    for _ in 0..3 {
+        assert_eq!(turn(&mut all, false), [at("b/all.txt")]);
+    }
+    assert_eq!(worn(&all, "b/all.txt"), wears(red, &["same", "its"]));
+    for name in ["drop", "off", "label", "tag"] {
+        let path = format!("b/{name}.txt");
+        assert_eq!(turn(&mut all, false), [at(&path)]);
+        assert_eq!(worn(&all, &path), wears(red, &["same", "its"]), "{name}");
+    }
+    is_counted(&all);
+}
+
+/// What the user has taken off leaves nothing to come: the place keeps what it has.
+#[test]
+fn a_label_that_was_taken_off_does_not_come_back_with_the_file() {
+    let labels = [("a/x.txt", Label::Red), ("b/x.txt", Label::Gray)];
+    let mut all = known(&one(), &labels);
+    all.change(&items("b", &["x.txt"]), &add(&["old"]));
+    let moved = left(a_move(&[("a/x.txt", "b/x.txt")], &[], &[]));
+    on_the_way(&mut all, &moved, "b/x.txt", &take_off());
+    all.follow(&moved);
+    assert_eq!(worn(&all, "b/x.txt"), wears(None, &["old"]));
+    assert_eq!(label_at(&all, "a/x.txt"), None);
+    is_counted(&all);
+}
+
+/// Two files have exchanged their names: what the user did to one of them by its old name is of that one.
+#[test]
+fn what_the_user_gave_before_names_were_exchanged_goes_along() {
+    let mut all = known(&one(), &[("a/x", Label::Red), ("a/y", Label::Blue)]);
+    let exchanged = left(UndoRecord::RenamedMany {
+        items: vec![pair("a/y", "a/x"), pair("a/x", "a/y")],
+    });
+    on_the_way(&mut all, &exchanged, "a/x", &add(&["new"]));
+    all.follow(&exchanged);
+    assert_eq!(worn(&all, "a/x"), wears(Some(Label::Blue), &[]));
+    assert_eq!(worn(&all, "a/y"), wears(Some(Label::Red), &["new"]));
+    assert_eq!(turn(&mut all, false), [at("a/y")]);
+    assert_eq!(worn(&all, "a/y"), wears(Some(Label::Red), &[]));
+    is_counted(&all);
+}
+
+#[test]
+fn what_the_user_gave_to_a_folder_on_the_way_stays_with_what_both_had() {
+    let labels = [("in/pics/", Label::Red), ("out/pics/", Label::Blue)];
+    let mut all = known(&one(), &labels);
+    all.change(&items("in", &["pics/"]), &add(&["trip"]));
+    all.change(&items("out", &["pics/"]), &add(&["home"]));
+    let merged = left(a_move(
+        &[("in/pics/x.jpg", "out/pics/x.jpg")],
+        &[],
+        &["in/pics"],
+    ));
+    on_the_way(&mut all, &merged, "out/pics/", &give(Label::Green));
+    all.follow(&merged);
+    assert_eq!(
+        worn(&all, "out/pics"),
+        wears(Some(Label::Green), &["home", "trip"])
+    );
+    is_counted(&all);
+
+    // The undo of the move parts them again, and that of the label comes after it.
+    let back = UndoRecord::Moved {
+        moves: vec![pair("out/pics/x.jpg", "in/pics/x.jpg")],
+        created_dirs: vec![at("in/pics")],
+        removed_dirs: Vec::new(),
+        overwritten: 0,
+        copied_dirs: Vec::new(),
+    };
+    let mut back = undone(&merged, back);
+    back.started += Duration::from_secs(600);
+    all.follow(&back);
+    assert_eq!(worn(&all, "in/pics"), wears(Some(Label::Red), &["trip"]));
+    assert_eq!(worn(&all, "out/pics"), wears(Some(Label::Green), &["home"]));
+    assert_eq!(turn(&mut all, false), [at("out/pics")]);
+    assert_eq!(worn(&all, "out/pics"), wears(Some(Label::Blue), &["home"]));
+    is_counted(&all);
+}
+
+/// The same for what comes back from the trash.
+#[test]
+fn what_the_user_gave_while_it_came_back_takes_nothing_from_it() {
+    let mut all = known(&one(), &[]);
+    all.change(&items("a", &["x.txt"]), &add(&["trip"]));
+    all.follow(&to_trash(&[("a/x.txt", "x.txt")]));
+    let back = put_back(listed("a/x.txt", "x.txt"), "a/x.txt");
+    on_the_way(&mut all, &back, "a/x.txt", &give(Label::Red));
+    all.follow(&back);
+    assert_eq!(worn(&all, "a/x.txt"), wears(Some(Label::Red), &["trip"]));
+    assert_eq!(turn(&mut all, false), [at("a/x.txt")]);
+    assert_eq!(worn(&all, "a/x.txt"), wears(None, &["trip"]));
     is_counted(&all);
 }
 

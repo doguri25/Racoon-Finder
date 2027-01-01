@@ -1,5 +1,6 @@
 //! What is done to the labels and tags in its turn, one after another: they go with what each job did to
-//! files ([`Stickers::follow_heard`]), and back with an undo ([`Stickers::turn`]). Most of it takes no time,
+//! files ([`Stickers::follow_heard`]), to items as the user gives them ([`Stickers::change_in_step`]), and
+//! back with an undo ([`Stickers::turn`]). Most of it takes no time,
 //! and is done at once. What takes longer, or has to ask a disk first, is done by a worker to a copy, which is
 //! taken when nothing else was done to them meanwhile, and made again otherwise. While it is under way, the
 //! next ones wait, and so does what other workers found out.
@@ -16,11 +17,11 @@ use super::super::{Controller, Posted, with};
 use super::{Held, KeptStickers, Since};
 use crate::loader::{Proved, Snapshot};
 use crate::path_key::way_key;
-use crate::state::AppState;
-use crate::stickers::Stickers;
+use crate::state::{AppState, Giving, StickerWork};
 use crate::stickers::disks::DiskSeen;
 use crate::stickers::follow::Followed;
 use crate::stickers::past::{Said, Turned};
+use crate::stickers::{Changed, LabelChange, Stickers, Targets};
 use crate::windows::{self, WindowId};
 use crate::words;
 
@@ -30,7 +31,7 @@ const DISKS_WITHIN: Duration = Duration::from_secs(10);
 /// So often something else may be done while a worker is at it. Then the thread of the windows does it, which
 /// may take a moment: a user who labels one file after another would keep it waiting for ever.
 const MOST_IN_VAIN: u8 = 3;
-/// The most items whose labels the thread of the windows gives back itself.
+/// The most items whose labels the thread of the windows gives, or gives back, itself.
 const MUCH_TO_TURN: usize = 2_000;
 /// The most places that are kept of what one job changed, and of how many jobs.
 const MOST_PLACES: usize = 10_000;
@@ -45,6 +46,7 @@ pub(super) enum Turn {
         heard: SystemTime,
     },
     Step(Asked),
+    Give(Given),
     /// What a worker found out about the disks, which knew `since` as it was asked.
     Told {
         since: Since,
@@ -72,6 +74,54 @@ pub(super) struct Asked {
     from: WindowId,
 }
 
+/// The user wants items to have labels or tags, or not to have them any more.
+#[derive(Clone, Debug)]
+pub(super) struct Given {
+    asked: Giving,
+    when: SystemTime,
+    /// The window that is told how it went.
+    from: WindowId,
+}
+
+impl Given {
+    fn items(&self) -> usize {
+        self.asked.targets.iter().map(|one| one.names.len()).sum()
+    }
+
+    fn do_to(&self, all: &mut Stickers) -> Did {
+        let Giving {
+            targets,
+            change,
+            what,
+            order,
+        } = &self.asked;
+        all.asked_at(Some(self.when));
+        let (changed, _) = all.change_in_step(targets, change, *what, *order, None);
+        all.asked_at(None);
+        let gives = matches!(change.label, LabelChange::Toggle(_) | LabelChange::Give(_))
+            || !change.add.is_empty();
+        Did::Given {
+            what: *what,
+            changed,
+            from: self.from,
+            places: if gives {
+                places_of(targets)
+            } else {
+                Vec::new()
+            },
+        }
+    }
+}
+
+/// Where the items `targets` are.
+fn places_of(targets: &[Targets]) -> Vec<VPath> {
+    let each = targets.iter().flat_map(|one| {
+        let names = one.names.iter();
+        names.filter_map(|(name, _)| VPath::local(one.folder.as_local()?.join(name)).ok())
+    });
+    each.collect()
+}
+
 /// What came of a turn.
 #[derive(Debug)]
 enum Did {
@@ -84,6 +134,13 @@ enum Did {
         asked: Asked,
         turned: Option<Turned>,
     },
+    Given {
+        what: Said,
+        changed: Changed,
+        from: WindowId,
+        /// Where the items are whose disks are to be asked for what tells them from others.
+        places: Vec<VPath>,
+    },
     Nothing,
 }
 
@@ -95,6 +152,7 @@ impl Turn {
                 all.follows() && (all.is_much(report) || !all.to_ask(report).is_empty())
             }
             Turn::Step(asked) => all.items_to_turn(asked.again) > MUCH_TO_TURN,
+            Turn::Give(given) => given.items() > MUCH_TO_TURN,
             Turn::Told { .. } | Turn::Gone { .. } => false,
         }
     }
@@ -120,6 +178,7 @@ impl Turn {
                     turned: turned.flatten(),
                 }
             }
+            Turn::Give(given) => given.do_to(all),
             Turn::Told { .. } | Turn::Gone { .. } => Did::Nothing,
         }
     }
@@ -198,6 +257,12 @@ impl KeptStickers {
         self.asked.set(self.asked.get() + 1);
     }
 
+    /// Whether something that the user asked for waits for its turn, or a worker is at it.
+    fn user_waits(&self) -> bool {
+        let is_users = |turn: &Turn| matches!(turn, Turn::Step(_) | Turn::Give(_));
+        self.turns.borrow().iter().any(is_users)
+    }
+
     /// Takes the first turn, which is done now.
     fn take_turn(&self) -> Option<Turn> {
         self.in_vain.set(0);
@@ -258,11 +323,8 @@ impl Controller {
     /// Undoes the change of labels or tags with the number `stamp`, or does it `again`, for this window, when
     /// it is the one whose turn it is by the engine's history `order`.
     pub(in super::super) fn turn_stickers(&self, again: bool, order: HistoryOrder, stamp: u64) {
-        let turns = self.stickers.turns.borrow();
-        let is_busy = turns.iter().any(|turn| matches!(turn, Turn::Step(_)));
-        drop(turns);
-        if is_busy {
-            self.notice(words::undo_busy());
+        if self.stickers.user_waits() {
+            self.notice(words::stickers_busy());
             return;
         }
         self.stickers.queue(Turn::Step(Asked {
@@ -273,6 +335,45 @@ impl Controller {
             from: self.id,
         }));
         self.go_on_with_stickers();
+    }
+
+    /// Does what this window asks for to the labels and tags that all windows have in common.
+    pub(in super::super) fn sticker_work(&self, work: StickerWork) {
+        let kept = &self.stickers;
+        match work {
+            StickerWork::Name(names) => {
+                // No item changes with it.
+                kept.change(move |all| all.rename_labels(names));
+                self.share_stickers();
+            }
+            StickerWork::Give(asked) => self.give_stickers(asked),
+        }
+    }
+
+    /// Gives what is `asked` for in its turn. A few items do not wait for what a worker does for a job, which
+    /// may have to wait for a disk: it is made again then.
+    fn give_stickers(&self, mut asked: Giving) {
+        let kept = &self.stickers;
+        if let LabelChange::Toggle(label) = asked.change.label
+            && !kept.is_read()
+        {
+            // The window shows none yet, and the user wants one.
+            asked.change.label = LabelChange::Give(label);
+        }
+        let given = Given {
+            asked,
+            when: SystemTime::now(),
+            from: self.id,
+        };
+        if kept.is_read() && !kept.user_waits() && given.items() <= MUCH_TO_TURN {
+            if let Some(did) = kept.change(move |all| given.do_to(all)) {
+                drop(self.turned(did));
+            }
+            self.share_stickers();
+        } else {
+            kept.queue(Turn::Give(given));
+            self.go_on_with_stickers();
+        }
     }
 
     /// Does all that waits for its turn, once the file of the labels and tags was read, until a worker has to
@@ -378,6 +479,24 @@ impl Controller {
                 }
                 Vec::new()
             }
+            Did::Given {
+                what,
+                changed,
+                from,
+                places,
+            } => {
+                // Mostly there is nothing to tell, and a window that shows very many chosen items is not
+                // drawn again for nothing.
+                if changed.over > 0 {
+                    with(from, |c| {
+                        c.update(|state| state.stickers_given(what, changed));
+                    });
+                }
+                if !places.is_empty() && changed.items > 0 {
+                    self.prove_stickers(places);
+                }
+                Vec::new()
+            }
             Did::Nothing => Vec::new(),
         }
     }
@@ -424,13 +543,23 @@ impl Controller {
         state.as_ref().is_none_or(|state| state.active_jobs() > 0)
     }
 
-    /// Every window hears how the labels and tags are now.
-    pub(in super::super) fn share_stickers(&self) {
-        let all = self.stickers.all();
-        self.each_window(|c| c.take_stickers(&all));
+    /// What the `state` of a window that opens knows of the labels and tags from the start.
+    pub(in super::super) fn start_stickers(&self, state: &mut AppState) {
+        state.set_stickers(self.stickers.all());
+        state.set_stickers_wait(self.stickers.user_waits());
     }
 
-    fn take_stickers(&self, all: &Arc<Stickers>) {
+    /// Every window hears how the labels and tags are now.
+    pub(in super::super) fn share_stickers(&self) {
+        let (all, wait) = (self.stickers.all(), self.stickers.user_waits());
+        self.each_window(|c| c.take_stickers(&all, wait));
+    }
+
+    /// They are `all` in this window, and what the user wants done to them may have to `wait`.
+    fn take_stickers(&self, all: &Arc<Stickers>, wait: bool) {
+        if let Some(state) = self.state.borrow_mut().as_mut() {
+            state.set_stickers_wait(wait);
+        }
         let state = self.state.borrow();
         let knows = |state: &AppState| state.stickers().serial() == all.serial();
         if state.as_ref().is_none_or(knows) {

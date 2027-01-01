@@ -16,7 +16,7 @@
 //
 // The menus that open at a right press take it through `AppMenuArea`, at the end.
 
-import { Theme, SelectedMark } from "theme.slint";
+import { Theme, SelectedMark, LabelSquare } from "theme.slint";
 import { Icon } from "icons.slint";
 
 // A row of a menu.
@@ -27,6 +27,8 @@ export struct MenuRowView {
     shortcut: string,
     checkable: bool,
     checked: bool,
+    // The label whose square stands before the title; 0 for none.
+    swatch: int,
     enabled: bool,
     separator: bool,
     // It opens a sub-menu, which shows (`open`).
@@ -67,10 +69,11 @@ component MenuRow {
 
     private property <length> check-width: Theme.font-body + Theme.gap-xs;
     private property <length> chevron-width: Theme.font-body;
+    private property <length> swatch-width: root.entry.swatch > 0 ? Theme.label-side + Theme.gap-s : 0px;
     private property <brush> ink: root.entry.enabled ? Theme.text : Theme.disabled;
-    // The row's own width: the mark's column, the title, the key after a gap, the sub-menu's
+    // The row's own width: the mark's column, the square of a label, the title, the key after a gap, the sub-menu's
     // arrow.
-    private property <length> wanted: Theme.gap-s + root.check-width + Theme.gap-s + title.preferred-width + (root.entry.shortcut == "" ? 0px : 2 * Theme.gap-l + keys.preferred-width) + Theme.gap-s + root.chevron-width + Theme.gap-s;
+    private property <length> wanted: Theme.gap-s + root.check-width + Theme.gap-s + root.swatch-width + title.preferred-width + (root.entry.shortcut == "" ? 0px : 2 * Theme.gap-l + keys.preferred-width) + Theme.gap-s + root.chevron-width + Theme.gap-s;
 
     min-width: root.wanted;
     preferred-width: root.wanted;
@@ -117,9 +120,15 @@ component MenuRow {
             color: root.ink;
         }
 
+        if root.entry.swatch > 0: LabelSquare {
+            x: title.x - root.swatch-width;
+            y: (parent.height - self.height) / 2;
+            label: root.entry.swatch;
+        }
+
         title := Text {
             accessible-role: none;
-            x: Theme.gap-s + root.check-width + Theme.gap-s;
+            x: Theme.gap-s + root.check-width + Theme.gap-s + root.swatch-width;
             width: max(0px, parent.width - self.x - (root.entry.shortcut == "" ? 0px : keys.preferred-width + 2 * Theme.gap-l) - root.chevron-width - 2 * Theme.gap-s);
             height: parent.height;
             text: root.entry.title;

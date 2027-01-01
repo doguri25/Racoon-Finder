@@ -129,8 +129,8 @@ use crate::state::long_press::Spot;
 use crate::state::{
     AppState, ClipboardFailure, CollectionAsk, Column, DropSpot, EJECT_COMMAND, Effect, Ejects,
     Flight, Hover, JobSeed, LEFT, Layout, LinkFacts, MenuShown, Paging, PathForm, PickedIn, RIGHT,
-    SavedPlace, Screen, ShellWork, SideRow, Subfolders, TRASH_COMMANDS, TreeMode, Unkept,
-    asked_target, by_trash, dropped_effect, preview_width, start_folders, start_place,
+    SavedPlace, Screen, ShellWork, SideRow, StickerAsk, Subfolders, TRASH_COMMANDS, TreeMode,
+    Unkept, asked_target, by_trash, dropped_effect, preview_width, start_folders, start_place,
 };
 use crate::ui_bridge::{
     self, PaneModels, PickModels, PreviewModels, PropertiesModels, RecentBlock, RecentFolder,
@@ -182,6 +182,7 @@ mod spring;
 pub mod stickers;
 mod sums;
 mod system_menu;
+mod tagging;
 #[doc(hidden)]
 pub mod testkit;
 mod text;
@@ -1099,15 +1100,7 @@ fn connect(window: &MainWindow, id: WindowId) {
         with(id, |c| c.update(|state| state.enter_path(side(s), &text)));
     });
     connect_address(window, id);
-    window.on_filter_edited(move |text| {
-        with(id, |c| c.update(|state| state.filter_edited(&text)));
-    });
-    window.on_filter_cleared(move || {
-        with(id, |c| c.update(AppState::filter_cleared));
-    });
-    window.on_filter_chip_dropped(move |i| {
-        with(id, |c| c.update_at(i, AppState::drop_worn_chip));
-    });
+    connect_filter(window, id);
     connect_view(window, id);
     window.on_row_clicked(move |s, i, ctrl, shift, on_name| {
         with(id, |c| {
@@ -1148,11 +1141,25 @@ fn connect(window: &MainWindow, id: WindowId) {
     connect_pattern(window, id);
     pack::connect(window, id);
     convert::connect(window, id);
+    tagging::connect(window, id);
     connect_search(window, id);
     batch::connect(window, id);
     connect_report(window, id);
     connect_pick(window, id);
     connect_properties(window, id);
+}
+
+/// The callbacks of the filter box and the chips beside it.
+fn connect_filter(window: &MainWindow, id: WindowId) {
+    window.on_filter_edited(move |text| {
+        with(id, |c| c.update(|state| state.filter_edited(&text)));
+    });
+    window.on_filter_cleared(move || {
+        with(id, |c| c.update(AppState::filter_cleared));
+    });
+    window.on_filter_chip_dropped(move |i| {
+        with(id, |c| c.update_at(i, AppState::drop_worn_chip));
+    });
 }
 
 /// The callbacks of the checkboxes (NAV-15) and of the long press's time (PICK-02).
@@ -3000,7 +3007,7 @@ impl Controller {
         // their orders; those of collections, with the items.
         state.set_views(self.settings.borrow().views());
         state.start_collections(self.collections.all());
-        state.set_stickers(self.stickers.all());
+        self.start_stickers(&mut state);
         {
             let settings = self.settings.borrow();
             state.set_drag_default(settings.drag_default);
@@ -3348,8 +3355,9 @@ impl Controller {
         let Some(command) = keys::pane_command(text, mods, Os::CURRENT, typing) else {
             return false;
         };
-        // A held key starts one terminal, not one for each repeat; the repeats go nowhere.
-        if repeat && command.launches() {
+        // A held key starts one terminal, not one for each repeat, and labels once; the repeats go
+        // nowhere.
+        if repeat && (command.launches() || command.turns_labels()) {
             return true;
         }
         // How the active pane's view lays its rows out.
@@ -4515,6 +4523,8 @@ impl Controller {
             self.update(AppState::eject_chosen);
         } else if let Some(asked) = CollectionAsk::of(name) {
             self.update(|state| state.collection_menu(&asked));
+        } else if let Some(asked) = StickerAsk::of(name) {
+            self.update(|state| state.sticker_ask(state.active(), asked));
         } else {
             return false;
         }
@@ -4600,6 +4610,7 @@ impl Controller {
                 order,
                 stamp,
             } => self.turn_stickers(again, order, stamp),
+            Effect::Stickers(work) => self.sticker_work(work),
             _ => {}
         }
     }
@@ -4631,9 +4642,9 @@ impl Controller {
                 | Effect::LookAtAsked { .. }
                 | Effect::Recheck(_)
                 | Effect::ReadSpace { .. } => self.on_worker(effect),
-                Effect::CollectionsChanged(_) | Effect::TurnStickers { .. } => {
-                    self.change_shared(effect);
-                }
+                Effect::CollectionsChanged(_)
+                | Effect::Stickers(_)
+                | Effect::TurnStickers { .. } => self.change_shared(effect),
                 Effect::SaveLog { report, folder } => self.save_log(report, folder),
                 Effect::Removal(_) | Effect::Update(_) => self.app_work(effect),
                 Effect::Notify(_)
@@ -4930,6 +4941,7 @@ impl Controller {
             | Effect::CloseEjectNote(_)
             | Effect::FromTray
             | Effect::CollectionsChanged(_)
+            | Effect::Stickers(_)
             | Effect::TurnStickers { .. }
             | Effect::NewWindow
             | Effect::OpenWindow { .. }
@@ -5116,6 +5128,7 @@ impl Controller {
             | Effect::KeepDropped { .. }
             | Effect::Collect(_)
             | Effect::CollectionsChanged(_)
+            | Effect::Stickers(_)
             | Effect::TurnStickers { .. }
             | Effect::InspectTarget { .. }
             | Effect::ReadSpace { .. }
@@ -6313,6 +6326,9 @@ impl Controller {
             Some(Modal::Convert(draft)) => {
                 window.set_convert_view(ui_bridge::convert_view(draft));
             }
+            Some(Modal::Tags(_) | Modal::LabelNames(_)) => {
+                tagging::show(window, now.1.as_ref(), serial);
+            }
             Some(Modal::Pattern(dialog)) => {
                 window.set_pattern_view(ui_bridge::pattern_view(dialog));
             }
@@ -6354,12 +6370,16 @@ fn closing_text(state: &AppState) -> String {
 }
 
 /// Whether the dialog `now` asks what `shown` asked, in other words perhaps: the language
-/// changed (I18N-01), or a confirmation's checkbox flipped. Then its keys stay on the button
-/// they were on; any other change starts it again (`dialog_serial`).
+/// changed (I18N-01), a confirmation's checkbox flipped, or something was typed in a window about
+/// labels and tags. Then its keys stay where they were; any other change starts it again
+/// (`dialog_serial`).
 fn same_question(shown: Option<&Modal>, now: Option<&Modal>) -> bool {
     let (Some(shown), Some(now)) = (shown, now) else {
         return shown.is_none() && now.is_none();
     };
+    if tagging::both(shown, now) {
+        return true;
+    }
     let mut reworded = shown.clone();
     reworded.reword();
     if let (Modal::Confirm(before), Modal::Confirm(after)) = (&mut reworded, now) {

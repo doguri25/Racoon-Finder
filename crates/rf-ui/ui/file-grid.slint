@@ -28,7 +28,7 @@ import { Icon, OwnIcon, StateBadge } from "icons.slint";
 import { FileRow, RowWords } from "file-list.slint";
 import { ScrollCue, EdgeScroll, SelectBox } from "widgets.slint";
 import { AppMenuArea } from "menu.slint";
-import { ItemMenu, DropFrame, DragPointer, DragSeen, ListSettle, ListScroll, DropPlace, DropAt, RowMarks, MarkSizes, FolderText } from "list-parts.slint";
+import { ItemMenu, DropFrame, DragPointer, DragSeen, ListSettle, ListScroll, DropPlace, DropAt, RowMarks, NameStain, MarkSizes, FolderText } from "list-parts.slint";
 import { Tr } from "tr.slint";
 
 // What the pointer did to an item.
@@ -77,8 +77,13 @@ component Tile inherits Rectangle {
     in property <bool> checkboxes;
     // The room of the item's marks (`RowMarks`), and what of it its name leaves free.
     in property <length> marks-width;
-    private property <bool> marked: root.item.tag > 0 || root.item.cloud > 0 || root.item.dots > 0;
-    private property <length> marks-room: root.marked ? root.marks-width + 6px : 0px;
+    // Where they leave no room for a name with a label, only the square of the label stays.
+    private property <bool> all-marks: root.item.label == 0 || root.marks-width <= root.width - (root.big ? 8px : root.name-x + 36px);
+    private property <length> shown-marks: root.all-marks ? root.marks-width : 4px + Theme.label-side;
+    private property <bool> marked: root.item.tag > 0 || root.item.cloud > 0 || root.item.dots > 0 || root.item.label > 0 || root.item.tagged;
+    private property <length> marks-room: root.marked ? root.shown-marks + 6px : 0px;
+    // The color of its label lies behind the name; a selected item has the square alone.
+    private property <bool> stained: root.item.label > 0 && !root.item.selected && Theme.stain > 0;
     in property <data-transfer> drag-data;
     // What the pointer did, with the modifiers of a press and whether it is on the name
     // (`command` "name"). Then the item menu is wanted at the point (`x`, `y`) of the window,
@@ -209,9 +214,25 @@ component Tile inherits Rectangle {
                     font-family: Theme.font-list;
                     font-weight: root.heads ? 600 : 400;
                     // Of a head it is the room, in which its end shows.
-                    color: root.heads ? transparent : Theme.text;
+                    color: root.heads || root.stained ? transparent : Theme.text;
                     overflow: elide;
 
+                    if root.stained: NameStain {
+                        x: -6px;
+                        y: -1px;
+                        width: parent.width + 12px;
+                        height: parent.height + 2px;
+                        label: root.item.label;
+                    }
+                    if root.stained && !root.heads: Text {
+                        width: 100%;
+                        height: 100%;
+                        accessible-role: none;
+                        text: root.label;
+                        font-family: Theme.font-list;
+                        color: Theme.text;
+                        overflow: elide;
+                    }
                     if root.heads: FolderText {
                         text: root.label;
                         weight: 600;
@@ -219,10 +240,14 @@ component Tile inherits Rectangle {
                     }
                 }
                 if root.marked: RowMarks {
-                    width: root.marks-width;
-                    tag: root.item.tag;
-                    cloud: root.item.cloud;
-                    dots: root.item.dots;
+                    // They make the line no higher: the name stays where it is.
+                    height: tile-name.preferred-height;
+                    width: root.shown-marks;
+                    label: root.item.label;
+                    tagged: root.all-marks && root.item.tagged;
+                    tag: root.all-marks ? root.item.tag : 0;
+                    cloud: root.all-marks ? root.item.cloud : 0;
+                    dots: root.all-marks ? root.item.dots : 0;
                 }
             }
             if root.item.fill < 0: Text {
@@ -261,11 +286,38 @@ component Tile inherits Rectangle {
             height: parent.height - self.y - 4px;
             text: root.heads ? "" : root.label;
             font-family: Theme.font-list;
-            color: Theme.text;
+            color: root.stained ? transparent : Theme.text;
             horizontal-alignment: center;
             vertical-alignment: top;
             wrap: word-wrap;
             overflow: elide;
+
+            if root.stained && !root.heads: NameStain {
+                x: (parent.width - self.width) / 2;
+                y: -1px;
+                width: min(parent.width, parent.preferred-width + 12px);
+                height: min(parent.height, parent.preferred-height) + 2px;
+                label: root.item.label;
+            }
+            if root.stained && !root.heads: Text {
+                width: 100%;
+                height: 100%;
+                accessible-role: none;
+                text: root.label;
+                font-family: Theme.font-list;
+                color: Theme.text;
+                horizontal-alignment: center;
+                vertical-alignment: top;
+                wrap: word-wrap;
+                overflow: elide;
+            }
+        }
+        if root.big && root.heads && root.stained: NameStain {
+            x: 0px;
+            y: root.name-y - 1px;
+            width: parent.width;
+            height: Theme.line(Theme.font-body) + 2px;
+            label: root.item.label;
         }
         if root.big && root.heads: FolderText {
             x: 4px;
@@ -285,20 +337,39 @@ component Tile inherits Rectangle {
             font-family: Theme.font-list;
             font-weight: root.heads ? 600 : 400;
             // Of a head it is the room, in which its end shows.
-            color: root.heads ? transparent : Theme.text;
+            color: root.heads || root.stained ? transparent : Theme.text;
             vertical-alignment: center;
             overflow: elide;
 
+            if root.stained: NameStain {
+                x: -6px;
+                y: (parent.height - self.height) / 2;
+                width: min(parent.width, parent.preferred-width) + 12px;
+                height: min(parent.height - 2px, Theme.line(Theme.font-body) + 3px);
+                label: root.item.label;
+            }
+            if root.stained && !root.heads: Text {
+                width: 100%;
+                height: 100%;
+                accessible-role: none;
+                text: root.label;
+                font-family: Theme.font-list;
+                color: Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+            }
             if root.heads: FolderText {
                 text: root.label;
                 weight: 600;
                 ink: Theme.text;
             }
             if root.marked: RowMarks {
-                width: root.marks-width;
-                tag: root.item.tag;
-                cloud: root.item.cloud;
-                dots: root.item.dots;
+                width: root.shown-marks;
+                label: root.item.label;
+                tagged: root.all-marks && root.item.tagged;
+                tag: root.all-marks ? root.item.tag : 0;
+                cloud: root.all-marks ? root.item.cloud : 0;
+                dots: root.all-marks ? root.item.dots : 0;
                 x: parent.width + 6px;
                 y: (parent.height - self.height) / 2;
             }
@@ -308,16 +379,19 @@ component Tile inherits Rectangle {
         if root.big && root.marked: Rectangle {
             x: min(parent.width - self.width - 4px, (parent.width + root.icon-size) / 2 - self.width / 2);
             y: 4px;
-            width: root.marks-width;
+            // As much room after the square of a label as before it.
+            width: root.shown-marks + (root.item.label > 0 ? 4px : 0px);
             height: marks.height;
             border-radius: 4px;
             background: Theme.panel;
 
             marks := RowMarks {
-                width: root.marks-width;
-                tag: root.item.tag;
-                cloud: root.item.cloud;
-                dots: root.item.dots;
+                width: root.shown-marks;
+                label: root.item.label;
+                tagged: root.all-marks && root.item.tagged;
+                tag: root.all-marks ? root.item.tag : 0;
+                cloud: root.all-marks ? root.item.cloud : 0;
+                dots: root.all-marks ? root.item.dots : 0;
                 x: 0px;
                 y: 0px;
             }
@@ -658,7 +732,7 @@ export component FileGrid inherits Rectangle {
                         drop-here: (drop.has-drag && self.index == drop.target) || self.index == root.outside-target;
                         drag-data: root.drag-data;
                         checkboxes: root.checkboxes;
-                        marks-width: mark-sizes.of(self.item.tag, self.item.cloud, self.item.dots);
+                        marks-width: mark-sizes.worn(self.item.label, self.item.tagged, self.item.tag, self.item.cloud, self.item.dots);
                         event(what, ctrl, shift, command) => {
                             root.tile-event(self.index, what, ctrl, shift, command);
                         }
@@ -714,7 +788,7 @@ export component FileGrid inherits Rectangle {
                             drop-here: (drop.has-drag && self.index == drop.target) || self.index == root.outside-target;
                             drag-data: root.drag-data;
                             checkboxes: root.checkboxes;
-                            marks-width: mark-sizes.of(self.item.tag, self.item.cloud, self.item.dots);
+                            marks-width: mark-sizes.worn(self.item.label, self.item.tagged, self.item.tag, self.item.cloud, self.item.dots);
                             event(what, ctrl, shift, command) => {
                                 root.tile-event(self.index, what, ctrl, shift, command);
                             }

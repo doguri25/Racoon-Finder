@@ -40,7 +40,7 @@ fn item(path: &str) -> Kept {
 }
 
 /// The row of `item` in the list of a collection.
-fn row(item: &Kept) -> Entry {
+pub(super) fn row(item: &Kept) -> Entry {
     let kind = if item.dir {
         EntryKind::Dir
     } else {

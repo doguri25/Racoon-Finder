@@ -121,6 +121,20 @@ export global Theme {
     out property <color> tag-yellow: #FFCC00;
     out property <color> tag-red: #FF3B30;
     out property <color> tag-orange: #FF9500;
+    // The labels have the same seven, by their number (`FileRow.label`): red, orange, yellow, green,
+    // blue, purple, gray. How much of it lies behind a name, which is as much as leaves the name
+    // readable (Rust's `theme::stain_strength`); 0 for none, in a theme with marks. In a theme of light
+    // it fades toward the end of the name, where the renderer draws such a thing.
+    in property <float> stain: 0.28;
+    // How much of `panel` lies under it, in a dark theme of light (Rust's `theme::stain_veil`).
+    in property <float> stain-veil: 0;
+    in property <bool> stain-fades: false;
+    public pure function label-color(label: int) -> color {
+        return label == 1 ? self.tag-red : label == 2 ? self.tag-orange : label == 3 ? self.tag-yellow : label == 4 ? self.tag-green : label == 5 ? self.tag-blue : label == 6 ? self.tag-purple : self.tag-gray;
+    }
+    // The square of a label (`LabelSquare`), and the number in it, which reads on all seven.
+    out property <length> label-side: self.marks ? max(14px, round(self.font-small * 1.15 / 1px) * 1px) : 10px;
+    out property <color> on-label: #000000;
 
     // The font families (empty: the system's): of the window, of the lists of items, and the
     // fixed width one (empty: each system's own, `PreviewFont`).
@@ -195,6 +209,29 @@ export component SelectedMark inherits Rectangle {
         height: root.foot ? 3px : max(8px, root.height - 12px);
         border-radius: 1.5px;
         background: Theme.accent;
+    }
+}
+
+// What a label is besides its color behind a name: a small square of it, which its edge keeps apart from
+// a selected row, and a light color from a light list. In a theme with marks it has the label's number.
+export component LabelSquare inherits Rectangle {
+    in property <int> label;
+
+    width: Theme.label-side;
+    height: Theme.label-side;
+    border-width: 1px;
+    border-radius: 2px;
+    border-color: Theme.marks ? Theme.text : Theme.muted;
+    background: Theme.label-color(root.label);
+
+    if Theme.marks: Text {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        accessible-role: none;
+        text: root.label;
+        color: Theme.on-label;
+        font-size: Theme.font-small;
+        font-weight: 700;
     }
 }
 

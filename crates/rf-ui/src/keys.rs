@@ -23,6 +23,7 @@ use slint::platform::Key;
 use crate::compare::Way;
 use crate::dups;
 use crate::state::menu::MenuKey;
+use crate::stickers::Label;
 
 /// The modifier keys held with a key. On macOS `ctrl` is Command, `alt` Option and `meta`
 /// Control; elsewhere `meta` is the Windows or Super key.
@@ -149,6 +150,12 @@ pub enum Command {
     PasteMove,
     /// The selected items' paths to the clipboard, as text.
     CopyPath,
+    /// Give what is selected the label (META-01), or take it off when all of it has it.
+    GiveLabel(Label),
+    /// Take the label off what is selected (라벨 떼기).
+    TakeLabelOff,
+    /// Write the tags of what is selected in a window (태그 달기…, META-02).
+    EditTags,
     Properties,
     /// Show or hide hidden items.
     ToggleHidden,
@@ -245,6 +252,12 @@ impl Command {
         )
     }
 
+    /// Whether the command gives a label or takes it off, so that the repeats of a held key would do it and
+    /// undo it by turns: it is done once.
+    pub fn turns_labels(&self) -> bool {
+        matches!(self, Command::GiveLabel(_) | Command::TakeLabelOff)
+    }
+
     /// Whether the command opens a menu: the 보기 menu, the item menu (or the folder's), or the
     /// system's own. None opens while the left button is down in the window ([`held_key`]).
     pub fn opens_menu(&self) -> bool {
@@ -291,6 +304,9 @@ impl Command {
                 | Command::Paste
                 | Command::PasteMove
                 | Command::CopyPath
+                | Command::GiveLabel(_)
+                | Command::TakeLabelOff
+                | Command::EditTags
                 | Command::Properties
                 | Command::ContextMenu
                 | Command::SystemMenu
@@ -1392,6 +1408,17 @@ static WINDOWS: &[(Chord, Command)] = &[
     (c('x', CTRL_SHIFT), C::Unpack),
     // File Explorer has none for 압축 either: Total Commander's.
     (k(Key::F5, ALT), C::Pack),
+    // File Explorer has no labels: the numbers of the seven colors, as photo programs have them, 0 for
+    // none and the next one for the tags.
+    (c('1', CTRL), C::GiveLabel(Label::Red)),
+    (c('2', CTRL), C::GiveLabel(Label::Orange)),
+    (c('3', CTRL), C::GiveLabel(Label::Yellow)),
+    (c('4', CTRL), C::GiveLabel(Label::Green)),
+    (c('5', CTRL), C::GiveLabel(Label::Blue)),
+    (c('6', CTRL), C::GiveLabel(Label::Purple)),
+    (c('7', CTRL), C::GiveLabel(Label::Gray)),
+    (c('0', CTRL), C::TakeLabelOff),
+    (c('8', CTRL), C::EditTags),
     (c('z', CTRL), C::Undo),
     (c('y', CTRL), C::Redo),
     (c('z', CTRL_SHIFT), C::Redo),
@@ -1546,6 +1573,17 @@ static MACOS: &[(Chord, Command)] = &[
     // Finder's 휴지통 비우기…, which asks first there too.
     (k(Key::Backspace, CMD_SHIFT), C::EmptyTrash),
     (k(Key::Delete, CMD_SHIFT), C::EmptyTrash),
+    // Finder gives its tags with ⌃1 to ⌃7 and takes them off with ⌃0. Its order of the colors is
+    // another one, and its tags are its own (docs/ux/keyboard.md).
+    (c('1', CTL), C::GiveLabel(Label::Red)),
+    (c('2', CTL), C::GiveLabel(Label::Orange)),
+    (c('3', CTL), C::GiveLabel(Label::Yellow)),
+    (c('4', CTL), C::GiveLabel(Label::Green)),
+    (c('5', CTL), C::GiveLabel(Label::Blue)),
+    (c('6', CTL), C::GiveLabel(Label::Purple)),
+    (c('7', CTL), C::GiveLabel(Label::Gray)),
+    (c('0', CTL), C::TakeLabelOff),
+    (c('8', CTL), C::EditTags),
     (k(Key::F7, NONE), C::CopyTo),
     (k(Key::F8, NONE), C::MoveTo),
     // Finder unpacks with its 열기, which shows the inside here.
@@ -2676,6 +2714,28 @@ mod tests {
     }
 
     #[test]
+    fn the_digits_give_the_labels() {
+        for (os, mods) in [(Os::Windows, CTRL), (Os::MacOs, CTL), (Os::Other, CTRL)] {
+            let given = |digit: &str, mods| command_for(digit, mods, os);
+            for label in Label::ALL {
+                let digit = label.number().to_string();
+                let command = Some(C::GiveLabel(label));
+                assert_eq!(given(&digit, mods), command, "{os:?} {digit}");
+            }
+            assert_eq!(given("0", mods), Some(C::TakeLabelOff), "{os:?}");
+            assert_eq!(given("8", mods), Some(C::EditTags), "{os:?}");
+            assert_eq!(given("9", mods), None, "{os:?}");
+            // With nothing held a digit is typed to find a name.
+            assert_eq!(given("1", NONE), Some(C::TypeToSelect("1".to_owned())));
+        }
+        // ⌘1 to ⌘3 are Finder's views.
+        assert_eq!(command_for("2", CMD, Os::MacOs), Some(C::ViewDetails));
+        // A held key gives a label once.
+        assert!(C::GiveLabel(Label::Red).turns_labels() && C::TakeLabelOff.turns_labels());
+        assert!(!C::EditTags.turns_labels() && !C::SelectAll.turns_labels());
+    }
+
+    #[test]
     fn each_key_gives_one_command() {
         for os in [Os::Windows, Os::MacOs, Os::Other] {
             let all: Vec<(Chord, &Command)> = bindings(os).collect();
@@ -2746,6 +2806,9 @@ mod tests {
             (C::ClearSelection, Some("Esc"), Some("⎋")),
             (C::Properties, Some("Alt+Enter"), Some("⌘I")),
             (C::ToggleSelect, Some("Ctrl+Space"), None),
+            (C::GiveLabel(Label::Red), Some("Ctrl+1"), Some("⌃1")),
+            (C::TakeLabelOff, Some("Ctrl+0"), Some("⌃0")),
+            (C::EditTags, Some("Ctrl+8"), Some("⌃8")),
             (C::PasteMove, None, Some("⌥⌘V")),
             (C::Undo, Some("Ctrl+Z"), Some("⌘Z")),
             (C::Redo, Some("Ctrl+Y"), Some("⇧⌘Z")),
@@ -3054,6 +3117,9 @@ mod tests {
             C::Pack,
             C::Copy,
             C::Paste,
+            C::GiveLabel(Label::Gray),
+            C::TakeLabelOff,
+            C::EditTags,
             C::Properties,
             C::QuickLook,
             C::View,
@@ -3217,7 +3283,8 @@ mod tests {
             (key(Key::PageDown), CTRL),
             (text("!"), CTRL_SHIFT),
             (text("&"), CTRL_SHIFT),
-            (text("1"), CTRL),
+            // After the seven labels, their end and the tags.
+            (text("9"), CTRL),
             (key(Key::Delete), CTRL),
             (key(Key::Escape), SHIFT),
             (key(Key::Space), CTRL_SHIFT),

@@ -70,6 +70,7 @@ mod sidebar;
 mod sidebar_menus;
 mod stickers;
 mod tabs;
+mod tagging;
 mod text_viewer;
 mod trash;
 mod tray;

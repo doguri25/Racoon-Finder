@@ -6,7 +6,8 @@
 //!   and 속성 last, as in File Explorer, each command with its key (KEY-03); in the trash
 //!   (NAV-16) 복원, 위치를 골라 꺼내기… and 영구 삭제… alone, in an archive what only reads (ARC-01),
 //!   and 열기 alone on a drive of 내 PC; in a collection (FIND-07) 모음에서 빼기 and 원본을 휴지통으로
-//!   보내기 in the place of what deletes in a folder;
+//!   보내기 in the place of what deletes in a folder. Each has 라벨과 태그 ▸ (META), which is off where
+//!   nothing can have a label;
 //! - [`blank_menu`], the menu of the part of the list without items, the folder's: a new folder
 //!   or file there, a paste, 되돌리기 and 다시 실행, 새로 고침 (NAV-13), a terminal there (OPS-11)
 //!   and the folder's own 속성, and 툴바 보이기 while the toolbar is hidden (LAY-10); a collection's has
@@ -28,7 +29,8 @@
 //!   `open-with`, `open-as-archive`, `open-in-app`, `unpack`, `unpack-all`, `unpack-here`, `unpack-named`, `unpack-to`, `pack`, `pack-here`, `convert:WAY` (바꾸기), `quick-look`, `view`, `open-terminal`, `add-favorite`, `rename`, `compose-names`, `compare-folders`, `find-dups`, `delete`,
 //!   `delete-permanently`, `properties`, `system-properties`, `more-options`, in the trash
 //!   `restore`, `restore-elsewhere`, `delete-from-trash`, about collections `collect:NAME` (모음에 담기),
-//!   `collect-new`, `trash-originals`; and `new-folder`, `paste`,
+//!   `collect-new`, `trash-originals`, about labels and tags `label:KEY`, `label-off`, `tag:NAME`, `tags`,
+//!   `label-names` ([`StickerAsk`](super::StickerAsk)); and `new-folder`, `paste`,
 //!   `paste-move`, `undo`, `redo`, `refresh`, `folder-dups`, `folder-terminal`, `folder-properties`,
 //!   `folder-more-options`, `toggle-toolbar`, in the trash `empty-trash` and `restore-all`, in a collection
 //!   `take-out-missing`. Each gives the keys to the panes once the menu has closed, as the menus Slint
@@ -42,8 +44,10 @@ use rf_vfs::convert::{MediaFormat, PictureFormat, What};
 
 use super::archive::encoding_menu;
 use super::menu::MenuItem;
+use super::stickers::{StickerAsk, StickerMenu};
 use super::view_menu::PATH_FORMS;
 use crate::convert::{ConvertOffer, command, every_way, media, picture};
+use crate::stickers::Label;
 use crate::stickers::past::Said;
 
 /// What the menus of a list offer, as the window has it as the menu opens (`ItemMenu`, the
@@ -112,6 +116,8 @@ pub struct ListMenuFacts {
     pub links: Vec<(String, bool)>,
     /// The names of the collections that the items can go into: 모음에 담기 ▸.
     pub collections: Vec<String>,
+    /// The labels and tags of the items, which can have some: 라벨과 태그 ▸.
+    pub stickers: Option<StickerMenu>,
     /// Something to undo, or to do again, and no undo or redo under way.
     pub can_undo: bool,
     /// What is undone when that is a change of labels or tags.
@@ -159,6 +165,7 @@ impl Default for ListMenuFacts {
             shares: false,
             links: Vec::new(),
             collections: Vec::new(),
+            stickers: None,
             can_undo: false,
             undoes: None,
             can_redo: false,
@@ -345,6 +352,7 @@ impl Maker<'_> {
         items.push(self.command("quick-look", "command-quick-look", "quick-look"));
         items.extend(self.viewer());
         items.extend([
+            self.stickers(),
             MenuItem::separator(),
             self.command("properties", "command-properties", "properties"),
         ]);
@@ -364,6 +372,40 @@ impl Maker<'_> {
         }
         ways.push(self.command("collect-new", "command-new-collection", ""));
         MenuItem::submenu((self.word)("command-collect"), ways)
+    }
+
+    /// 라벨과 태그 ▸: the seven labels with their colors, what takes them off, the window with the tags and the
+    /// tags that are used most, and the names of the labels. Off where nothing can have one.
+    fn stickers(&self) -> MenuItem {
+        let title = (self.word)("command-stickers");
+        let Some(shown) = &self.f.stickers else {
+            return MenuItem::submenu(title, Vec::new()).enabled_if(false);
+        };
+        let mut items: Vec<MenuItem> = Label::ALL
+            .into_iter()
+            .zip(&shown.labels)
+            .map(|(label, (name, all))| {
+                MenuItem::item(StickerAsk::Label(Some(label)).id(), name.as_str())
+                    .with_shortcut((self.key)(&format!("label-{}", label.number())))
+                    .checked_if(*all)
+                    .with_swatch(label)
+            })
+            .collect();
+        items.extend([
+            self.command("label-off", "command-label-off", "label-off")
+                .enabled_if(shown.labelled),
+            MenuItem::separator(),
+            self.command("tags", "command-tags", "edit-tags"),
+        ]);
+        let tags = shown.tags.iter().map(|(tag, all)| {
+            MenuItem::item(StickerAsk::Tag(tag.clone()).id(), tag.text()).checked_if(*all)
+        });
+        items.extend(tags);
+        items.extend([
+            MenuItem::separator(),
+            self.command("label-names", "command-label-names", ""),
+        ]);
+        MenuItem::submenu(title, items)
     }
 
     /// What takes the items away: into the trash or for good in a folder; out of the list in a
@@ -447,6 +489,7 @@ impl Maker<'_> {
         if f.one_dir {
             items.push(self.command("add-favorite", "command-add-favorite", ""));
         }
+        items.push(self.stickers());
         items.push(self.collect());
         items.extend(self.pack());
         items.extend(self.convert());
@@ -507,12 +550,13 @@ pub fn row_menu(
             m.command("restore", "command-restore", "")
                 .enabled_if(facts.can_restore),
             m.command("restore-elsewhere", "command-restore-to", ""),
+            m.stickers(),
             MenuItem::separator(),
             m.command("delete-from-trash", "command-delete-from-trash", "trash"),
         ],
         // A drive of 내 PC opens at its top folder, and one that the user takes away is ejected.
         2 => {
-            let mut items = vec![m.command("open", "command-open", "open")];
+            let mut items = vec![m.command("open", "command-open", "open"), m.stickers()];
             if facts.can_eject {
                 items.extend([
                     MenuItem::separator(),
@@ -801,6 +845,7 @@ pub fn list_menus_words() -> Vec<String> {
                 shares: flipped,
                 links: vec![("link".to_owned(), true)],
                 collections: vec!["collection".to_owned()],
+                stickers: flipped.then(StickerMenu::default),
                 toolbar_shown: flipped,
                 ..ListMenuFacts::default()
             };

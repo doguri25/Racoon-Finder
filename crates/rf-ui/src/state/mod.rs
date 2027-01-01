@@ -119,6 +119,7 @@ mod sidebar;
 pub mod sidebar_menus;
 mod stickers;
 mod tabs;
+pub mod tag_form;
 pub mod text_lines;
 pub mod text_search;
 pub mod text_sheet;
@@ -180,6 +181,8 @@ pub use requests::{StartPlace, asked_target, place_of, start_place};
 pub use select::{MATCH_STRETCH, MatchRequest, Matched, SelectState};
 pub use shell::{MenuFacts, MenuShown, ShellWork, SystemMenuAsk, SystemMenuPlace, menu_facts};
 pub use sidebar::SideRow;
+pub use stickers::{Giving, StickerAsk, StickerMenu, StickerWork};
+pub use tag_form::{LabelNames, Spread, TagForm, TagKey, TagProblem};
 pub use trash::{TRASH_COMMANDS, changes_trash, computer_entries, place_capabilities};
 pub use tray::TrayCommand;
 pub use undo_list::{HistoryLine, HistoryView};
@@ -351,6 +354,8 @@ pub enum Effect {
     /// This window changed the collections ([`AppState::collections`]), or gave one another name:
     /// save them, and hand them to the other windows ([`AppState::set_collections`]).
     CollectionsChanged(Option<Renamed>),
+    /// Change the labels and tags ([`crate::stickers`]), in every window.
+    Stickers(StickerWork),
     /// Undo the last change of labels and tags ([`crate::stickers`]), or do the one `again` that was undone
     /// last, if that is the one with the number `stamp` when its turn comes. The engine's history is as
     /// `order` says. Then call [`AppState::stickers_turned`].
@@ -605,6 +610,8 @@ pub struct AppState {
     collections: Arc<Collections>,
     /// The labels and tags, which the windows share (module `stickers`).
     stickers: Arc<Stickers>,
+    /// [`AppState::set_stickers_wait`].
+    stickers_wait: bool,
     /// The folders the picker offers as recent targets, the last one chosen first.
     recent: Vec<VPath>,
     /// Where a tab goes when its folder and every parent of it are gone.
@@ -818,6 +825,7 @@ impl AppState {
             kept: favorites::Kept::default(),
             collections: Arc::default(),
             stickers: Arc::default(),
+            stickers_wait: false,
             recent: Vec::new(),
             home,
             auto_reloads: HashMap::new(),
@@ -1091,12 +1099,7 @@ impl AppState {
             Command::NewTab => self.add_tab(side),
             Command::CloseTab => self.close_tab(side, self.panes[side].active()),
             Command::ToggleHidden => self.toggle_hidden(),
-            Command::TypeToSelect(text) => self
-                .tab_mut(side)
-                .type_to_select(&text, now)
-                .map(|row| Effect::ScrollTo { side, row })
-                .into_iter()
-                .collect(),
+            Command::TypeToSelect(text) => self.type_to_select(side, &text, now),
             Command::NewFolder => self.new_folder(side),
             Command::Rename => self.rename(side),
             Command::Trash => self.trash(side),
@@ -1134,6 +1137,9 @@ impl AppState {
             Command::Paste => self.paste(side, false),
             Command::PasteMove => self.paste(side, true),
             Command::CopyPath => self.copy_paths(side, PathForm::of_key(Os::CURRENT)),
+            Command::GiveLabel(_) | Command::TakeLabelOff | Command::EditTags => {
+                self.sticker_key(side, &command)
+            }
             Command::Properties => self.open_properties(side),
             Command::ContextMenu => self.context_menu(side),
             Command::SystemMenu => self.system_menu_key(side, mods.shift),
@@ -1143,6 +1149,14 @@ impl AppState {
             Command::SystemProperties => self.system_properties(side),
             Command::GoComputer => self.go_to(rf_vfs::ShellPlace::Computer.path()),
         }
+    }
+
+    /// The cursor of pane `side` goes to the item whose name starts with what is typed.
+    fn type_to_select(&mut self, side: usize, text: &str, now: Instant) -> Vec<Effect> {
+        let row = self.tab_mut(side).type_to_select(text, now);
+        row.map(|row| Effect::ScrollTo { side, row })
+            .into_iter()
+            .collect()
     }
 
     /// A left press anywhere in the window (or a finger's): the rename the name window applied

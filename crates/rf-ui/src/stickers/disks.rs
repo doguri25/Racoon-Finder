@@ -576,7 +576,7 @@ pub(super) fn together(below: &Item, top: &Item) -> Item {
         (both.proof, both.as_of) = (below.proof, below.as_of);
     }
     both.times = Times {
-        given: top.times.given.max(below.times.given),
+        given: top.times.given.of_both(&below.times.given),
         found: top.times.found.max(below.times.found),
         looked: top.times.looked.max(below.times.looked),
     };

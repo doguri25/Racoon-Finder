@@ -25,6 +25,8 @@
 //! lists' row (`Theme.row-height`, which the size of text raises where its text needs it), a
 //! separator `2 × gap-xs + 1`, the panel's padding `gap-xs` ([`MenuMetrics::from_tokens`]).
 
+use crate::stickers::Label;
+
 /// How many levels a menu may have: the menu and three sub-menus (보기 ▸ 열 ▸ 열 순서 ▸ a
 /// column). The drawn menu has a panel for each.
 pub const MAX_DEPTH: usize = 4;
@@ -65,6 +67,8 @@ pub struct MenuItem {
     pub shortcut: String,
     /// `Some` for an item with a mark, which shows while it is `Some(true)`.
     pub checked: Option<bool>,
+    /// The label whose color shows as a square before the title.
+    pub swatch: Option<Label>,
     /// Whether it can be chosen now.
     pub enabled: bool,
     pub kind: MenuKind,
@@ -78,6 +82,7 @@ impl MenuItem {
             title: title.into(),
             shortcut: String::new(),
             checked: None,
+            swatch: None,
             enabled: true,
             kind: MenuKind::Item,
             id: MenuId::new(id),
@@ -110,6 +115,13 @@ impl MenuItem {
     #[must_use]
     pub fn checked_if(mut self, on: bool) -> MenuItem {
         self.checked = Some(on);
+        self
+    }
+
+    /// The item with a square of the color of `label` before its title.
+    #[must_use]
+    pub fn with_swatch(mut self, label: Label) -> MenuItem {
+        self.swatch = Some(label);
         self
     }
 

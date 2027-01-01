@@ -22,7 +22,7 @@ use turns::{Followings, Turn};
 use super::{Controller, Posted, spawn_worker};
 use crate::config_file::Saver;
 use crate::loader::{LoadEvent, Proved, Snapshot};
-use crate::state::{AppState, WornMenu, is_on};
+use crate::state::{AppState, StickerMenu, WornMenu, is_on};
 use crate::stickers::Stickers;
 use crate::stickers::file::{self, FILE, Loaded, News};
 use crate::stickers::meet::Met;
@@ -541,6 +541,11 @@ impl Controller {
     pub(super) fn worn_menu(&self) -> WornMenu {
         let state = self.state.borrow();
         state.as_ref().map(AppState::worn_menu).unwrap_or_default()
+    }
+
+    /// What 라벨과 태그 ▸ of the item menu of pane `side` shows ([`AppState::sticker_menu`]).
+    pub(super) fn sticker_menu(&self, side: usize) -> Option<StickerMenu> {
+        self.state.borrow().as_ref()?.sticker_menu(side)
     }
 
     /// Has a worker find out which disks the items at `paths` are on, which were just given a label or a tag,

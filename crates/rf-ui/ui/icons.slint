@@ -8,7 +8,7 @@ export component Icon inherits Path {
     // One of: logo, back, forward, up, new-folder, copy, move, delete, rename, undo,
     // list-view, select, search, folder, file, link, drive, eject, computer, collection, restore, star, plus, close,
     // pause, play, speaker, speaker-off, check, convert, unpack, by-folder,
-    // sort-up, sort-down, chevron-right, chevron-down, warning, pin, cloud, checked, cut, hidden, those of the
+    // sort-up, sort-down, chevron-right, chevron-down, warning, tag, pin, cloud, checked, cut, hidden, those of the
     // photo viewer (minus, fit, actual, turn-left, turn-right, info, full-screen,
     // full-screen-leave), of the PDF viewer (side, fit-page, pairs), of the window that compares two
     // folders (swap, to-left, only-left, only-right, newer-left, newer-right, same, differs), and the kinds
@@ -231,6 +231,10 @@ export component Icon inherits Path {
         }
         if (name == "sort-down") {
             return "M6 9l6 6 6-6";
+        }
+        if (name == "tag") {
+            // A label with a hole for its string.
+            return "M4 4.5h7.2a2 2 0 0 1 1.4.6l7 7a2 2 0 0 1 0 2.8l-5.2 5.2a2 2 0 0 1-2.8 0l-7-7a2 2 0 0 1-.6-1.4z M8.3 8.8v.1";
         }
         if (name == "chevron-right") {
             return "M10 7l5 5-5 5";

@@ -1,0 +1,626 @@
+// The two windows about labels and tags (META): 태그 달기, with the tags of the items as chips, a field that
+// takes more and the tags in use below it; and 라벨 이름 바꾸기, with a field for each of the seven labels.
+//
+// Tab and Shift+Tab move the keys round the stops (KEY-02), in the order they show, and Esc closes. Enter in
+// the field of 태그 달기 gives the tag that is typed, or the one that ↑ and ↓ chose below it, and with nothing
+// typed it is the window's button. While an input method is composing text in a field, Rust does not have
+// it yet: the button is off, Tab stays, and Enter ends the letter alone.
+
+import { Theme, LabelSquare } from "theme.slint";
+import { Icon } from "icons.slint";
+import { PrimaryButton, OutlineButton, DialogFrame, Field } from "widgets.slint";
+import { DialogKeys } from "shortcuts.slint";
+import { Tr } from "tr.slint";
+
+// A tag of the items, as Rust says: its text, and what a screen reader says for it.
+export struct TagChipView {
+    text: string,
+    says: string,
+    // All the items have it, or only some of them; or it is to be taken off.
+    spread: int,
+}
+
+export struct TagsView {
+    // Another number for each time the window opens: its keys start at the field then.
+    serial: int,
+    // The name of the one item, or how many they are.
+    items: string,
+    chips: [TagChipView],
+    // What is in the field, which takes it when `takes` is another number.
+    text: string,
+    takes: int,
+    // The tags in use that are offered, and the one of them that ↑ and ↓ chose (-1: none).
+    offers: [string],
+    at: int,
+    // Why what is typed is no tag; empty for none.
+    problem: string,
+}
+
+// What a key or a click does in 태그 달기 (Rust's `TagKey`); `toggle` and `offer` are about one of the chips and
+// of the offers.
+export enum TagAct {
+    add,
+    back,
+    up,
+    down,
+    toggle,
+    offer,
+}
+
+export struct LabelNamesView {
+    serial: int,
+    // For each label in its order: the name of its color, the name of its field for a screen reader, the
+    // text that the field starts with, and whether what is in it now is too long.
+    colors: [string],
+    says: [string],
+    texts: [string],
+    wrong: [bool],
+    // Why the button is off; empty while it is on.
+    problem: string,
+}
+
+// A tag of the items: a press takes it off, or brings it back. One that only some of them have says so, and a
+// line runs through one that is to go.
+component TagChip inherits Rectangle {
+    in property <TagChipView> chip;
+    in property <bool> focused;
+    callback clicked();
+
+    height: max(26px, Theme.line(Theme.font-note) + 6px);
+    border-radius: Theme.pill;
+    border-width: root.focused ? 2px : 1px;
+    border-color: root.focused ? Theme.accent : Theme.border;
+    background: touch.pressed ? Theme.pressed : root.chip.spread == 0 ? Theme.raised : transparent;
+    accessible-role: button;
+    accessible-label: root.chip.says;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 6px;
+
+        word := Text {
+            accessible-role: none;
+            max-width: 15 * Theme.font-note;
+            text: root.chip.text;
+            color: root.chip.spread == 0 ? Theme.text : Theme.muted;
+            font-size: Theme.font-note;
+            vertical-alignment: center;
+            overflow: elide;
+
+            if root.chip.spread == 2: Rectangle {
+                y: parent.height / 2;
+                height: 1px;
+                background: Theme.muted;
+            }
+        }
+        if root.chip.spread == 1: Text {
+            accessible-role: none;
+            text: Tr.tags-some;
+            color: Theme.muted;
+            font-size: Theme.font-small;
+            vertical-alignment: center;
+        }
+        Icon {
+            y: (parent.height - self.height) / 2;
+            width: 14px;
+            height: 14px;
+            name: root.chip.spread == 0 ? "close" : root.chip.spread == 1 ? "plus" : "undo";
+            color: Theme.muted;
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Why the window does not go on, in the room of a line.
+component DialogProblem inherits HorizontalLayout {
+    in property <string> problem;
+    // What shows while there is none.
+    in property <string> note;
+
+    min-height: Theme.line(Theme.font-body);
+    spacing: Theme.gap-s;
+
+    if root.problem != "": Icon {
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        name: "warning";
+        color: Theme.warning;
+    }
+    Text {
+        text: root.problem != "" ? root.problem : root.note;
+        color: root.problem != "" ? Theme.text : Theme.muted;
+        vertical-alignment: center;
+        overflow: elide;
+        min-width: 0px;
+        horizontal-stretch: 1;
+    }
+}
+
+export component TagsDialog inherits DialogFrame {
+    in property <TagsView> view;
+    callback edited(text: string);
+    callback act(what: TagAct, index: int);
+    callback accepted();
+    callback cancelled();
+
+    // Where the keys are: 0 the chips, 1 the field, 2 취소, 3 the button; and on which chip.
+    property <int> stop: 1;
+    property <int> stops: 4;
+    property <int> chip-at: 0;
+    property <int> chip-count: root.view.chips.length;
+    property <bool> can-confirm: !field.composing;
+    property <length> chip-height: max(26px, Theme.line(Theme.font-note) + 6px);
+    property <length> offer-height: Theme.line(Theme.font-body) + 6px;
+
+    height: layout.preferred-height;
+    accessible-label: Tr.tags-window;
+
+    function start() {
+        field.text = root.view.text;
+        root.chip-at = 0;
+        root.go-to(1);
+    }
+
+    init => {
+        root.start();
+    }
+
+    private property <int> serial: root.view.serial;
+    changed serial => {
+        root.start();
+    }
+
+    private property <int> takes: root.view.takes;
+    changed takes => {
+        field.text = root.view.text;
+        field.to-end();
+    }
+
+    // The last chip may be gone, and with it the place of the keys.
+    changed chip-count => {
+        root.chip-at = clamp(root.chip-at, 0, max(0, root.chip-count - 1));
+        if (root.stop == 0 && root.chip-count == 0) {
+            root.go-to(1);
+        }
+    }
+
+    function go-to(at: int) {
+        root.stop = at;
+        if (at == 1) {
+            field.take-focus();
+        } else {
+            keys.focus();
+        }
+    }
+
+    // Whether the keys go past stop `at`: there is no chip, or the button is off.
+    pure function passed-over(at: int) -> bool {
+        (at == 0 && root.chip-count == 0) || (at == 3 && !root.can-confirm)
+    }
+
+    function go(step: int) {
+        let next = DialogKeys.cycle(root.stop, step, root.stops);
+        root.go-to(root.passed-over(next) ? DialogKeys.cycle(next, step, root.stops) : next);
+    }
+
+    function confirm() {
+        if (root.can-confirm) {
+            root.accepted();
+        }
+    }
+
+    // A key in the field. One that is held takes the letters back, and stops before the tags.
+    function field-key(event: KeyEvent) -> EventResult {
+        if (event.text == Key.Escape) {
+            root.cancelled();
+            return EventResult.accept;
+        }
+        let step = DialogKeys.tab-step(event);
+        if (step != 0) {
+            if (!field.composing) {
+                root.go(step);
+            }
+            return EventResult.accept;
+        }
+        if (field.composing || !DialogKeys.plain(event)) {
+            return EventResult.reject;
+        }
+        if (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+            root.act(event.text == Key.DownArrow ? TagAct.down : TagAct.up, 0);
+            return EventResult.accept;
+        }
+        if (event.text == Key.Backspace && field.text == "") {
+            if (!event.repeat) {
+                root.act(TagAct.back, 0);
+            }
+            return EventResult.accept;
+        }
+        return EventResult.reject;
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancelled();
+                return accept;
+            }
+            let step = DialogKeys.tab-step(event);
+            if (step != 0) {
+                root.go(step);
+                return accept;
+            }
+            if (root.stop == 0) {
+                if (event.text == Key.LeftArrow || event.text == Key.UpArrow) {
+                    root.chip-at = max(0, root.chip-at - 1);
+                    return accept;
+                }
+                if (event.text == Key.RightArrow || event.text == Key.DownArrow) {
+                    root.chip-at = min(root.chip-count - 1, root.chip-at + 1);
+                    return accept;
+                }
+                if (DialogKeys.presses(event)) {
+                    root.act(TagAct.toggle, root.chip-at);
+                    return accept;
+                }
+            }
+            if (root.stop == 2 && DialogKeys.presses(event)) {
+                root.cancelled();
+                return accept;
+            }
+            if (root.stop == 3 && DialogKeys.presses(event)) {
+                root.confirm();
+                return accept;
+            }
+            reject
+        }
+
+        layout := VerticalLayout {
+            padding: 20px;
+            spacing: Theme.gap-s;
+
+            HorizontalLayout {
+                spacing: Theme.gap-m;
+                padding-bottom: 4px;
+
+                Text {
+                    text: Tr.tags-window;
+                    color: Theme.text;
+                    font-size: Theme.font-title;
+                    font-weight: 700;
+                    accessible-role: none;
+                    horizontal-stretch: 0;
+                }
+                Text {
+                    text: root.view.items;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                }
+            }
+            // The room of two lines of chips, which scroll where there are more: the window keeps its size.
+            Rectangle {
+                height: 2 * root.chip-height + 6px;
+                clip: true;
+
+                if root.chip-count == 0: Text {
+                    width: 100%;
+                    height: root.chip-height;
+                    text: Tr.tags-none;
+                    color: Theme.faint;
+                    vertical-alignment: center;
+                }
+                flick := Flickable {
+                    // `top` of the chip with the keys shows.
+                    function show(top: length) {
+                        self.content-y = clamp(self.content-y, self.height - top - root.chip-height, -top);
+                    }
+                    content-height: max(self.height, chips.preferred-height);
+                    interactive: self.content-height > self.height;
+
+                    chips := FlexboxLayout {
+                        width: flick.width - 8px;
+                        height: self.preferred-height;
+                        spacing: 6px;
+                        alignment: LayoutAlignment.start;
+
+                        for chip[i] in root.view.chips: TagChip {
+                            private property <bool> on: root.stop == 0 && root.chip-at == i;
+                            chip: chip;
+                            focused: self.on;
+                            clicked => {
+                                root.act(TagAct.toggle, i);
+                            }
+                            changed on => {
+                                if (self.on) {
+                                    flick.show(self.y);
+                                }
+                            }
+                        }
+                    }
+                }
+                if flick.content-height > flick.height: Rectangle {
+                    x: parent.width - 3px;
+                    y: -flick.content-y * parent.height / flick.content-height;
+                    width: 2px;
+                    height: parent.height * parent.height / flick.content-height;
+                    border-radius: 1px;
+                    background: Theme.muted;
+                }
+            }
+            field := Field {
+                label: Tr.tags-field;
+                hint: Tr.tags-hint;
+                wrong: root.view.problem != "";
+                key(event) => {
+                    return root.field-key(event);
+                }
+                edited(text) => {
+                    root.edited(text);
+                }
+                accepted => {
+                    root.act(TagAct.add, 0);
+                }
+                changed has-focus => {
+                    if (self.has-focus) {
+                        root.stop = 1;
+                    }
+                }
+            }
+            // The tags in use, in the room of five.
+            Rectangle {
+                height: 5 * root.offer-height;
+                accessible-role: list;
+                accessible-label: Tr.tags-used;
+
+                for offer[i] in root.view.offers: Rectangle {
+                    y: i * root.offer-height;
+                    height: root.offer-height;
+                    border-radius: Theme.radius;
+                    background: i == root.view.at ? Theme.selection : over.has-hover ? Theme.raised : transparent;
+                    border-width: Theme.marks && i == root.view.at ? 1px : 0px;
+                    border-color: Theme.accent;
+                    accessible-role: list-item;
+                    accessible-label: offer;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: i == root.view.at;
+                    accessible-action-default => {
+                        root.act(TagAct.offer, i);
+                    }
+
+                    Icon {
+                        x: 10px;
+                        y: (parent.height - self.height) / 2;
+                        width: 14px;
+                        height: 14px;
+                        name: "tag";
+                        color: Theme.muted;
+                    }
+                    Text {
+                        accessible-role: none;
+                        x: 32px;
+                        width: parent.width - self.x - 10px;
+                        height: parent.height;
+                        text: offer;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    over := TouchArea {
+                        clicked => {
+                            root.act(TagAct.offer, i);
+                            root.go-to(1);
+                        }
+                    }
+                }
+            }
+            DialogProblem {
+                problem: root.view.problem;
+            }
+            HorizontalLayout {
+                spacing: Theme.gap-s;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                OutlineButton {
+                    text: Tr.common-cancel;
+                    focused: root.stop == 2;
+                    clicked => {
+                        root.cancelled();
+                    }
+                }
+                PrimaryButton {
+                    button-height: 36px;
+                    text: Tr.common-ok;
+                    enabled: root.can-confirm;
+                    focused: root.stop == 3;
+                    clicked => {
+                        root.confirm();
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component LabelNamesDialog inherits DialogFrame {
+    in property <LabelNamesView> view;
+    callback edited(label: int, text: string);
+    callback accepted();
+    callback cancelled();
+
+    // Where the keys are: the seven fields, 7 취소, 8 the button.
+    property <int> stop: 0;
+    property <int> stops: 9;
+    // How many of the fields have letters that are still composed: one at most.
+    property <int> composing: 0;
+    property <bool> can-confirm: root.view.problem == "" && root.composing == 0;
+    // Another number each time the keys go to a stop: a field takes them then.
+    property <int> asked: 0;
+
+    height: layout.preferred-height;
+    accessible-label: Tr.label-names-window;
+
+    function go-to(at: int) {
+        root.stop = at;
+        if (at > 6) {
+            keys.focus();
+        }
+        root.asked += 1;
+    }
+
+    function go(step: int) {
+        let next = DialogKeys.cycle(root.stop, step, root.stops);
+        root.go-to(next == 8 && !root.can-confirm ? DialogKeys.cycle(next, step, root.stops) : next);
+    }
+
+    function confirm() {
+        if (root.can-confirm) {
+            root.accepted();
+        }
+    }
+
+    function field-key(event: KeyEvent) -> EventResult {
+        if (event.text == Key.Escape) {
+            root.cancelled();
+            return EventResult.accept;
+        }
+        let step = DialogKeys.tab-step(event);
+        if (step != 0) {
+            if (root.composing == 0) {
+                root.go(step);
+            }
+            return EventResult.accept;
+        }
+        return EventResult.reject;
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancelled();
+                return accept;
+            }
+            let step = DialogKeys.tab-step(event);
+            if (step != 0) {
+                root.go(step);
+                return accept;
+            }
+            if (root.stop == 7 && DialogKeys.presses(event)) {
+                root.cancelled();
+                return accept;
+            }
+            if (root.stop == 8 && DialogKeys.presses(event)) {
+                root.confirm();
+                return accept;
+            }
+            reject
+        }
+
+        layout := VerticalLayout {
+            padding: 20px;
+            spacing: Theme.gap-s;
+
+            Text {
+                text: Tr.label-names-window;
+                color: Theme.text;
+                font-size: Theme.font-title;
+                font-weight: 700;
+                accessible-role: none;
+            }
+            for i in 7: HorizontalLayout {
+                spacing: Theme.gap-m;
+
+                private property <int> serial: root.view.serial;
+                changed serial => {
+                    name.text = root.view.texts[i];
+                    self.take();
+                }
+                private property <int> asked: root.asked;
+                changed asked => {
+                    self.take();
+                }
+                function take() {
+                    if (root.stop == i && !name.has-focus) {
+                        name.take-focus-all();
+                    }
+                }
+                init => {
+                    name.text = root.view.texts[i];
+                    self.take();
+                }
+
+                VerticalLayout {
+                    alignment: center;
+
+                    LabelSquare {
+                        label: i + 1;
+                    }
+                }
+                name := Field {
+                    label: root.view.says[i];
+                    // The color's name is what an empty one says.
+                    hint: root.view.colors[i];
+                    wrong: root.view.wrong[i];
+                    key(event) => {
+                        return root.field-key(event);
+                    }
+                    edited(text) => {
+                        root.edited(i, text);
+                    }
+                    accepted => {
+                        root.confirm();
+                    }
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            root.stop = i;
+                        }
+                    }
+                    changed composing => {
+                        root.composing += self.composing ? 1 : -1;
+                    }
+                }
+            }
+            DialogProblem {
+                problem: root.view.problem;
+                note: Tr.label-names-note;
+            }
+            HorizontalLayout {
+                spacing: Theme.gap-s;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                OutlineButton {
+                    text: Tr.common-cancel;
+                    focused: root.stop == 7;
+                    clicked => {
+                        root.cancelled();
+                    }
+                }
+                PrimaryButton {
+                    button-height: 36px;
+                    text: Tr.common-ok;
+                    enabled: root.can-confirm;
+                    focused: root.stop == 8;
+                    clicked => {
+                        root.confirm();
+                    }
+                }
+            }
+        }
+    }
+}

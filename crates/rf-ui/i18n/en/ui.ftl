@@ -108,6 +108,11 @@ command-add-favorite = Add to Favorites
 # Collections (FIND-07): items of many folders in one list, without moving them. The menu lists them.
 command-collect = Add to Collection
 command-new-collection = New Collection…
+# The sub-menu that gives the items a label with a color, and tags, with what is in it (META).
+command-stickers = Label and Tags
+command-label-off = Remove Label
+command-tags = Edit Tags…
+command-label-names = Rename Labels…
 # In a collection's menu: out of the list only. The originals stay.
 command-take-out = Remove from Collection
 command-take-out-missing = Remove All Missing Items
@@ -710,6 +715,18 @@ pattern-mode = Matching Items
 pattern-replace = Replace Selection
 pattern-add = Add to Selection
 pattern-select = Select
+# The window with the tags (META-02): those the items have are chips, and a field below takes more.
+tags-window = Edit Tags
+tags-field = Tag
+tags-hint = Type a tag and press Enter
+tags-none = No tags yet
+# On the chip of a tag that only some of the items have.
+tags-some = Some
+# The list of tags in use, below the field.
+tags-used = Tags in use
+# The window with the names of the seven labels (META-01).
+label-names-window = Rename Labels
+label-names-note = A label without a name is called by its color
 # The window that asks for the password of an archive.
 password-title = Enter Password
 password-field = Password

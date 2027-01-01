@@ -25,6 +25,7 @@ use rf_ui::state::{
     MAX_THUMB_SIZE, MIN_THUMB_SIZE, MenuFacts, ShownColumn, TreeMode, ViewMode, WornChip,
     grid_shape,
 };
+use rf_ui::stickers::{Change, Label, LabelChange, Stickers, Tag as StickerTag, Targets};
 use rf_ui::theme;
 use rf_ui::tree::Tree;
 use rf_ui::ui_bridge::{self, FileRows, PaneModels, RecentBlock, RecentFolder, RowSlot, TreeRows};
@@ -32,12 +33,12 @@ use rf_ui::{
     CompareChoice, CompareDoes, CompareKind, CompareRow, CompareSign, CompareWindow, ConfirmView,
     ConflictView, ConvertView, DialogKind, DocumentPlace, DragPointer, DropPlace, DupsChoice,
     DupsKeys, DupsRow, DupsWindow, ErrorView, FactRow, FileRow, FolderMenuRow, FolderMenuView,
-    HashRowView, HistoryRowView, IconLines, ItemMenu, JobGraph, JobRowView, LinkEntry, MainWindow,
-    MenuPlace, MessageView, NameView, PackView, PaneView, PasswordView, PatternView, PdfArea,
-    PdfHeadingView, PdfPageView, PdfPicture, PdfSmallView, PdfWindow, PhotoAct, PhotoFact,
-    PhotoWindow, PickTarget, PickView, Playback, PlayerView, PreflightView, PreviewKind,
-    PreviewLine, PreviewView, PropertiesView, RecentRowView, RecoveryView, SearchView, StatusFit,
-    TextLineView, TextWindow, Theme, VisitEntry,
+    HashRowView, HistoryRowView, IconLines, ItemMenu, JobGraph, JobRowView, LabelNamesView,
+    LinkEntry, MainWindow, MenuPlace, MessageView, NameView, PackView, PaneView, PasswordView,
+    PatternView, PdfArea, PdfHeadingView, PdfPageView, PdfPicture, PdfSmallView, PdfWindow,
+    PhotoAct, PhotoFact, PhotoWindow, PickTarget, PickView, Playback, PlayerView, PreflightView,
+    PreviewKind, PreviewLine, PreviewView, PropertiesView, RecentRowView, RecoveryView, SearchView,
+    StatusFit, TagChipView, TagsView, TextLineView, TextWindow, Theme, VisitEntry,
 };
 use rf_vfs::VisibilityFilter;
 use slint::language::DragAction;
@@ -12254,6 +12255,682 @@ fn the_tags_of_finder_are_dots_beside_the_name() {
         without += usize::from(dots.len() < count);
     }
     assert!(without > 0, "the column is narrow");
+}
+
+/// A file of a list, the label and the tags it has, and whether it is chosen.
+type WornFile<'a> = (&'a str, Option<Label>, &'a [&'a str], bool);
+
+/// Every view of a list and of its icons.
+fn every_view() -> [ViewMode; 6] {
+    [
+        ViewMode::Details,
+        ViewMode::List,
+        ViewMode::SmallIcons,
+        ViewMode::Tiles,
+        ViewMode::LargeIcons,
+        ViewMode::thumbnails(MIN_THUMB_SIZE),
+    ]
+}
+
+/// A state whose left pane lists `files`, which wear what is said there.
+fn wearing(files: &[WornFile<'_>]) -> AppState {
+    wearing_in(files, None)
+}
+
+/// The same, where the cloud drive that the files are in says `cloud` of each.
+fn wearing_in(files: &[WornFile<'_>], cloud: Option<Cloud>) -> AppState {
+    let at = |name: &str| VPath::local(std::env::temp_dir().join(name)).expect("a local path");
+    let (mut state, effects) = AppState::new(at("worn"), at("worn-right"), None);
+    for effect in &effects {
+        let Effect::Load(request) = effect else {
+            continue;
+        };
+        let is_left = request.path == at("worn");
+        let files = files.iter().filter(|_| is_left);
+        state.loaded(LoadEvent::Listed {
+            generation: request.generation,
+            entries: files
+                .map(|(name, ..)| {
+                    let mut entry = entry(name, EntryKind::File, 10);
+                    entry.cloud = cloud;
+                    entry
+                })
+                .collect(),
+        });
+    }
+    let mut all = Stickers::default();
+    for (name, label, tags, _) in files {
+        let targets = Targets {
+            folder: at("worn"),
+            names: vec![((*name).into(), false)],
+        };
+        let change = Change {
+            label: label.map_or(LabelChange::Keep, LabelChange::Give),
+            add: tags
+                .iter()
+                .map(|text| StickerTag::new(text).expect("a tag"))
+                .collect(),
+            drop: Vec::new(),
+        };
+        all.change(&[targets], &change);
+    }
+    state.set_stickers(Arc::new(all));
+    state.settle_views(&mut Vec::new());
+    for (name, _, _, chosen) in files {
+        let rows = state.panes()[0].active_tab().visible();
+        let row = rows.iter().position(|row| row.name == *name);
+        if *chosen {
+            state.click_row(0, row.expect("its row"), true, false);
+        }
+    }
+    state
+}
+
+/// `window` shows the left pane of `state` in `mode`.
+fn show_worn(window: &MainWindow, models: &PaneModels, state: &mut AppState, mode: ViewMode) {
+    state.set_view_mode(0, mode);
+    window.set_left_pane(models.view(&state.panes()[0], true));
+}
+
+/// Whether two edges are at one place.
+fn same(one: f32, other: f32) -> bool {
+    (one - other).abs() < 0.01
+}
+
+/// The color of a label lies behind the name, a little wider than it, and its square stands beside it; the
+/// row, and the place where its name starts, are those of a row without (META-01). A row without a label has
+/// none of these elements: they cost nothing where nobody uses labels.
+#[test]
+fn a_label_lies_behind_the_name_and_beside_it() {
+    let window = window();
+    let models = PaneModels::default();
+    let files: [WornFile<'_>; 4] = [
+        ("red.txt", Some(Label::Red), &[], false),
+        ("both.txt", Some(Label::Blue), &["여행"], false),
+        ("tagged.txt", None, &["여행"], false),
+        ("plain.txt", None, &[], false),
+    ];
+    let mut without = wearing(&files.map(|(name, ..)| (name, None, &[][..], false)));
+    let mut with = wearing(&files);
+    let count = |part: &str| ElementHandle::find_by_element_type_name(&window, part).count();
+    let names = files.map(|(name, ..)| name);
+    let places = |names: &[&str]| -> Vec<_> {
+        let edges_of = |name: &&str, role| edges(&labelled(&window, name, role).remove(0));
+        names
+            .iter()
+            .map(|name| {
+                let row = edges_of(name, AccessibleRole::ListItem);
+                (row, edges_of(name, AccessibleRole::Text))
+            })
+            .collect()
+    };
+    for theme in [
+        theme::Builtin::Light,
+        theme::Builtin::Dark,
+        theme::Builtin::Aurora,
+    ] {
+        ui_bridge::show_theme(&window, &theme.tokens());
+        for mode in every_view() {
+            let what = format!("{theme:?} {mode:?}");
+            show_worn(&window, &models, &mut without, mode);
+            for part in ["NameStain", "LabelSquare", "RowMarks"] {
+                assert_eq!(count(part), 0, "{part} in {what}");
+            }
+            let before = places(&names);
+            show_worn(&window, &models, &mut with, mode);
+            assert_eq!((count("NameStain"), count("LabelSquare")), (2, 2), "{what}");
+            for ((row, text), (row_was, text_was)) in places(&names).iter().zip(&before) {
+                assert_eq!(row, row_was, "{what}");
+                assert!(same(text.0, text_was.0), "{text:?} {text_was:?} {what}");
+                assert!(same(text.1, text_was.1), "{text:?} {text_was:?} {what}");
+                assert!(same(text.3, text_was.3), "{text:?} {text_was:?} {what}");
+            }
+            for name in ["red.txt", "both.txt"] {
+                let text = edges(&labelled(&window, name, AccessibleRole::Text).remove(0));
+                let [stain] = parts_in(&window, name, "NameStain")[..] else {
+                    panic!("one color behind {name} in {what}");
+                };
+                assert!(stain.1 < stain.2, "{stain:?} {what}");
+                assert!(stain.0 <= text.3 && stain.3 >= text.0, "{stain:?} {text:?}");
+                let [square] = parts_in(&window, name, "LabelSquare")[..] else {
+                    panic!("one square beside {name} in {what}");
+                };
+                let beside = square.1 >= stain.2 || square.3 <= stain.0;
+                assert!(beside, "{square:?} on {stain:?} in {what}");
+                assert!(same(square.2 - square.1, 10.0), "{square:?}");
+            }
+            for name in ["tagged.txt", "plain.txt"] {
+                assert_eq!(parts_in(&window, name, "NameStain"), [], "{what}");
+                assert_eq!(parts_in(&window, name, "LabelSquare"), [], "{what}");
+            }
+        }
+    }
+    // In the lines of the details the color ends 6px past the letters on both sides, whatever the column is.
+    show_worn(&window, &models, &mut with, ViewMode::Details);
+    let text = edges(&labelled(&window, "red.txt", AccessibleRole::Text).remove(0));
+    let [stain] = parts_in(&window, "red.txt", "NameStain")[..] else {
+        panic!("a color behind it");
+    };
+    assert!(same(stain.1, text.1 - 6.0), "{stain:?} {text:?}");
+    assert!(
+        stain.2 - stain.1 < 120.0,
+        "as wide as its letters: {stain:?}"
+    );
+}
+
+#[test]
+fn a_selected_row_has_the_square_and_no_stain() {
+    let window = window();
+    let models = PaneModels::default();
+    let files: [WornFile<'_>; 2] = [
+        ("chosen.txt", Some(Label::Green), &[], true),
+        ("other.txt", Some(Label::Green), &[], false),
+    ];
+    let mut state = wearing(&files);
+    for mode in every_view() {
+        show_worn(&window, &models, &mut state, mode);
+        for (name, stains) in [("chosen.txt", 0), ("other.txt", 1)] {
+            let count = |part: &str| parts_in(&window, name, part).len();
+            assert_eq!(count("NameStain"), stains, "{name} in {mode:?}");
+            assert_eq!(count("LabelSquare"), 1, "{name} in {mode:?}");
+        }
+    }
+}
+
+/// A theme with marks does not tell the labels by their colors: each square has its number, large enough to
+/// read, and nothing lies behind the names.
+#[test]
+fn high_contrast_writes_the_number() {
+    let window = window();
+    let models = PaneModels::default();
+    let names: Vec<String> = Label::ALL
+        .map(|label| format!("{}.txt", label.key()))
+        .into();
+    let files: Vec<WornFile<'_>> = names
+        .iter()
+        .zip(Label::ALL)
+        .map(|(name, label)| (name.as_str(), Some(label), &[][..], false))
+        .collect();
+    let mut state = wearing(&files);
+    let squares = || -> Vec<ElementHandle> {
+        ElementHandle::find_by_element_type_name(&window, "LabelSquare").collect()
+    };
+    let numbers = || {
+        let inside = |square: &&ElementHandle| {
+            let text = square.query_descendants().match_type_name("Text");
+            let text = text.find_first();
+            // It is as wide as what it reads: one that reads nothing has 3px, a digit 6 or more.
+            text.is_some_and(|text| {
+                let (number, square) = (edges(&text), edges(square));
+                let wide = number.2 - number.1;
+                wide >= 5.0 && number.1 >= square.1 && number.2 <= square.2
+            })
+        };
+        squares().iter().filter(inside).count()
+    };
+    // The number that each square has.
+    let rows = PaneModels::default().view(&state.panes()[0], true).rows;
+    let mut given: Vec<i32> = rows.iter().map(|row| row.label).collect();
+    given.sort_unstable();
+    assert_eq!(given, [1, 2, 3, 4, 5, 6, 7]);
+    for mode in every_view() {
+        ui_bridge::show_theme(&window, &theme::Builtin::HighContrast.tokens());
+        show_worn(&window, &models, &mut state, mode);
+        assert_eq!(numbers(), 7, "{mode:?}");
+        assert!(squares().iter().all(|square| square.size().width >= 14.0));
+        let stains = ElementHandle::find_by_element_type_name(&window, "NameStain").count();
+        assert_eq!(stains, 0, "{mode:?}");
+        ui_bridge::show_theme(&window, &theme::Builtin::Dark.tokens());
+        assert_eq!(numbers(), 0, "{mode:?}");
+        assert_eq!(squares().len(), 7, "{mode:?}");
+    }
+}
+
+/// Where a name and all its marks do not fit, its square stays longest: the word of its tag goes first, then
+/// the others with it.
+#[test]
+fn a_narrow_name_keeps_the_square_and_drops_the_rest() {
+    let window = window();
+    let models = PaneModels::default();
+    models.set_mark_split_names(true);
+    let split = "\u{1112}\u{1161}\u{11ab} a long name of a file with a label.txt";
+    let files: [WornFile<'_>; 1] = [(split, Some(Label::Red), &["여행"], false)];
+    let mut state = wearing_in(&files, Some(Cloud::Local));
+    window.set_checkbox_select(true);
+    let mut shown = std::collections::BTreeSet::new();
+    for width in (640..2400_u16).step_by(40) {
+        window
+            .window()
+            .set_size(LogicalSize::new(f32::from(width), 500.0));
+        show_worn(&window, &models, &mut state, ViewMode::Details);
+        let text = edges(&labelled(&window, split, AccessibleRole::Text).remove(0));
+        assert!(text.2 - text.1 >= 20.0, "a name of {text:?} at {width}");
+        let count = |part: &str| parts_in(&window, split, part).len();
+        let marks = parts_in(&window, split, "RowMarks");
+        let icons = marks.iter().filter(|mark| mark.2 - mark.1 > 20.0).count();
+        shown.insert((count("LabelSquare"), icons, count("RowTag")));
+        for square in parts_in(&window, split, "LabelSquare") {
+            assert!(square.1 >= text.2, "{square:?} on {text:?} at {width}");
+        }
+    }
+    // From the narrowest to the widest.
+    assert_eq!(
+        shown.into_iter().collect::<Vec<_>>(),
+        [(1, 0, 0), (1, 1, 0), (1, 1, 1)]
+    );
+    // An icon's name too, however small it is.
+    for mode in every_view() {
+        show_worn(&window, &models, &mut state, mode);
+        assert_eq!(parts_in(&window, split, "LabelSquare").len(), 1, "{mode:?}");
+    }
+}
+
+/// A screen reader hears the label and the tags of an item, which the small marks beside its name do not say;
+/// with the column of the tags shown, the mark of them goes, and it hears them all the same.
+#[test]
+fn a_label_is_read_aloud() {
+    let window = window();
+    let models = PaneModels::default();
+    let mut state = wearing(&[
+        ("both.txt", Some(Label::Red), &["여행", "일"], false),
+        ("tagged.txt", None, &["여행"], false),
+        ("plain.txt", None, &[], false),
+    ]);
+    let says = |name: &str| {
+        let row = labelled(&window, name, AccessibleRole::ListItem).remove(0);
+        row.accessible_description().unwrap_or_default().to_string()
+    };
+    for mode in every_view() {
+        show_worn(&window, &models, &mut state, mode);
+        assert_eq!(says("both.txt"), "라벨 빨강, 태그 여행, 일", "{mode:?}");
+        assert_eq!(says("tagged.txt"), "태그 여행", "{mode:?}");
+        assert_eq!(says("plain.txt"), "", "{mode:?}");
+    }
+    show_worn(&window, &models, &mut state, ViewMode::Details);
+    assert_eq!(parts_in(&window, "tagged.txt", "RowMarks").len(), 1);
+    state.toggle_column(0, Column::Tags);
+    show_worn(&window, &models, &mut state, ViewMode::Details);
+    assert_eq!(parts_in(&window, "tagged.txt", "RowMarks"), []);
+    assert_eq!(says("tagged.txt"), "태그 여행");
+    assert_eq!(parts_in(&window, "both.txt", "LabelSquare").len(), 1);
+}
+
+/// Every theme, and one that the user made, gives the names as much color as they can be read on.
+#[test]
+fn the_window_has_as_much_color_behind_a_name_as_the_theme_takes() {
+    let window = window();
+    let shown = || window.global::<Theme<'_>>().get_stain();
+    for builtin in theme::Builtin::ALL {
+        let tokens = builtin.tokens();
+        ui_bridge::show_theme(&window, &tokens);
+        assert!(same(shown(), theme::stain_strength(&tokens)), "{builtin:?}");
+    }
+    // The colors that Rust reckons with are those that show, and the number in a square reads on each.
+    for label in Label::ALL {
+        let color = window
+            .global::<Theme<'_>>()
+            .invoke_label_color(i32::from(label.number()));
+        let color = theme::Rgba::rgb(color.red(), color.green(), color.blue());
+        assert_eq!(color, theme::label_color(label));
+        let ink = window.global::<Theme<'_>>().get_on_label();
+        let ink = theme::Rgba::rgb(ink.red(), ink.green(), ink.blue());
+        assert!(theme::contrast(ink, color) >= 4.5, "{label:?}");
+    }
+    // Light gray letters on white: there is no room for a color, and nothing lies behind the names.
+    let mut pale = theme::Builtin::Light.tokens();
+    pale.color.text = theme::Rgba::rgb(0x77, 0x77, 0x77);
+    ui_bridge::show_theme(&window, &pale);
+    assert!(same(shown(), 0.0));
+    let models = PaneModels::default();
+    let mut state = wearing(&[("red.txt", Some(Label::Red), &[], false)]);
+    show_worn(&window, &models, &mut state, ViewMode::Details);
+    assert_eq!(parts_in(&window, "red.txt", "NameStain"), []);
+    assert_eq!(parts_in(&window, "red.txt", "LabelSquare").len(), 1);
+}
+
+/// 태그 달기 as Rust shows it: two tags that all have, one that some have, and two to offer.
+fn tags_view() -> TagsView {
+    let chip = |text: &str, says: &str, spread| TagChipView {
+        text: text.into(),
+        says: says.into(),
+        spread,
+    };
+    TagsView {
+        serial: 1,
+        items: "항목 3개".into(),
+        chips: ModelRc::new(slint::VecModel::from(vec![
+            chip("여행", "태그 여행", 0),
+            chip("바다", "태그 바다", 0),
+            chip("일", "태그 일, 일부 항목에만 있음", 1),
+        ])),
+        text: SharedString::new(),
+        takes: 0,
+        offers: ModelRc::new(slint::VecModel::from(vec!["산".into(), "집".into()])),
+        at: -1,
+        problem: SharedString::new(),
+    }
+}
+
+/// A window that shows `view` in 태그 달기 and notes each of its calls.
+fn tags_window(view: TagsView) -> (MainWindow, Calls) {
+    let window = window();
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_tags_edited(move |text| record.note(format!("edited {text}")));
+    let record = calls.clone();
+    window.on_tags_act(move |what, index| record.note(format!("{what:?} {index}")));
+    let record = calls.clone();
+    window.on_tags_accepted(move || record.note("accepted"));
+    let record = calls.clone();
+    window.on_dialog_cancelled(move || record.note("cancelled"));
+    let record = calls.clone();
+    window.on_key(move |text, _, _, _, _, _| {
+        record.note(format!("key {text}"));
+        true
+    });
+    window.set_tags_view(view);
+    window.set_dialog(DialogKind::Tags);
+    slint::platform::update_timers_and_animations();
+    (window, calls)
+}
+
+/// Enter that ends a syllable which an input method composes gives no tag: the field has it then, and the
+/// next Enter gives the tag (META-02).
+#[test]
+fn the_tag_dialog_takes_hangul() {
+    let (window, calls) = tags_window(tags_view());
+    let field = || labelled(&window, "태그", AccessibleRole::TextInput).remove(0);
+    let confirm = || {
+        labelled(&window, "확인", AccessibleRole::Button)
+            .pop()
+            .expect("the button")
+    };
+    // The keys are in the field as it opens.
+    compose(&window, "행");
+    slint::platform::update_timers_and_animations();
+    assert_eq!(confirm().accessible_enabled(), Some(false));
+    press(&window, Key::Return);
+    press(&window, Key::Tab);
+    press(&window, Key::DownArrow);
+    press(&window, Key::Backspace);
+    confirm().invoke_accessible_default_action();
+    assert_eq!(calls.take(), [""; 0], "none of them while it is composed");
+    commit_composition(&window, "행");
+    slint::platform::update_timers_and_animations();
+    assert_eq!(confirm().accessible_enabled(), Some(true));
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["edited 행", "Add 0"]);
+    assert_eq!(field().accessible_value().as_deref(), Some("행"));
+    // Esc closes, composed or not: the letters are of no use then.
+    compose(&window, "ㄱ");
+    press(&window, Key::Escape);
+    assert_eq!(calls.take(), ["cancelled"]);
+}
+
+/// The field asks for what its keys mean, and takes what Rust makes of it, while the keys stay in it.
+#[test]
+fn the_tag_dialog_s_field_offers_gives_and_takes_back() {
+    let (window, calls) = tags_window(tags_view());
+    let field = || labelled(&window, "태그", AccessibleRole::TextInput).remove(0);
+    press(&window, Key::DownArrow);
+    press(&window, Key::UpArrow);
+    press(&window, Key::Backspace);
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["Down 0", "Up 0", "Back 0", "Add 0"]);
+    for key in ["a", "b"] {
+        chord(&window, &[key]);
+    }
+    // Backspace is the field's own while something is in it.
+    press(&window, Key::Backspace);
+    assert_eq!(calls.take(), ["edited a", "edited ab", "edited a"]);
+    // Rust gave it: another number, and the field is empty; the next letter goes into it.
+    window.set_tags_view(TagsView {
+        takes: 1,
+        ..tags_view()
+    });
+    slint::platform::update_timers_and_animations();
+    assert_eq!(field().accessible_value().as_deref(), Some(""));
+    chord(&window, &["c"]);
+    assert_eq!(calls.take(), ["edited c"]);
+    // What changes without that number leaves what is typed.
+    window.set_tags_view(TagsView {
+        takes: 1,
+        at: 1,
+        ..tags_view()
+    });
+    slint::platform::update_timers_and_animations();
+    assert_eq!(field().accessible_value().as_deref(), Some("c"));
+    let offers = || labelled(&window, "집", AccessibleRole::ListItem).remove(0);
+    assert_eq!(offers().accessible_item_selected(), Some(true));
+    // A click on one of them gives it, and the keys are in the field again.
+    offers().mock_single_click(slint::platform::PointerEventButton::Left);
+    chord(&window, &["d"]);
+    assert_eq!(calls.take(), ["Offer 1", "edited cd"]);
+    // Why what is typed is no tag shows, and is no reason to close.
+    window.set_tags_view(TagsView {
+        takes: 1,
+        problem: "태그는 50자까지 쓸 수 있습니다".into(),
+        ..tags_view()
+    });
+    let problem = labelled(
+        &window,
+        "태그는 50자까지 쓸 수 있습니다",
+        AccessibleRole::Text,
+    );
+    assert_eq!(problem.len(), 1);
+}
+
+#[test]
+fn the_tag_dialog_s_stops_take_the_keys_in_turn() {
+    let (window, calls) = tags_window(tags_view());
+    // Shift+Tab from the field: the chips, where the arrows go along them and Space and Enter press one.
+    press_shifted(&window, Key::Tab);
+    press(&window, Key::Space);
+    press(&window, Key::RightArrow);
+    press(&window, Key::RightArrow);
+    press(&window, Key::RightArrow);
+    press(&window, Key::Return);
+    press(&window, Key::LeftArrow);
+    press(&window, Key::Space);
+    assert_eq!(calls.take(), ["Toggle 0", "Toggle 2", "Toggle 1"]);
+    // Again: the button, then 취소.
+    press_shifted(&window, Key::Tab);
+    press(&window, Key::Space);
+    press_shifted(&window, Key::Tab);
+    press(&window, Key::Space);
+    assert_eq!(calls.take(), ["accepted", "cancelled"]);
+    // Tab the other way round, and back into the field.
+    press(&window, Key::Tab);
+    press(&window, Key::Return);
+    press(&window, Key::Tab);
+    press(&window, Key::Tab);
+    chord(&window, &["x"]);
+    assert_eq!(calls.take(), ["accepted", "edited x"]);
+    // Each chip says what it is, and a click presses it.
+    let chip = labelled(
+        &window,
+        "태그 일, 일부 항목에만 있음",
+        AccessibleRole::Button,
+    );
+    assert_eq!(chip.len(), 1);
+    chip[0].mock_single_click(slint::platform::PointerEventButton::Left);
+    assert_eq!(calls.take(), ["Toggle 2"]);
+    // The last chip goes: the keys on it go to the field, not into the dark.
+    press_shifted(&window, Key::Tab);
+    window.set_tags_view(TagsView {
+        chips: ModelRc::default(),
+        ..tags_view()
+    });
+    slint::platform::update_timers_and_animations();
+    chord(&window, &["y"]);
+    assert_eq!(calls.take(), ["edited xy"]);
+    // Without a chip Shift+Tab passes them over.
+    press_shifted(&window, Key::Tab);
+    press(&window, Key::Space);
+    assert_eq!(calls.take(), ["accepted"]);
+}
+
+/// 라벨 이름 바꾸기 as Rust shows it, where red has a name.
+fn label_names_view() -> LabelNamesView {
+    let colors = ["빨강", "주황", "노랑", "초록", "파랑", "보라", "회색"];
+    let model = |texts: Vec<SharedString>| ModelRc::new(slint::VecModel::from(texts));
+    LabelNamesView {
+        serial: 1,
+        colors: model(colors.map(SharedString::from).into()),
+        says: model(
+            colors
+                .map(|color| format!("{color} 라벨의 이름").into())
+                .into(),
+        ),
+        texts: model(
+            colors
+                .map(|color| if color == "빨강" { "중요" } else { "" }.into())
+                .into(),
+        ),
+        wrong: ModelRc::new(slint::VecModel::from(vec![false; 7])),
+        problem: SharedString::new(),
+    }
+}
+
+/// The names of the labels are seven fields, one after another, each with its color's name while it is empty;
+/// Enter in one is the button, and ends a composed letter alone (META-01).
+#[test]
+fn the_names_of_the_labels_are_seven_fields() {
+    let window = window();
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_label_name_edited(move |label, text| record.note(format!("{label} {text}")));
+    let record = calls.clone();
+    window.on_label_names_accepted(move || record.note("accepted"));
+    let record = calls.clone();
+    window.on_dialog_cancelled(move || record.note("cancelled"));
+    window.set_label_names_view(label_names_view());
+    window.set_dialog(DialogKind::LabelNames);
+    slint::platform::update_timers_and_animations();
+    let field = |color: &str| {
+        let label = format!("{color} 라벨의 이름");
+        labelled(&window, &label, AccessibleRole::TextInput).remove(0)
+    };
+    let confirm = || {
+        labelled(&window, "확인", AccessibleRole::Button)
+            .pop()
+            .expect("the button")
+    };
+    assert_eq!(field("빨강").accessible_value().as_deref(), Some("중요"));
+    assert_eq!(field("회색").accessible_value().as_deref(), Some(""));
+    let squares = ElementHandle::find_by_element_type_name(&window, "LabelSquare").count();
+    assert_eq!(squares, 7);
+    // The keys start in the first, whose name they replace.
+    chord(&window, &["a"]);
+    press(&window, Key::Tab);
+    chord(&window, &["b"]);
+    for _ in 0..5 {
+        press(&window, Key::Tab);
+    }
+    chord(&window, &["c"]);
+    assert_eq!(calls.take(), ["0 a", "1 b", "6 c"]);
+    compose(&window, "ㄱ");
+    slint::platform::update_timers_and_animations();
+    assert_eq!(confirm().accessible_enabled(), Some(false));
+    press(&window, Key::Return);
+    press(&window, Key::Tab);
+    assert_eq!(calls.take(), [""; 0]);
+    commit_composition(&window, "가");
+    slint::platform::update_timers_and_animations();
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["6 c가", "accepted"]);
+    // 취소, the button, and the first field again, all of it chosen.
+    press(&window, Key::Tab);
+    press(&window, Key::Space);
+    press(&window, Key::Tab);
+    press(&window, Key::Space);
+    press(&window, Key::Tab);
+    chord(&window, &["d"]);
+    assert_eq!(calls.take(), ["cancelled", "accepted", "0 d"]);
+    // A name that is too long says so and holds the button; what is typed stays, and so do the keys.
+    let mut wrong = vec![false; 7];
+    wrong[0] = true;
+    let why = "라벨의 이름은 30자까지 쓸 수 있습니다";
+    window.set_label_names_view(LabelNamesView {
+        wrong: ModelRc::new(slint::VecModel::from(wrong)),
+        problem: why.into(),
+        ..label_names_view()
+    });
+    slint::platform::update_timers_and_animations();
+    assert_eq!(labelled(&window, why, AccessibleRole::Text).len(), 1);
+    assert_eq!(confirm().accessible_enabled(), Some(false));
+    press(&window, Key::Return);
+    chord(&window, &["e"]);
+    assert_eq!(calls.take(), ["0 de"]);
+    press(&window, Key::Escape);
+    assert_eq!(calls.take(), ["cancelled"]);
+}
+
+/// The two windows about labels and tags lie whole in the smallest window at the largest look, in both
+/// languages, with chips as long as they get and a reason that shows; a change of language while one is open
+/// changes its words and leaves what was typed.
+#[test]
+fn the_windows_of_labels_and_tags_fit_the_smallest_window() {
+    let window = window();
+    ui_bridge::follow_theme(&window);
+    window.window().set_size(LogicalSize::new(900.0, 560.0));
+    show_look(&window, 2, 130);
+    let long = "가나다라마바사아자차카타파하".repeat(3);
+    let chips: Vec<TagChipView> = (0..12)
+        .map(|number| TagChipView {
+            text: format!("{long}{number}").into(),
+            says: format!("{number}").into(),
+            spread: number % 3,
+        })
+        .collect();
+    window.set_tags_view(TagsView {
+        items: long.clone().into(),
+        chips: ModelRc::new(slint::VecModel::from(chips)),
+        offers: ModelRc::new(slint::VecModel::from(vec![long.clone().into(); 5])),
+        problem: long.clone().into(),
+        ..tags_view()
+    });
+    window.set_label_names_view(LabelNamesView {
+        problem: long.into(),
+        ..label_names_view()
+    });
+    let lies_within = |inner: &ElementHandle, outer: (f32, f32, f32, f32), what: &str| {
+        let inner = edges(inner);
+        assert!(
+            inner.0 >= outer.0 && inner.1 >= outer.1 && inner.2 <= outer.2 && inner.3 <= outer.3,
+            "{what}: {inner:?} in {outer:?}"
+        );
+    };
+    for (kind, title, first) in [
+        (DialogKind::Tags, "tags-window", "tags-field"),
+        (DialogKind::LabelNames, "label-names-window", ""),
+    ] {
+        window.set_dialog(kind);
+        slint::platform::update_timers_and_animations();
+        chord(&window, &["x"]);
+        for lang in [Lang::Ko, Lang::En] {
+            let words = Localizer::new(lang);
+            ui_bridge::speak_in(&window, &words);
+            slint::platform::update_timers_and_animations();
+            let what = format!("{title} in {lang:?}");
+            let one = |label: &str, role| {
+                labelled(&window, label, role)
+                    .pop()
+                    .unwrap_or_else(|| panic!("{what}: no {label:?}"))
+            };
+            let frame = one(&words.text(title, &[]), AccessibleRole::Groupbox);
+            lies_within(&frame, (0.0, 0.0, 900.0, 560.0), &what);
+            for button in ["common-cancel", "common-ok"] {
+                let button = one(&words.text(button, &[]), AccessibleRole::Button);
+                lies_within(&button, edges(&frame), &what);
+            }
+            if !first.is_empty() {
+                let field = one(&words.text(first, &[]), AccessibleRole::TextInput);
+                assert_eq!(field.accessible_value().as_deref(), Some("x"), "{what}");
+            }
+        }
+        window.set_dialog(DialogKind::None);
+    }
 }
 
 #[test]

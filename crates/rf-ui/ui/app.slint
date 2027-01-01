@@ -52,6 +52,7 @@ import {
 import { ConflictDialog, ConflictView } from "conflict-dialog.slint";
 import { PackDialog, PackView } from "pack-dialog.slint";
 import { ConvertDialog, ConvertView } from "convert-dialog.slint";
+import { TagsDialog, TagsView, TagChipView, TagAct, LabelNamesDialog, LabelNamesView } from "sticker-dialogs.slint";
 import { SearchDialog, SearchView } from "search-dialog.slint";
 import { BatchDialog, BatchView, BatchRule, BatchField, BatchFieldKind, BatchRow, BatchRowKind } from "batch-dialog.slint";
 import { PasswordDialog, PasswordView } from "password.slint";
@@ -72,6 +73,7 @@ export {
     DupsWindow, DupsAct, DupsChoice, DupsKeys, DupsMenu, DupsRow, PlaceFit, JobGraph, Shortcuts, Tr, FolderMenuView, FolderMenuRow, PatternView, SearchView, PasswordView, PreviewView, PreviewLine, PreviewKind, DocumentPlace, Playback, PlayerView,
     PropertiesView, FactRow, HashRowView, ItemMenu, LinkEntry, DragPointer, LongPressRing, DropPlace, DropAt,
     BatchView, BatchRule, BatchField, BatchFieldKind, BatchRow, BatchRowKind,
+    TagsView, TagChipView, TagAct, LabelNamesView,
     FilterChip, VisitEntry, IconLines, MenuLevelView, MenuRowView, MenuKeysView, MenuPlace, TrashView
 }
 
@@ -92,6 +94,9 @@ export enum DialogKind {
     pack,
     // The pages or the password that a way of 바꾸기 needs.
     convert,
+    // The tags of the chosen items, and the names of the seven labels.
+    tags,
+    label-names,
     // Where to copy or move the items to.
     pick,
     // Which rows to select by a pattern of their names.
@@ -265,6 +270,8 @@ export component MainWindow inherits Window {
     in property <PasswordView> password-view;
     in property <PackView> pack-view;
     in property <ConvertView> convert-view;
+    in property <TagsView> tags-view;
+    in property <LabelNamesView> label-names-view;
     in property <PatternView> pattern-view;
     in property <SearchView> search-view;
     in property <BatchView> batch-view;
@@ -597,6 +604,11 @@ export component MainWindow inherits Window {
     callback convert-edited(field: int, text: string);
     callback convert-shown(on: bool);
     callback convert-accepted();
+    callback tags-edited(text: string);
+    callback tags-act(what: TagAct, index: int);
+    callback tags-accepted();
+    callback label-name-edited(label: int, text: string);
+    callback label-names-accepted();
     // The pattern window (패턴으로 선택): its field changed, 와일드카드 or 정규식 was chosen, 대소문자
     // 무시 turned on or off, 선택 바꾸기 or 선택에 더하기 chosen, 선택 (or Enter) with the field's text.
     callback pattern-edited(text: string);
@@ -3031,6 +3043,39 @@ export component MainWindow inherits Window {
             }
             accepted => {
                 root.convert-accepted();
+            }
+            cancelled => {
+                root.dialog-cancelled();
+            }
+        }
+        if root.dialog == DialogKind.tags: TagsDialog {
+            width: min(max(460px, 460px * Theme.font-body / 14px), parent.width - 48px);
+            x: (parent.width - self.width) / 2;
+            y: max(0px, (parent.height - self.height) / 2);
+            view: root.tags-view;
+            edited(text) => {
+                root.tags-edited(text);
+            }
+            act(what, index) => {
+                root.tags-act(what, index);
+            }
+            accepted => {
+                root.tags-accepted();
+            }
+            cancelled => {
+                root.dialog-cancelled();
+            }
+        }
+        if root.dialog == DialogKind.label-names: LabelNamesDialog {
+            width: min(max(400px, 400px * Theme.font-body / 14px), parent.width - 48px);
+            x: (parent.width - self.width) / 2;
+            y: max(0px, (parent.height - self.height) / 2);
+            view: root.label-names-view;
+            edited(label, text) => {
+                root.label-name-edited(label, text);
+            }
+            accepted => {
+                root.label-names-accepted();
             }
             cancelled => {
                 root.dialog-cancelled();

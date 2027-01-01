@@ -5,7 +5,7 @@
 //! ([`Step::stamp`]), and the numbers that the engine gives its records tell which of a step and a job came
 //! later ([`HistoryOrder`]). None of it goes to the file.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -13,6 +13,7 @@ use std::time::SystemTime;
 use rf_core::VPath;
 use rf_jobs::HistoryOrder;
 
+use super::given::carried;
 use super::{Change, Changed, Disk, Sticker, Stickers, Targets, below_root, next_serial};
 use crate::pane::next_generation;
 use crate::path_key::way_key;
@@ -54,6 +55,17 @@ pub struct Turned {
     pub what: Said,
     /// The items that wear something else now. The others were changed since, and stay as they are.
     pub paths: Vec<VPath>,
+}
+
+/// What a job has brought to a place that the user did something to while it was on its way.
+#[derive(Debug)]
+pub(super) struct Brought {
+    /// What was done to the place since then is done to what came.
+    pub(super) since: SystemTime,
+    /// What the place wore before that, when that is known: the first thing that was done tells it too.
+    pub(super) was: Option<Sticker>,
+    /// What the item wore that came.
+    pub(super) on: Sticker,
 }
 
 /// See the module's documentation.
@@ -115,6 +127,47 @@ impl Past {
                         item.path = now.clone();
                     }
                 }
+            }
+        }
+    }
+
+    /// Whether something was done since `then`.
+    pub(super) fn has_since(&self, then: SystemTime) -> bool {
+        self.steps().any(|step| step.at >= then)
+    }
+
+    /// What was done to the places `brought`, by their keys, while something was on its way there, was done to
+    /// that: an undo leaves it with what it had. Not what was done to an item that `goes` from there with the
+    /// same job, as of when it was done.
+    pub(super) fn carry(
+        &mut self,
+        mut brought: HashMap<String, Brought>,
+        goes: impl Fn(&VPath, SystemTime) -> bool,
+    ) {
+        let Some(first) = brought.values().map(|one| one.since).min() else {
+            return;
+        };
+        // The one that was undone last was done first of those.
+        let steps = self.done.iter_mut().chain(self.undone.iter_mut().rev());
+        for step in steps.filter(|step| step.at >= first) {
+            let mut carry = |item: &Was| {
+                let one = brought.get_mut(&way_key(item.path.as_local()?))?;
+                if step.at < one.since || goes(&item.path, step.at) {
+                    return None;
+                }
+                let was = one.was.get_or_insert_with(|| item.before.clone());
+                let on = |sticker| carried(was, sticker, &one.on);
+                Some((on(&item.before), on(&item.after)))
+            };
+            let items = step.items.iter().enumerate();
+            let items = items.filter_map(|(at, item)| Some((at, carry(item)?)));
+            let others: Vec<_> = items.collect();
+            if others.is_empty() {
+                continue;
+            }
+            let items = Arc::make_mut(&mut step.items);
+            for (at, (before, after)) in others {
+                (items[at].before, items[at].after) = (before, after);
             }
         }
     }

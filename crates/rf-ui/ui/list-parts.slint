@@ -6,7 +6,7 @@
 // where a list saw it), the lines of the visit history's menu, and how a list keeps the place it
 // scrolled to after a long jump.
 
-import { Theme } from "theme.slint";
+import { Theme, LabelSquare } from "theme.slint";
 import { Icon } from "icons.slint";
 import { Tr } from "tr.slint";
 
@@ -217,18 +217,48 @@ component TagDot inherits Rectangle {
     border-color: Theme.muted;
 }
 
-// What follows the name of a row: the dots of the tags that Finder gave it, the mark of its cloud drive,
-// then its tag. As wide as those that it has (`MarkSizes`).
+// The color of a label behind the name of a row, whose letters it shows through (`Theme.stain`), with some of
+// the pane's own color between it and the light under it (`Theme.stain-veil`).
+export component NameStain inherits Rectangle {
+    in property <int> label;
+    private property <float> hides: 1 - (1 - Theme.stain) * (1 - Theme.stain-veil);
+    private property <color> ink: Theme.label-color(root.label).mix(Theme.panel, Theme.stain / root.hides).with-alpha(root.hides);
+
+    border-radius: 5px;
+    background: Theme.stain-fades ? @linear-gradient(90deg, root.ink 0%, root.ink 40%, root.ink.with-alpha(0) 100%) : root.ink;
+}
+
+// What follows the name of a row: the square of its label, a small tag for the tags the user gave it, the
+// dots of those that Finder gave it, the mark of its cloud drive, then its tag. As wide as those that it
+// has (`MarkSizes`).
 export component RowMarks inherits Rectangle {
+    // The square stands off the end of the color behind the name.
+    in property <int> label;
+    in property <bool> tagged;
     in property <int> tag;
     in property <int> cloud;
     in property <int> dots;
-    private property <length> dots-room: root.dots > 0 ? TagDots.width(root.dots) + 6px : 0px;
+    private property <length> label-room: root.label > 0 ? 4px + Theme.label-side + 6px : 0px;
+    private property <length> worn-room: root.label-room + (root.tagged ? 20px : 0px);
+    private property <length> dots-room: root.worn-room + (root.dots > 0 ? TagDots.width(root.dots) + 6px : 0px);
 
     height: Theme.line(Theme.font-small);
 
+    if root.label > 0: LabelSquare {
+        x: 4px;
+        y: (parent.height - self.height) / 2;
+        label: root.label;
+    }
+    if root.tagged: Icon {
+        x: root.label-room;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        name: "tag";
+        color: Theme.muted;
+    }
     for index in TagDots.count(root.dots): TagDot {
-        x: index * 12px;
+        x: root.worn-room + index * 12px;
         y: (parent.height - self.height) / 2;
         background: TagDots.color-of(root.dots, index);
     }
@@ -250,6 +280,12 @@ export component MarkSizes {
     width: 0px;
     height: 0px;
 
+    // Those of a row with the label `label` (0: none), and with tags (`tagged`), then the others.
+    public pure function worn(label: int, tagged: bool, tag: int, cloud: int, dots: int) -> length {
+        let own = (label > 0 ? 10px + Theme.label-side : 0px) + (tagged ? 20px : 0px);
+        let others = self.of(tag, cloud, dots);
+        return own == 0px ? others : others == 0px ? own - 6px : own + others;
+    }
     public pure function of(tag: int, cloud: int, dots: int) -> length {
         return TagDots.width(dots) + (dots > 0 && (cloud > 0 || tag > 0) ? 6px : 0px) + (cloud > 0 ? (tag > 0 ? 20px : 14px) : 0px) + (tag == 3 ? offline.width : tag == 2 ? gone.width : tag == 1 ? split.width : 0px);
     }
