@@ -14,7 +14,7 @@ pub mod sort;
 pub mod testkit;
 pub mod watch;
 
-pub use cancel::CancelToken;
+pub use cancel::{CancelToken, Working, working};
 pub use filter::VisibilityFilter;
 pub use local::LocalProvider;
 pub use names::{NameFolding, composed, fold_name, is_within, loosest_name, name_text, spellings};

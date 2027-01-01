@@ -105,6 +105,75 @@ impl From<ArchiveProblem> for std::io::Error {
     }
 }
 
+/// What went wrong with a server. A connection to one gives it as an [`std::io::Error`]
+/// (`problem.into()`), as an [`ArchiveProblem`] comes, and [`Error::kind`] finds it there again. The
+/// texts are all the app's own: nothing a server wrote is in them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum RemoteProblem {
+    /// The server wants a password, and there is none here.
+    #[error("the server needs a password")]
+    LoginNeeded,
+    /// The server does not take the user name or the password.
+    #[error("the server refused the login")]
+    LoginRefused,
+    /// Who the server is, or that it is talked to in the clear, was not agreed to. No password was sent.
+    #[error("the server is not trusted")]
+    NotTrusted,
+    #[error("there is no server of that name")]
+    NoHost,
+    /// Nothing answers at the port, or something that speaks another language.
+    #[error("the server does not offer this service")]
+    NotThatService,
+    /// The server only has ways of encryption that are not safe any more.
+    #[error("the server's encryption is too old")]
+    TooOld,
+    /// The key file cannot be read, or its passphrase is another one.
+    #[error("the key file cannot be used")]
+    BadKeyFile,
+    /// The connection is gone, or ended before all had come.
+    #[error("the connection to the server is lost")]
+    Lost,
+    /// The server answers too slowly, or not at all.
+    #[error("the server did not answer in time")]
+    Slow,
+    /// The server does not do it, and its answer says no better reason.
+    #[error("the server refused it")]
+    Refused,
+    /// The server's answer makes no sense, or is larger than any in earnest.
+    #[error("the server's answer makes no sense")]
+    Odd,
+}
+
+impl RemoteProblem {
+    /// The category of this problem.
+    pub const fn kind(self) -> ErrorKind {
+        match self {
+            Self::LoginNeeded => ErrorKind::PasswordNeeded,
+            Self::LoginRefused | Self::BadKeyFile => ErrorKind::PasswordWrong,
+            Self::NotTrusted => ErrorKind::NotTrusted,
+            Self::NoHost => ErrorKind::NoHost,
+            Self::NotThatService => ErrorKind::NotThatService,
+            Self::TooOld => ErrorKind::TooOld,
+            Self::Lost => ErrorKind::Disconnected,
+            Self::Slow => ErrorKind::TimedOut,
+            Self::Refused => ErrorKind::PermissionDenied,
+            Self::Odd => ErrorKind::Damaged,
+        }
+    }
+
+    /// The problem an I/O error carries, if it is one of a server.
+    pub fn of(error: &std::io::Error) -> Option<RemoteProblem> {
+        error.get_ref()?.downcast_ref::<RemoteProblem>().copied()
+    }
+}
+
+impl From<RemoteProblem> for std::io::Error {
+    fn from(problem: RemoteProblem) -> Self {
+        std::io::Error::other(problem)
+    }
+}
+
 /// The coarse category callers branch on, without matching every [`Error`] variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -138,6 +207,14 @@ pub enum ErrorKind {
     TimedOut,
     /// The drive or the network location is not there: pulled out, switched off, or out of reach.
     Disconnected,
+    /// Who the server is was not agreed to ([`RemoteProblem::NotTrusted`]).
+    NotTrusted,
+    /// There is no server of that name ([`RemoteProblem::NoHost`]).
+    NoHost,
+    /// The server does not offer this kind of connection ([`RemoteProblem::NotThatService`]).
+    NotThatService,
+    /// The server's ways of encryption are too old ([`RemoteProblem::TooOld`]).
+    TooOld,
     /// The OS interrupted the call; a retry may work.
     Interrupted,
     /// The file is larger than the file system allows.
@@ -146,11 +223,13 @@ pub enum ErrorKind {
     Unsupported,
     /// The operation was cancelled.
     Cancelled,
-    /// The archive's list or the item is locked, and no password was given for it.
+    /// The archive's list or the item is locked, and no password was given for it, or a server wants
+    /// one.
     PasswordNeeded,
-    /// The password given for the archive does not open it.
+    /// The password given for the archive does not open it, or a server does not take the login.
     PasswordWrong,
-    /// The archive is damaged ([`ArchiveProblem::Damaged`]).
+    /// The archive is damaged ([`ArchiveProblem::Damaged`]), or what a server says makes no sense
+    /// ([`RemoteProblem::Odd`]).
     Damaged,
     /// An item of an archive unpacks to far more than it should ([`ArchiveProblem::Swells`]).
     Swells,
@@ -177,6 +256,9 @@ impl Error {
                 if let Some(problem) = ArchiveProblem::of(source) {
                     return problem.kind();
                 }
+                if let Some(problem) = RemoteProblem::of(source) {
+                    return problem.kind();
+                }
                 #[cfg(windows)]
                 if let Some(kind) = windows_code_kind(source) {
                     return kind;
@@ -194,6 +276,15 @@ impl Error {
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Cancelled => ErrorKind::Cancelled,
             Self::MissingEnv(_) => ErrorKind::Other,
+        }
+    }
+
+    /// What went wrong with a server, where that is what this tells of. Some kinds are an archive's
+    /// too, and the words for the two are not the same.
+    pub fn remote_problem(&self) -> Option<RemoteProblem> {
+        match self {
+            Self::Io { source, .. } => RemoteProblem::of(source),
+            _ => None,
         }
     }
 

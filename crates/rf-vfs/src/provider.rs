@@ -312,7 +312,8 @@ fn unsupported(op: &str, path: &VPath) -> Error {
 /// metadata or a trash to restore from, delete from or empty needs none of them: they fail with
 /// `Error::Unsupported`, except `copy_extras`, `extras`, `packed_size`, `fs_name` and
 /// `data_ranges`, which have nothing to give, `forget` and `sync_dir`, which have nothing to do, and
-/// `delete_leaf`, which uses `stat` and `delete`.
+/// `delete_leaf`, which uses `stat` and `delete`. What only servers need (`open_write_sized`,
+/// `steps_back`, `is_at_hand`) is by default as it is on a disk.
 pub trait Provider: Send + Sync + Debug {
     /// The scheme this provider serves; `Vfs` routes by it.
     fn scheme(&self) -> Scheme;
@@ -395,6 +396,19 @@ pub trait Provider: Send + Sync + Debug {
     /// The data is durable only after `WriteStream::finish` returns `Ok`.
     fn open_write(&self, path: &VPath, mode: WriteMode) -> Result<Box<dyn WriteStream>>;
 
+    /// As [`open_write`](Self::open_write), for content of `len` bytes: some servers have to hear the
+    /// length before the first of them. Another number of bytes than that may fail the stream. The
+    /// default implementation is `open_write`.
+    fn open_write_sized(
+        &self,
+        path: &VPath,
+        mode: WriteMode,
+        len: u64,
+    ) -> Result<Box<dyn WriteStream>> {
+        let _ = len;
+        self.open_write(path, mode)
+    }
+
     /// Makes `to` a file with the content of `from`, both of this provider, without copying it: the two
     /// share it until one is written to. What else `to` has is not to be relied on, and like after
     /// [`WriteStream::leave`] it is durable only after [`write_out`](Self::write_out).
@@ -455,6 +469,17 @@ pub trait Provider: Send + Sync + Debug {
     fn open_resumed(&self, path: &VPath, at: u64) -> Result<Box<dyn WriteStream>> {
         let _ = at;
         Err(unsupported("open_resumed", path))
+    }
+
+    /// How a begun file at `path` is looked at before it is gone on with ([`open_resumed`](Self::open_resumed)).
+    ///
+    /// `None`, as by default: all that was noted of it is read again first, as on a disk. `Some`: that
+    /// would fetch it from a server, so the last 2 MiB before the join have to do, and the join is
+    /// so many bytes before the noted place, as what was on its way when the connection broke may have
+    /// left a gap. More than the file has means that it cannot be gone on with.
+    fn steps_back(&self, path: &VPath) -> Option<u64> {
+        let _ = path;
+        None
     }
 
     /// Opens the file `path` to be written, read again and gone back in: what an archive is made
@@ -554,6 +579,13 @@ pub trait Provider: Send + Sync + Debug {
     /// that it is not.
     fn is_mounted(&self, mount: &Mount) -> bool {
         let _ = mount;
+        true
+    }
+
+    /// Whether `path` can be asked about without connecting to anything first. It does not wait and
+    /// connects to nothing itself. By default it can.
+    fn is_at_hand(&self, path: &VPath) -> bool {
+        let _ = path;
         true
     }
 

@@ -1,6 +1,6 @@
 use std::io;
 
-use rf_core::{ArchiveProblem, Error, ErrorKind, PathError, Result, VPath};
+use rf_core::{ArchiveProblem, Error, ErrorKind, PathError, RemoteProblem, Result, VPath};
 
 fn here() -> VPath {
     VPath::local(std::env::temp_dir()).unwrap()
@@ -152,4 +152,41 @@ fn an_archive_problem_comes_through_a_stream() {
     }
     let other = io::Error::other("something else");
     assert_eq!(ArchiveProblem::of(&other), None);
+}
+
+#[test]
+fn a_remote_problem_comes_through_an_io_error() {
+    let path = VPath::parse("remote://0123456789abcdef/a").unwrap();
+    for (problem, kind) in [
+        (RemoteProblem::LoginNeeded, ErrorKind::PasswordNeeded),
+        (RemoteProblem::LoginRefused, ErrorKind::PasswordWrong),
+        (RemoteProblem::NotTrusted, ErrorKind::NotTrusted),
+        (RemoteProblem::NoHost, ErrorKind::NoHost),
+        (RemoteProblem::NotThatService, ErrorKind::NotThatService),
+        (RemoteProblem::TooOld, ErrorKind::TooOld),
+        (RemoteProblem::BadKeyFile, ErrorKind::PasswordWrong),
+        (RemoteProblem::Lost, ErrorKind::Disconnected),
+        (RemoteProblem::Slow, ErrorKind::TimedOut),
+        (RemoteProblem::Refused, ErrorKind::PermissionDenied),
+        (RemoteProblem::Odd, ErrorKind::Damaged),
+    ] {
+        let source = io::Error::from(problem);
+        assert_eq!(RemoteProblem::of(&source), Some(problem));
+        let error = Error::io("read", path.clone(), source);
+        assert_eq!(error.kind(), kind, "{problem:?}");
+        assert_eq!(error.remote_problem(), Some(problem));
+    }
+    // An archive's problem is none of a server, though some kinds are the same.
+    let archive = Error::io("read", path.clone(), ArchiveProblem::PasswordWrong.into());
+    assert_eq!(archive.kind(), ErrorKind::PasswordWrong);
+    assert_eq!(archive.remote_problem(), None);
+    let other = Error::io("read", path, io::Error::other("something else"));
+    assert_eq!(other.remote_problem(), None);
+    assert_eq!(Error::Cancelled.remote_problem(), None);
+}
+
+/// Jobs wait for a place whose errors say this, and go on when it is back.
+#[test]
+fn a_lost_server_is_disconnected() {
+    assert_eq!(kind_of(RemoteProblem::Lost.into()), ErrorKind::Disconnected);
 }

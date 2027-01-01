@@ -1,0 +1,63 @@
+[package]
+name = "rf-remote"
+description = "Servers as folders: the connections a person set up, the provider of `remote://` places, and FTP, SFTP and WebDAV behind it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Without the three there is no `ring`, which is C and assembly: what only needs the provider and the
+# false server of the tests builds for every system without a compiler of its own.
+default = ["dav", "ftp", "sftp"]
+dav = ["dep:quick-xml", "dep:rustls", "dep:rustls-platform-verifier", "dep:ureq"]
+ftp = ["dep:rustls", "dep:rustls-platform-verifier", "dep:suppaftp"]
+sftp = ["dep:russh", "dep:russh-sftp", "dep:tokio"]
+# A server that is none, for the tests of this crate and of those that use it.
+testkit = []
+
+[dependencies]
+# CP949, which the FTP servers of old Korean routers write names in.
+encoding_rs = "0.8.42"
+# As in rf-convert: the program has this one already.
+quick-xml = { version = "0.41.0", optional = true }
+rf-core = { version = "0.14.1", path = "../rf-core" }
+rf-platform = { version = "0.14.1", path = "../rf-platform" }
+rf-vfs = { version = "0.14.1", path = "../rf-vfs" }
+# A new one comes out every few weeks and changes names: each is looked at before it is taken. No SHA-1,
+# no CBC of the transport and no signatures without a hash: what only has those is told that it is too old.
+russh = { version = "=0.67.1", optional = true, default-features = false, features = ["cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-encryption", "key-rsa", "ring"] }
+russh-sftp = { version = "4.0.0", optional = true, features = ["raw-string"] }
+# From 0.23.46 on, which mends what was found in autumn 2026.
+rustls = { version = "0.23.46", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = { version = "0.7.1", optional = true }
+sha2 = { version = "0.11.1", default-features = false }
+# `secure` alone: the connection with TLS is this crate's own, with the same rustls as for WebDAV.
+suppaftp = { version = "13.1.0", optional = true, features = ["secure"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", optional = true, default-features = false, features = ["net", "rt-multi-thread", "sync", "time"] }
+# Without TLS of its own. What a connection is made with (`unversioned`) may change with the minor number.
+ureq = { version = "~3.6", optional = true, default-features = false }
+
+[dev-dependencies]
+# Only to see what the crates above write into logs.
+log = "0.4.35"
+# Itself, with the false server: `cargo test` has it then without being asked to.
+rf-remote = { version = "0.14.1", path = ".", default-features = false, features = ["testkit"] }
+
+[[example]]
+name = "measure"
+required-features = ["testkit"]
+
+[[example]]
+name = "measure_dav"
+required-features = ["dav", "testkit"]
+
+[[example]]
+name = "measure_ftp"
+required-features = ["ftp", "testkit"]

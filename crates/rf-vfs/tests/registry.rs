@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rf_core::{Entry, Error, ErrorKind, Result, Scheme, VPath};
 use rf_vfs::{
     CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, Provider, ReadStream, RenameMode,
-    Vfs, WatchHandle, WatchSink, WriteMode, WriteStream,
+    Vfs, WatchHandle, WatchSink, WriteMode, WriteStream, working,
 };
 
 #[derive(Debug)]
@@ -68,6 +68,30 @@ fn check_reports_cancelled() {
     assert!(t.check().is_ok());
     t.cancel();
     assert_eq!(t.check().unwrap_err().kind(), ErrorKind::Cancelled);
+}
+
+#[test]
+fn the_work_of_a_thread_knows_what_cancels_it() {
+    assert!(CancelToken::current().is_none());
+    let (outer, inner) = (CancelToken::new(), CancelToken::new());
+    let cancelled = || CancelToken::current().map(|token| token.is_cancelled());
+    {
+        let _outer = working(&outer);
+        assert_eq!(cancelled(), Some(false));
+        {
+            // It nests: a job within a job is cancelled by its own.
+            let _inner = working(&inner);
+            inner.cancel();
+            assert_eq!(cancelled(), Some(true));
+        }
+        assert_eq!(cancelled(), Some(false), "the one before is back");
+        // Another thread has work of its own.
+        let elsewhere = std::thread::spawn(|| CancelToken::current().is_none());
+        assert!(elsewhere.join().unwrap());
+        outer.cancel();
+        assert_eq!(cancelled(), Some(true), "it is the same flag");
+    }
+    assert!(CancelToken::current().is_none());
 }
 
 #[test]
@@ -170,4 +194,22 @@ fn data_ranges_default_is_none() {
     assert_eq!(Fake(Scheme::Remote).data_ranges(&p).unwrap(), None);
     let mut stream = std::io::Cursor::new(vec![0u8; 4]);
     assert_eq!(ReadStream::data_ranges(&mut stream).unwrap(), None);
+}
+
+/// What is there already stays as it is: nobody is connected to, all of a begun file is read again, and
+/// a length that is told goes nowhere.
+#[test]
+fn what_servers_need_changes_nothing_elsewhere() {
+    let (f, p) = (
+        Fake(Scheme::Archive),
+        VPath::new(Scheme::Archive, "c", &["x"]).unwrap(),
+    );
+    assert!(f.is_at_hand(&p));
+    assert_eq!(f.steps_back(&p), None);
+    let told = f.open_write_sized(&p, WriteMode::CreateNew, 5).map(drop);
+    let untold = f.open_write(&p, WriteMode::CreateNew).map(drop);
+    assert_eq!(
+        told.unwrap_err().to_string(),
+        untold.unwrap_err().to_string()
+    );
 }
