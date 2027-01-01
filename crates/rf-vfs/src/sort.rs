@@ -20,7 +20,8 @@ use rf_platform::NaturalKey;
 pub enum SortKey {
     /// Natural order of the name: `file2` before `file10`, case-insensitive.
     Name,
-    /// The byte length.
+    /// The byte length: of a folder what is in it takes ([`Beside::folder_size`]), when that is known;
+    /// one that is not known sorts last in either direction.
     Size,
     /// The modification time; an unknown time sorts first.
     Modified,
@@ -59,11 +60,17 @@ pub enum SortKey {
     Album,
     /// How many pages a document has ([`Facts::pages`]).
     Pages,
+    /// The label the user gave it, by its number ([`Beside::label`]); none sorts last in either
+    /// direction.
+    Label,
+    /// The tags the user gave it, in the natural order of their names ([`Beside::tags`]); none sorts
+    /// last in either direction.
+    Tags,
 }
 
 impl SortKey {
-    /// Whether the order by it looks at what is in the files, which an entry does not hold: the
-    /// `facts` of [`sort_entries_with`] tell it.
+    /// Whether the order by it looks at what is in the files ([`Beside::facts`]), which have to be read
+    /// for it.
     pub fn needs_facts(self) -> bool {
         matches!(
             self,
@@ -77,8 +84,31 @@ impl SortKey {
     }
 }
 
-/// What tells the facts of an entry, when they are known.
-pub type FactsOf<'a> = &'a dyn Fn(&Entry) -> Option<Arc<Facts>>;
+/// What an order may look at that an entry does not hold. Nothing of it is known unless told here, and it
+/// is asked only for an order that looks at it. `()` knows nothing.
+pub trait Beside {
+    /// What is in the file.
+    fn facts(&self, _: &Entry) -> Option<Arc<Facts>> {
+        None
+    }
+
+    /// How many bytes all that is in the folder takes.
+    fn folder_size(&self, _: &Entry) -> Option<u64> {
+        None
+    }
+
+    /// The number of its label: the lowest sorts first.
+    fn label(&self, _: &Entry) -> Option<u8> {
+        None
+    }
+
+    /// Its tags as one text.
+    fn tags(&self, _: &Entry) -> Option<Arc<str>> {
+        None
+    }
+}
+
+impl Beside for () {}
 
 /// Which way a key sorts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -136,6 +166,11 @@ impl SortSpec {
     /// Whether the order looks at what is in the files ([`SortKey::needs_facts`]).
     pub fn needs_facts(self) -> bool {
         self.primary.key.needs_facts() || self.secondary.is_some_and(|by| by.key.needs_facts())
+    }
+
+    /// Whether the order looks at the labels or the tags ([`Beside::label`], [`Beside::tags`]).
+    pub fn needs_labels(self) -> bool {
+        self.uses(&[SortKey::Label, SortKey::Tags])
     }
 }
 
@@ -225,18 +260,28 @@ struct Keys<'a> {
     /// The folder it is in below the listed one, when it is not right in that
     /// ([`SortKey::Folder`]).
     folder: Option<NaturalKey>,
-    /// What is in the file, and of it the names.
+    /// What is in the file, and of it the names. Few orders look at the names here and below: they are
+    /// boxed, since the keys of every order have room for them, and smaller ones sort faster.
     facts: Option<Arc<Facts>>,
-    artist: Option<NaturalKey>,
-    album: Option<NaturalKey>,
+    artist: Option<Box<NaturalKey>>,
+    album: Option<Box<NaturalKey>>,
+    /// How large it is; `None` for a folder of which that is not known.
+    size: Option<u64>,
+    label: Option<u8>,
+    tags: Option<Box<NaturalKey>>,
 }
 
 impl Keys<'_> {
-    fn new<'a>(entry: &'a Entry, group: Group<'a>, spec: SortSpec, facts: FactsOf<'_>) -> Keys<'a> {
-        let facts = spec.needs_facts().then(|| facts(entry)).flatten();
+    fn new<'a>(
+        entry: &'a Entry,
+        group: Group<'a>,
+        spec: SortSpec,
+        beside: &dyn Beside,
+    ) -> Keys<'a> {
+        let facts = spec.needs_facts().then(|| beside.facts(entry)).flatten();
         let named = |key, name: Option<&str>| {
             name.filter(|_| spec.uses(&[key]))
-                .map(|name| NaturalKey::new(OsStr::new(name)))
+                .map(|name| Box::new(NaturalKey::new(OsStr::new(name))))
         };
         Keys {
             group,
@@ -267,7 +312,30 @@ impl Keys<'_> {
                 .map(Path::as_os_str)
                 .filter(|folder| !folder.is_empty())
                 .map(NaturalKey::new),
+            size: spec
+                .uses(&[SortKey::Size])
+                .then(|| size_of(entry, beside))
+                .flatten(),
+            label: spec
+                .uses(&[SortKey::Label])
+                .then(|| beside.label(entry))
+                .flatten(),
+            tags: spec
+                .uses(&[SortKey::Tags])
+                .then(|| beside.tags(entry))
+                .flatten()
+                .map(|tags| Box::new(NaturalKey::new(OsStr::new(&*tags)))),
         }
+    }
+}
+
+/// How large `entry` is. What lists a folder seldom knows that of it, and says 0 then; the trash may.
+fn size_of(entry: &Entry, beside: &dyn Beside) -> Option<u64> {
+    if entry.kind == EntryKind::Dir {
+        let told = Some(entry.size).filter(|&size| size > 0);
+        beside.folder_size(entry).or(told)
+    } else {
+        Some(entry.size)
     }
 }
 
@@ -338,15 +406,20 @@ fn compare_by(by: SortBy, a: (&Entry, &Keys<'_>), b: (&Entry, &Keys<'_>)) -> Ord
         SortKey::Length => return by_fact(by.order, keys_a, keys_b, |facts| facts.length),
         SortKey::Pages => return by_fact(by.order, keys_a, keys_b, |facts| facts.pages),
         SortKey::Artist => {
-            let (a, b) = (keys_a.artist.as_ref(), keys_b.artist.as_ref());
+            let (a, b) = (keys_a.artist.as_deref(), keys_b.artist.as_deref());
             return known_first(by.order, a, b, |a, b| a.compare(b));
         }
         SortKey::Album => {
-            let (a, b) = (keys_a.album.as_ref(), keys_b.album.as_ref());
+            let (a, b) = (keys_a.album.as_deref(), keys_b.album.as_deref());
+            return known_first(by.order, a, b, |a, b| a.compare(b));
+        }
+        SortKey::Size => return known_first(by.order, keys_a.size, keys_b.size, Ord::cmp),
+        SortKey::Label => return known_first(by.order, keys_a.label, keys_b.label, Ord::cmp),
+        SortKey::Tags => {
+            let (a, b) = (keys_a.tags.as_deref(), keys_b.tags.as_deref());
             return known_first(by.order, a, b, |a, b| a.compare(b));
         }
         SortKey::Name => keys_a.name.compare(&keys_b.name),
-        SortKey::Size => entry_a.size.cmp(&entry_b.size),
         SortKey::Modified => entry_a.modified.cmp(&entry_b.modified),
         SortKey::Kind => kind_rank(entry_a.kind)
             .cmp(&kind_rank(entry_b.kind))
@@ -398,27 +471,27 @@ fn compare_with_keys(spec: SortSpec, a: (&Entry, &Keys<'_>), b: (&Entry, &Keys<'
 ///
 /// It builds the comparison keys on every call, so use it for a single comparison. To sort many
 /// entries, use `sort_entries`, and to put some into a sorted list, `merge_entries`. Nothing is
-/// known of what is in the files.
+/// known but what the entries hold.
 pub fn compare_entries(a: &Entry, b: &Entry, spec: &SortSpec) -> Ordering {
     let spec = *spec;
-    let keys_a = Keys::new(a, Group::of(a, spec), spec, &|_| None);
-    let keys_b = Keys::new(b, Group::of(b, spec), spec, &|_| None);
+    let keys_a = Keys::new(a, Group::of(a, spec), spec, &());
+    let keys_b = Keys::new(b, Group::of(b, spec), spec, &());
     compare_with_keys(spec, (a, &keys_a), (b, &keys_b))
 }
 
 /// Sorts `entries` by `spec`. The sort is stable and does not panic whatever the OS natural
-/// order does; the result is always a permutation of the input. Nothing is known of what is in the
-/// files ([`sort_entries_with`]).
+/// order does; the result is always a permutation of the input. Nothing is known but what the
+/// entries hold ([`sort_entries_with`]).
 pub fn sort_entries<T: Borrow<Entry>>(entries: &mut Vec<T>, spec: &SortSpec) {
-    sort_entries_with(entries, spec, &|_| None);
+    sort_entries_with(entries, spec, &());
 }
 
-/// [`sort_entries`] with what `facts` tells of what is in the files, for the orders that look at it
-/// ([`SortSpec::needs_facts`]; the others do not ask).
+/// [`sort_entries`] with what `beside` tells of each entry, for the orders that look at it; the others do
+/// not ask.
 pub fn sort_entries_with<T: Borrow<Entry>>(
     entries: &mut Vec<T>,
     spec: &SortSpec,
-    facts: FactsOf<'_>,
+    beside: &dyn Beside,
 ) {
     // The keys may be tied to one thread (`NaturalKey` is not `Send` on macOS), so they live
     // only inside this call.
@@ -434,7 +507,7 @@ pub fn sort_entries_with<T: Borrow<Entry>>(
             .map(|entry| {
                 let entry = entry.borrow();
                 let group = place(entry).map_or(Group::None, Group::Place);
-                Keys::new(entry, group, *spec, facts)
+                Keys::new(entry, group, *spec, beside)
             })
             .collect();
         stable_order_by(entries.len(), |a, b| {
@@ -454,28 +527,30 @@ pub fn sort_entries_with<T: Borrow<Entry>>(
 ///
 /// The new ones are sorted among themselves and merged in with one pass over the old ones, a
 /// binary search each finding where they go. For `n` entries and `k` new ones that is about
-/// `n + k log n` steps, so many at once cost little more than one. `facts` are as in
-/// [`sort_entries_with`].
+/// `n + k log n` steps, so many at once cost little more than one. `beside` is as in
+/// [`sort_entries_with`], for those that arrive. `placed` tells of `entries` what they were put in
+/// order by, which may not be so any more: the search would go astray otherwise.
 pub fn merge_entries<T: Borrow<Entry>>(
     entries: &mut Vec<T>,
     mut arrived: Vec<T>,
     spec: &SortSpec,
-    facts: FactsOf<'_>,
+    placed: &dyn Beside,
+    beside: &dyn Beside,
 ) {
     if arrived.is_empty() {
         return;
     }
-    sort_entries_with(&mut arrived, spec, facts);
+    sort_entries_with(&mut arrived, spec, beside);
     // Where each new entry goes among the old ones: the new ones are in order, so each search
     // starts where the last one ended.
     let mut places = Vec::with_capacity(arrived.len());
     let mut start = 0;
     for entry in &arrived {
         let entry: &Entry = entry.borrow();
-        let keys = Keys::new(entry, Group::of(entry, *spec), *spec, facts);
+        let keys = Keys::new(entry, Group::of(entry, *spec), *spec, beside);
         start += entries[start..].partition_point(|old| {
             let old: &Entry = old.borrow();
-            let old_keys = Keys::new(old, Group::of(old, *spec), *spec, facts);
+            let old_keys = Keys::new(old, Group::of(old, *spec), *spec, placed);
             compare_with_keys(*spec, (old, &old_keys), (entry, &keys)) == Ordering::Less
         });
         places.push(start);
@@ -691,7 +766,7 @@ mod tests {
             sort_entries(&mut list, &spec);
             let mut merged = Vec::new();
             for row in rows(&up).into_iter().rev() {
-                merge_entries(&mut merged, vec![row], &spec, &|_| None);
+                merge_entries(&mut merged, vec![row], &spec, &(), &());
             }
             assert_eq!(named(&merged), named(&list));
             assert!(
@@ -748,15 +823,15 @@ mod tests {
             ("a", EntryKind::File),
         ]);
         let mut merged = old.clone();
-        merge_entries(&mut merged, new.clone(), &spec, &|_| None);
+        merge_entries(&mut merged, new.clone(), &spec, &(), &());
         let mut sorted: Vec<Entry> = old.into_iter().chain(new.clone()).collect();
         sort_entries(&mut sorted, &spec);
         assert_eq!(merged, sorted);
         // Into nothing, and nothing into it.
         let mut empty = Vec::new();
-        merge_entries(&mut empty, new, &spec, &|_| None);
+        merge_entries(&mut empty, new, &spec, &(), &());
         assert_eq!(empty.len(), 5);
-        merge_entries(&mut merged, Vec::new(), &spec, &|_| None);
+        merge_entries(&mut merged, Vec::new(), &spec, &(), &());
         assert_eq!(merged, sorted);
     }
 

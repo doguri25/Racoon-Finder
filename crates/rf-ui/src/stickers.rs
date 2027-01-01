@@ -8,17 +8,22 @@
 //!
 //! An item is known by the disk it is on and its way from the root of that disk, so that a stick keeps
 //! its labels under another letter, and another stick under the same letter does not get them. Only the
-//! disks that were seen in this run (`Disk::here`) show what is on them.
+//! disks that were seen in this run (`Disk::here`) show what is on them ([`disks`]). What was renamed or
+//! moved by another program is found again by what tells a file from others, its [`Proof`] ([`meet`]); what
+//! the app itself does with files its stickers follow by the reports of its jobs ([`follow`]). What the user
+//! did to the labels and tags can be undone ([`past`]).
 //!
-//! [`Stickers`] is plain data: nothing here asks a disk. A clone shares all that is not changed after it
-//! ([`Stickers::serial`]), so that a worker can have one of its own.
+//! Which places got theirs with the files that came there is kept for the lists ([`came`]).
+//!
+//! [`Stickers`] is plain data: nothing here asks a disk, which a worker does. A clone shares all that is not
+//! changed after it ([`Stickers::serial`]), so that a worker can have one of its own.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 use rf_core::{FileId, VPath};
@@ -28,12 +33,21 @@ use serde_json::{Map, Value};
 use crate::collections::Kept;
 use crate::path_key::way_key;
 
+pub(crate) mod came;
+pub mod disks;
 pub mod file;
 mod folders;
+pub mod follow;
+pub mod meet;
+pub mod past;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
+use came::Came;
 use folders::Folders;
+use follow::{InTrash, Merge, Packed};
+use meet::ByMade;
+use past::{Past, Was};
 
 /// The most items that can have a label or a tag.
 pub const MOST_ITEMS: usize = 100_000;
@@ -197,10 +211,16 @@ impl Sticker {
             Wears::Tag(tag) => self.tags.contains(tag),
         }
     }
+
+    /// Its tags as one text, in the order they were given.
+    pub fn tags_text(&self) -> String {
+        let tags: Vec<&str> = self.tags.iter().map(Tag::text).collect();
+        tags.join(", ")
+    }
 }
 
 /// One thing that an item can wear.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Wears {
     Label(Label),
     Tag(Tag),
@@ -220,10 +240,26 @@ pub struct Proof {
 pub struct Item {
     pub sticker: Sticker,
     pub dir: bool,
-    /// `None` until a worker has looked at it.
+    /// `None` for what got its sticker in this run until a worker has looked at it. Which disk it is on is
+    /// not sure for as long ([`Stickers::disk_seen`]).
     pub proof: Option<Proof>,
+    /// When it was last changed, as of the look that gave its proof. Of this run alone: no file has it.
+    as_of: Option<SystemTime>,
+    times: Times,
     /// The keys of the file that this version does not know.
     extra: Map<String, Value>,
+}
+
+/// What came about for an item in this run, and when: a job that was under way then tells of it only once it has
+/// ended, and what it has done to the place does not count against this. No file has any of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Times {
+    /// The user last gave or took something of its sticker.
+    given: Option<SystemTime>,
+    /// A worker found that it had come to its place.
+    found: Option<SystemTime>,
+    /// A worker told what is at its place, which may be another one than before.
+    looked: Option<SystemTime>,
 }
 
 /// The items of one folder that have a sticker, by their names as the disk lists them: a folder may tell
@@ -234,6 +270,8 @@ pub struct Folder {
     way: PathBuf,
     /// Shared one by one, since a clone of a folder can have very many.
     items: HashMap<Arc<OsStr>, Arc<Item>>,
+    /// When a worker found, in this run, that all of them had come here with a folder that they are in.
+    found: Option<SystemTime>,
     /// The items of the file that this version cannot read.
     unread: Vec<Value>,
     /// The keys of the file that this version does not know.
@@ -249,6 +287,13 @@ struct Trashed {
     dir: bool,
     /// When it went, in seconds from 1970.
     at: i64,
+    /// Where the trash has it; `None` where the system did not say.
+    place: Option<InTrash>,
+    /// Its number on the disk, which another item that is at that place by now does not have.
+    file: Option<FileId>,
+    /// Its place kept the sticker too, since a file that is the same to the user took it in the same job. Of
+    /// this run alone.
+    stayed: bool,
     /// What of it wears a sticker, by the way from it: nothing for the item itself.
     items: Vec<(PathBuf, Item)>,
     unread: Vec<Value>,
@@ -269,6 +314,9 @@ pub struct Disk {
     keeps_ids: bool,
     /// Whether it was seen in this run: what is on another does not show.
     here: bool,
+    /// Whether it stands for disks that went before anyone could ask what they are. What was given on them
+    /// is kept, and shows on no other.
+    lost: bool,
     folders: Folders,
     trashed: Vec<Arc<Trashed>>,
     /// The keys of the file that this version does not know.
@@ -340,10 +388,26 @@ impl Used {
 #[derive(Clone, Debug, Default)]
 pub struct Stickers {
     serial: u64,
+    /// [`Stickers::text_serial`].
+    text_serial: u64,
     disks: Vec<Disk>,
     /// The names the user gave the labels.
     names: [Option<Arc<str>>; 7],
     used: Used,
+    /// The folders in which something got a sticker that no worker has looked at yet, each by the key of its
+    /// whole path ([`way_key`]).
+    unasked: BTreeSet<Box<str>>,
+    /// The items by when they were made, once someone asked for that.
+    made: OnceLock<Arc<ByMade>>,
+    /// What went into archives in this run, and comes back with the undo of that.
+    packed: Arc<Vec<Packed>>,
+    /// The folders that a job of this run moved into another that was there already.
+    merges: Arc<Vec<Merge>>,
+    /// What the user did in this run, to be undone.
+    past: Past,
+    came: Came,
+    /// [`Stickers::asked_at`].
+    asked: Option<SystemTime>,
     /// What the file says of labels that this version does not know.
     other_names: Map<String, Value>,
     /// The keys of its first line that this version does not know.
@@ -459,8 +523,8 @@ impl Folder {
         self.items.is_empty() && self.unread.is_empty() && self.extra.is_empty()
     }
 
-    /// The item `name` wears `sticker` from now on.
-    fn put(&mut self, name: &OsStr, dir: bool, sticker: Sticker) {
+    /// The item `name` wears `sticker` from now on, which the user gave it at `given`.
+    fn put(&mut self, name: &OsStr, dir: bool, sticker: Sticker, given: SystemTime) {
         if !self.items.contains_key(name) {
             self.items.insert(name.into(), Arc::default());
         }
@@ -479,6 +543,7 @@ impl Folder {
             }
         }
         item.sticker = sticker;
+        item.times.given = Some(given);
         if item.sticker.is_empty() && item.extra.is_empty() {
             self.items.remove(name);
         }
@@ -494,6 +559,7 @@ impl Disk {
             root: VPath::local(root).ok()?,
             keeps_ids: false,
             here: false,
+            lost: false,
             folders: Folders::default(),
             trashed: Vec::new(),
             extra: Map::new(),
@@ -511,8 +577,8 @@ impl Disk {
     }
 
     /// The items `fresh` of the folder at `path`, which is on it, wear what is said there: their names, and
-    /// whether each is a folder.
-    fn put(&mut self, path: &Path, fresh: Vec<(&OsStr, bool, Sticker)>) {
+    /// whether each is a folder. The user gave it to them at `given`.
+    fn put(&mut self, path: &Path, fresh: Vec<(&OsStr, bool, Sticker)>, given: SystemTime) {
         let way = self.way_to(path);
         let key = way_key(&way);
         let folder = self.folders.or_insert_with(&key, || Folder {
@@ -520,7 +586,7 @@ impl Disk {
             ..Folder::default()
         });
         for (name, dir, sticker) in fresh {
-            folder.put(name, dir, sticker);
+            folder.put(name, dir, sticker, given);
         }
         if folder.is_empty() {
             self.folders.remove(&key);
@@ -550,6 +616,17 @@ impl Disk {
         }
     }
 
+    /// Whether something is known of it that shows once it is seen in this run. What was given on a lost disk
+    /// shows nowhere any more.
+    fn waits(&self) -> bool {
+        !self.here && !self.lost && !self.folders.is_empty()
+    }
+
+    /// Whether something is known of the items in the folder whose whole path has the key `key`.
+    fn knows_in(&self, key: &str) -> bool {
+        below_root(key, &self.root_key).is_some_and(|way| self.folders.get(way).is_some())
+    }
+
     /// Whether nothing is known of it.
     fn is_empty(&self) -> bool {
         self.folders.is_empty() && self.trashed.is_empty() && self.unknown.is_empty()
@@ -570,6 +647,16 @@ impl Stickers {
         self.serial
     }
 
+    /// Another number, another text of the file: which disks are there is no part of it.
+    pub(crate) fn text_serial(&self) -> u64 {
+        self.text_serial
+    }
+
+    /// Whether no item has a label or a tag, but for what is in the trash.
+    pub fn is_empty(&self) -> bool {
+        self.disks.iter().all(|disk| disk.folders.is_empty())
+    }
+
     /// What the item at `path` wears; `None` for nothing.
     pub fn at(&self, path: &VPath) -> Option<&Sticker> {
         let folder = self.folder(&path.parent()?)?;
@@ -585,28 +672,96 @@ impl Stickers {
     /// The items with a sticker in `folder` and in all folders below it, on every disk that was seen and
     /// is there, in no order.
     pub fn below(&self, folder: &VPath) -> impl Iterator<Item = (VPath, &Item)> + use<'_> {
+        self.folders_below(folder).flat_map(|(place, folder)| {
+            let items = folder.items();
+            items.filter_map(move |(name, item)| Some((place.join(name).ok()?, item)))
+        })
+    }
+
+    /// Of `folder` and all folders below it those in which something has a sticker, with their places, as
+    /// [`Stickers::below`] has what is in them.
+    pub(crate) fn folders_below(
+        &self,
+        folder: &VPath,
+    ) -> impl Iterator<Item = (VPath, &Arc<Folder>)> + use<'_> {
+        let on = self.disks_of(folder).filter(|(_, disk, _)| disk.here);
+        on.flat_map(move |(at, disk, way)| {
+            let folders = disk.folders.below(&way).collect::<Vec<_>>();
+            folders
+                .into_iter()
+                .filter(move |(way, _)| !self.is_covered(at, way))
+                .filter_map(move |(_, folder)| Some((disk.place_of(folder)?, folder)))
+        })
+    }
+
+    /// The disks that `folder` is on or that are in it, each with its number and the way from its root to
+    /// the folder: those that were seen, and those that were not.
+    fn disks_of(&self, folder: &VPath) -> impl Iterator<Item = (usize, &Disk, String)> + use<'_> {
         let key = folder.as_local().map(way_key);
-        let on = self.disks.iter().enumerate().filter_map(move |(at, disk)| {
-            let key = key.as_deref().filter(|_| disk.here)?;
+        self.disks.iter().enumerate().filter_map(move |(at, disk)| {
+            let key = key.as_deref()?;
             // The folder is on the disk, or the root of the disk is in the folder.
             let way = match below_root(key, &disk.root_key) {
                 Some(way) => way.to_owned(),
                 None => below_root(&disk.root_key, key).map(|_| String::new())?,
             };
             Some((at, disk, way))
-        });
-        on.flat_map(move |(at, disk, way)| {
-            let folders = disk.folders.below(&way).collect::<Vec<_>>();
-            folders
-                .into_iter()
-                .filter(move |(way, _)| !self.is_covered(at, way))
-                .flat_map(|(_, folder)| {
-                    let place = disk.place_of(folder);
-                    folder.items().filter_map(move |(name, item)| {
-                        Some((place.as_ref()?.join(name).ok()?, item))
-                    })
-                })
         })
+    }
+
+    /// Whether more than `most` items have a sticker in `folder` and below it. It looks at no more than it
+    /// has to for that.
+    pub(crate) fn has_more_below(&self, folder: &VPath, most: usize) -> bool {
+        let mut left = most;
+        let on = self.disks_of(folder).filter(|(_, disk, _)| disk.here);
+        for (_, disk, way) in on {
+            for (_, folder) in disk.folders.below(&way) {
+                match left.checked_sub(folder.items.len()) {
+                    Some(rest) => left = rest,
+                    None => return true,
+                }
+            }
+        }
+        false
+    }
+
+    /// How many disks were not seen in this run from which something is known in the folder at `folder`: when
+    /// one of them is seen, more may show there.
+    pub(crate) fn unseen(&self, folder: &VPath) -> usize {
+        self.unseen_in(folder.as_local())
+    }
+
+    /// [`Stickers::unseen`] for the folders that `items` are in.
+    pub(crate) fn unseen_of<'a>(&self, items: impl IntoIterator<Item = &'a VPath>) -> usize {
+        let folders = items
+            .into_iter()
+            .filter_map(|item| item.as_local()?.parent());
+        self.unseen_in(folders)
+    }
+
+    /// It looks at no more of `folders` than it has to: most of the time no disk waits to be seen.
+    fn unseen_in<'a>(&self, folders: impl IntoIterator<Item = &'a Path>) -> usize {
+        let mut waiting: Vec<&Disk> = self.disks.iter().filter(|disk| disk.waits()).collect();
+        let all = waiting.len();
+        let mut folders = folders.into_iter();
+        // Items that were put in together are in one folder mostly.
+        let mut last = None;
+        while !waiting.is_empty()
+            && let Some(folder) = folders.next()
+        {
+            if last.replace(folder.as_os_str()) != Some(folder.as_os_str()) {
+                let key = way_key(folder);
+                waiting.retain(|disk| !disk.knows_in(&key));
+            }
+        }
+        all - waiting.len()
+    }
+
+    /// [`Stickers::unseen`] for the folder at `folder` and all below it.
+    pub(crate) fn unseen_below(&self, folder: &VPath) -> usize {
+        let on = self.disks_of(folder).filter(|(_, disk, _)| disk.waits());
+        on.filter(|(_, disk, way)| disk.folders.below(way).next().is_some())
+            .count()
     }
 
     /// The items that wear `what`: those on the disks that were seen first, then those that are known from
@@ -653,6 +808,16 @@ impl Stickers {
 
     /// Does `change` to the items `targets`. An item that there is no room for stays as it is, whole.
     pub fn change(&mut self, targets: &[Targets], change: &Change) -> Changed {
+        self.change_and_note(targets, change, &mut Vec::new())
+    }
+
+    /// [`Stickers::change`], with what each item wore before and wears now in `was`.
+    fn change_and_note(
+        &mut self,
+        targets: &[Targets],
+        change: &Change,
+        was: &mut Vec<Was>,
+    ) -> Changed {
         let label = match change.label {
             LabelChange::Toggle(label) if self.all_have(targets, label) => LabelChange::TakeOff,
             LabelChange::Toggle(label) => LabelChange::Give(label),
@@ -660,19 +825,45 @@ impl Stickers {
         };
         let mut all = Changed::default();
         for one in targets {
-            let changed = self.change_in(one, label, change);
+            let changed = self.change_in(one, label, change, was);
             all.items += changed.items;
             all.over += changed.over;
         }
         if all.items > 0 {
-            self.serial = next_serial();
+            self.changed();
         }
         all
+    }
+
+    /// What is done from now on was asked for at `asked`, when it had to wait; `None` for what is done at once.
+    pub(crate) fn asked_at(&mut self, asked: Option<SystemTime>) {
+        self.asked = asked;
+    }
+
+    fn now(&self) -> SystemTime {
+        self.asked.unwrap_or_else(SystemTime::now)
+    }
+
+    /// Notes that the content is another one now.
+    fn changed(&mut self) {
+        self.serial = next_serial();
+        self.text_serial = self.serial;
+        self.made = OnceLock::new();
+    }
+
+    /// The places that got what they wear with the files that came there.
+    pub(crate) fn came(&self) -> &Came {
+        &self.came
     }
 
     /// The name the user gave `label`; `None` for that of its color.
     pub fn label_name(&self, label: Label) -> Option<&str> {
         self.names[label as usize].as_deref()
+    }
+
+    /// The names the user gave the labels, in the order of [`Label::ALL`].
+    pub(crate) fn label_names(&self) -> &[Option<Arc<str>>; 7] {
+        &self.names
     }
 
     /// Gives the labels, in the order of [`Label::ALL`], the names `names`: an empty one is that of the
@@ -681,7 +872,7 @@ impl Stickers {
         let names = names.map(|name| label_text(&name?));
         if names != self.names {
             self.names = names;
-            self.serial = next_serial();
+            self.changed();
         }
     }
 
@@ -693,9 +884,13 @@ impl Stickers {
 
     /// Where `folder` is among the disks that were seen: on the one whose root is nearest.
     fn place(&self, folder: &VPath) -> Option<Place> {
-        let key = way_key(folder.as_local()?);
+        self.place_by(&way_key(folder.as_local()?))
+    }
+
+    /// [`Stickers::place`] of the folder whose whole path has the key `key`.
+    fn place_by(&self, key: &str) -> Option<Place> {
         let on = self.disks.iter().enumerate().filter(|(_, disk)| disk.here);
-        let on = on.filter_map(|(at, disk)| Some((at, below_root(&key, &disk.root_key)?)));
+        let on = on.filter_map(|(at, disk)| Some((at, below_root(key, &disk.root_key)?)));
         let (disk, way) = on.min_by_key(|(_, way)| way.len())?;
         let way = way.to_owned();
         Some(Place { disk, way })
@@ -730,8 +925,14 @@ impl Stickers {
         })
     }
 
-    /// [`Stickers::change`] for the items of one folder, with what is done to their label.
-    fn change_in(&mut self, targets: &Targets, label: LabelChange, change: &Change) -> Changed {
+    /// [`Stickers::change_and_note`] for the items of one folder, with what is done to their label.
+    fn change_in(
+        &mut self,
+        targets: &Targets,
+        label: LabelChange,
+        change: &Change,
+        was: &mut Vec<Was>,
+    ) -> Changed {
         let place = self.place(&targets.folder);
         // A disk that was not seen is one of its own until it has been asked what it is.
         let (Some(path), Some(new)) = (targets.folder.as_local(), Disk::below(&targets.folder))
@@ -762,6 +963,14 @@ impl Stickers {
             // Counted at once: the next one finds as much room as this one leaves.
             self.used.take(before);
             self.used.add(&after);
+            if let Ok(path) = targets.folder.join(name) {
+                was.push(Was {
+                    path,
+                    dir: *dir,
+                    before: before.clone(),
+                    after: after.clone(),
+                });
+            }
             fresh.push((name.as_os_str(), *dir, after));
         }
         if fresh.is_empty() {
@@ -772,7 +981,9 @@ impl Stickers {
         if at == self.disks.len() {
             self.disks.push(new);
         }
-        self.disks[at].put(path, fresh);
+        let now = self.now();
+        self.disks[at].put(path, fresh, now);
+        self.unasked.insert(way_key(path).into());
         done
     }
 }

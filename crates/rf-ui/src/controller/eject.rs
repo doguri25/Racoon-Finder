@@ -13,6 +13,7 @@ use super::{Controller, find_places_for};
 use crate::counting::desk::Desk;
 use crate::jobs::JobEffect;
 use crate::state::{Answer, Effect, is_on};
+use crate::windows::WindowId;
 use crate::{EjectNote, MainWindow, windows, words};
 
 /// How long a disk may take to go before a note says that it is on its way.
@@ -32,6 +33,17 @@ fn end_counts(desk: &Desk, roots: &[VPath]) {
     {
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// The volumes at `gone` have gone: every window shows that, whichever of them asked, `id` if it is there.
+fn have_gone(id: WindowId, gone: Vec<VPath>) {
+    // The windows have the labels and tags in common: once is enough.
+    let roots = gone.clone();
+    windows::post_or_active(id, move |c| {
+        c.stickers.disks_gone(&roots);
+        c.share_stickers();
+    });
+    windows::post_all(move |c| c.update(|state| state.ejected(&gone)));
 }
 
 /// Every window shows which disks go, and their notes, as they are now.
@@ -92,7 +104,7 @@ impl Controller {
                 // Some may have gone although one is in use.
                 let went = |root: &&VPath| !is_mounted(root);
                 let gone: Vec<VPath> = roots.iter().filter(went).cloned().collect();
-                windows::post_all(move |c| c.update(|state| state.ejected(&gone)));
+                have_gone(id, gone);
                 windows::post_or_active(id, move |c| {
                     c.eject_answered(disk, &name, result);
                     find_places_for(windows::in_order());
@@ -216,6 +228,8 @@ mod tests {
     use super::*;
     use crate::jobs::Started;
     use crate::keys::Mods;
+    use crate::stickers::Label;
+    use crate::stickers::disks::DiskSeen;
     use crate::words::JobWork;
 
     fn told(bench: &Bench) -> Vec<VPath> {
@@ -269,6 +283,29 @@ mod tests {
         c.eject_all(disk, 1, both, "USB".to_owned());
         windows::run_posted();
         assert_eq!(told(&bench), [], "the disk stays, and is free again");
+        bench.finish();
+    }
+
+    /// Another stick may be put in its place before anyone asks.
+    #[test]
+    fn nothing_shows_the_labels_of_a_disk_that_went() {
+        use crate::stickers::tests::{at, give, items, label_at};
+
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let bench = Bench::new(dir.path(), dir.path(), dir.path(), &[], (1280.0, 800.0));
+        let c = bench.controller();
+        c.stickers.change(|all| {
+            for (id, root) in [("one", "usb"), ("two", "card")] {
+                all.disk_seen(&DiskSeen::new(Some(id.to_owned()), at(root), true));
+                all.change(&items(root, &["a.txt"]), &give(Label::Red));
+            }
+        });
+        let shows = || ["usb/a.txt", "card/a.txt"].map(|path| label_at(&c.stickers.all(), path));
+        assert_eq!(shows(), [Some(Label::Red); 2]);
+        have_gone(c.id(), vec![at("usb")]);
+        windows::run_posted();
+        assert_eq!(shows(), [None, Some(Label::Red)]);
         bench.finish();
     }
 

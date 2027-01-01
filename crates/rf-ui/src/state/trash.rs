@@ -51,12 +51,11 @@ use rf_vfs::{Capabilities, ShellPlace, SortSpec, TrashItem, drive_name};
 use super::jobs::submit;
 use super::{AppState, Effect, RIGHT, ToastAction};
 use crate::dialogs::{Confirm, Modal};
-use crate::facts::Known;
 use crate::format::{folder_label, shell_place_at};
 use crate::jobs::Started;
 use crate::keys::Command;
-use crate::loader::{LoadEvent, LoadRequest};
-use crate::pane::{LoadStatus, Pane, Tab, next_generation};
+use crate::loader::{LoadEvent, LoadRequest, Snapshot};
+use crate::pane::{Aside, LoadStatus, Pane, Tab, next_generation};
 use crate::pick::{PickPurpose, PickRequest, Picker, quick_targets};
 use crate::places::{Place, PlaceKind};
 use crate::words::{self, Blocked};
@@ -532,8 +531,9 @@ impl AppState {
                 path: ShellPlace::Trash.path(),
                 sort: SortSpec::default(),
                 deep: None,
-                known: Known::default(),
+                aside: Aside::default(),
                 kept: None,
+                stickers: Snapshot::default(),
             };
             let ask = EmptyAsk::Alone {
                 generation: request.generation,

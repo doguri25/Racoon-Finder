@@ -86,7 +86,10 @@ impl Places {
     }
 
     fn add(&mut self, provider: Arc<dyn Provider>, mount: Mount) {
-        if self.volumes.iter().all(|known| known.mount != mount) {
+        // What an earlier run noted of a volume is no more than these.
+        let told = |mount: &Mount| (mount.root().to_owned(), mount.id().to_owned());
+        let new = told(&mount);
+        if self.volumes.iter().all(|known| told(&known.mount) != new) {
             self.volumes.push(Volume {
                 provider,
                 mount,
@@ -424,6 +427,28 @@ fn on_disk(path: &VPath) -> VPath {
 mod tests {
     use super::*;
     use crate::testkit::{Fault, FaultyProvider};
+
+    /// What an earlier run noted of a volume is less than what the system tells of it now.
+    #[test]
+    fn a_volume_that_was_noted_is_waited_for_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = FaultyProvider::local(Vec::new());
+        let noted = Mount::new(dir.path(), "a share");
+        let mut places = Places::default();
+        for mount in [
+            noted.clone(),
+            noted.clone().of_passing_numbers(),
+            noted.standing_for("the address of the share"),
+        ] {
+            places.add(Arc::clone(&disk) as _, mount);
+        }
+        assert_eq!(places.volumes.len(), 1);
+        // Another volume there, and the same one elsewhere.
+        places.add(Arc::clone(&disk) as _, Mount::new(dir.path(), "a stick"));
+        let elsewhere = Mount::new(dir.path().join("x"), "a share");
+        places.add(Arc::clone(&disk) as _, elsewhere);
+        assert_eq!(places.volumes.len(), 3);
+    }
 
     /// The question it has not answered stands, however often the job looks.
     #[test]

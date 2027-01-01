@@ -24,8 +24,9 @@
 //!   what a job did is a selector on its work (`{ $work -> [copy] … *[other] … }`).
 //! - A Korean particle that follows how a name is read (이/가) is chosen by the Korean message
 //!   from what Rust tells of the name, in an argument whose name starts with `ko-`
-//!   (`$ko-final`: `yes` when it ends in a final consonant, else `no`): only the Korean messages
-//!   use such arguments, and Rust holds no Korean word.
+//!   (`$ko-final`: `yes` when it ends in a final consonant, else `no`; `$ko-to` the same for 으로/로,
+//!   which takes ㄹ for none): only the Korean messages use such arguments, and Rust holds no Korean
+//!   word.
 //! - Every message may use `$os` ([`OS_ARG`]: `windows`, `macos` or `other`), the system the app
 //!   runs on, which the caller need not pass: English says "Recycle Bin" on Windows and "Trash"
 //!   elsewhere where Korean says 휴지통 on both. A caller that names a system passes `os` itself.
@@ -174,7 +175,7 @@ macro_rules! area {
 }
 
 /// The areas, each a file in every language's folder (a test holds the folders to this list).
-const AREAS: [(&str, &str, &str); 33] = [
+const AREAS: [(&str, &str, &str); 34] = [
     area!("appmenu"),
     area!("archive"),
     area!("batch"),
@@ -204,6 +205,7 @@ const AREAS: [(&str, &str, &str); 33] = [
     area!("shell"),
     area!("startup"),
     area!("status"),
+    area!("stickers"),
     area!("text"),
     area!("trash"),
     area!("ui"),

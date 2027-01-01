@@ -490,6 +490,48 @@ fn a_job_that_is_cut_off_anywhere_goes_on() {
     }
 }
 
+/// A job that goes on says which of its items the run before had given their names, also where a ring of
+/// that run was ended at the start of the app. One that was not cut off says nothing.
+#[test]
+fn a_job_that_goes_on_tells_what_was_done_before() {
+    for (at, (paths, items)) in CASES.into_iter().enumerate().take(4) {
+        for undoing in [false, true] {
+            for call in 0.. {
+                let told = format!("case {at}, undo {undoing}, rename {call}");
+                let f = fx();
+                files(&f.src, paths);
+                let mut job = names(&f.src, items);
+                if undoing {
+                    let report = run(&job);
+                    assert_eq!(report.done_before, [], "{told}");
+                    job = JobSpec::Undo(report.undo.expect("a record"));
+                }
+                if !killed_at(&f, job, call) {
+                    break;
+                }
+                let (engine, events, jobs, _) = restart(&f.root.join("state"), WAIT);
+                // Each file holds the name it had first.
+                let now = by_content(&f.src);
+                let ends = items.iter().map(|(old, new)| {
+                    let (from, to) = if undoing { (new, old) } else { (old, new) };
+                    (*old, *from, *to)
+                });
+                let mut done: Vec<_> = ends
+                    .filter(|(content, _, to)| now[*content] == *to)
+                    .map(|(_, from, _)| v(f.src.join(from)))
+                    .collect();
+                done.sort_by_key(ToString::to_string);
+                let again = engine.resubmit_recovered(jobs[0].id).expect("it goes on");
+                let report = wait_finished(&events, again, WAIT);
+                assert!(shutdown_with_grace(&engine, WAIT, WAIT));
+                let mut before = report.done_before.clone();
+                before.sort_by_key(ToString::to_string);
+                assert_eq!(before, done, "{told}");
+            }
+        }
+    }
+}
+
 /// The same, and it is killed once more where it goes on.
 #[test]
 fn a_job_that_is_cut_off_twice_goes_on() {
@@ -791,6 +833,27 @@ fn what_is_aside_is_not_forgotten_while_its_drive_is_away() {
             assert_eq!(String::from_utf8(journal).unwrap(), "", "{then:?}");
         }
     }
+}
+
+/// The drive is there again when a job goes on that was cut off in a ring. It ends the ring, and says which
+/// of its items had their names before.
+#[test]
+fn a_job_that_ends_a_ring_tells_what_had_its_name_before() {
+    let f = fx();
+    files(&f.src, &["1", "2", "3"]);
+    let items = [("1", "2"), ("2", "3"), ("3", "1")];
+    // `1` is aside and `3` has its name.
+    assert!(killed_at(&f, names(&f.src, &items), 2));
+    let away = f.root.join("away");
+    std::fs::rename(&f.src, &away).unwrap();
+    let (engine, events, jobs, _) = restart(&f.root.join("state"), WAIT);
+    std::fs::rename(&away, &f.src).unwrap();
+    let again = engine.resubmit_recovered(jobs[0].id).expect("it goes on");
+    let report = wait_finished(&events, again, WAIT);
+    assert!(shutdown_with_grace(&engine, WAIT, WAIT));
+    assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
+    assert_eq!(report.done_before, [v(f.src.join("3"))]);
+    assert_eq!(sorted(report.undo.as_ref()).len(), 3);
 }
 
 /// An undo that nothing cut off takes no item for done: here none can get its old name back.

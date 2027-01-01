@@ -24,7 +24,7 @@ pub(crate) fn path_key(path: &VPath) -> Cow<'_, str> {
 
 /// Whether `is` holds for the key of `path` or of one that it is in: the folders above it, and the files
 /// of the archives.
-pub(crate) fn any_holder(path: &VPath, is: impl Fn(&str) -> bool) -> bool {
+pub(crate) fn any_holder(path: &VPath, mut is: impl FnMut(&str) -> bool) -> bool {
     match text(path) {
         Some(text) => cuts(&folded(text)).any(is),
         None => with_holders(path).any(|path| is(&path_key(&path))),
@@ -83,6 +83,10 @@ fn text(path: &VPath) -> Option<&str> {
 
 fn folded(text: &str) -> Cow<'_, str> {
     let folding = NameFolding::of(Os::CURRENT);
+    // Every spelling is a name of its own there.
+    if !folding.ignores_case() && !folding.ignores_form() {
+        return Cow::Borrowed(text);
+    }
     let text = name_text(OsStr::new(text), folding);
     if folding.ignores_case() {
         Cow::Owned(text.to_lowercase())

@@ -22,7 +22,8 @@ use rf_ui::selection::Selection;
 use rf_ui::settings::{Density, FontScale, ThemeChoice};
 use rf_ui::state::{
     AppState, ArchiveWays, Column, DEFAULT_THUMB_SIZE, DropSpot, Effect, FolderView, Hover, Layout,
-    MAX_THUMB_SIZE, MIN_THUMB_SIZE, MenuFacts, ShownColumn, TreeMode, ViewMode, grid_shape,
+    MAX_THUMB_SIZE, MIN_THUMB_SIZE, MenuFacts, ShownColumn, TreeMode, ViewMode, WornChip,
+    grid_shape,
 };
 use rf_ui::theme;
 use rf_ui::tree::Tree;
@@ -1551,6 +1552,8 @@ fn a_head_s_menu_shows_and_hides_the_columns() {
         ("크기", "만든 날짜", "toggle 0 4"),
         ("이름", "종류", "toggle 0 3"),
         ("종류", "속성", "toggle 0 6"),
+        ("이름", "라벨", "toggle 0 17"),
+        ("크기", "태그", "toggle 0 18"),
     ] {
         labelled(&window, head, AccessibleRole::Button)[0]
             .mock_single_click(PointerEventButton::Right);
@@ -5650,6 +5653,8 @@ fn the_filter_box_hands_over_what_is_typed_and_esc_clears_it() {
     let edits = Rc::new(RefCell::new(Vec::new()));
     let record = Rc::clone(&edits);
     window.on_filter_edited(move |text| record.borrow_mut().push(text.to_string()));
+    let record = Rc::clone(&edits);
+    window.on_filter_cleared(move || record.borrow_mut().push("cleared".to_owned()));
     let field = || labelled(&window, "이 폴더에서 거르기", AccessibleRole::TextInput).remove(0);
     field().mock_single_click(slint::platform::PointerEventButton::Left);
     chord(&window, &["a"]);
@@ -5660,13 +5665,153 @@ fn the_filter_box_hands_over_what_is_typed_and_esc_clears_it() {
     assert_eq!(keys.borrow().as_slice(), Vec::<String>::new());
     // Esc empties it, and the panes have the keys again.
     chord(&window, &[&char::from(Key::Escape).to_string()]);
-    assert_eq!(edits.borrow().last().map(String::as_str), Some(""));
+    assert_eq!(edits.borrow().as_slice(), ["a", "ab", "cleared"]);
     assert_eq!(field().accessible_value().as_deref(), Some(""));
     chord(&window, &["x"]);
     assert_eq!(keys.borrow().as_slice(), ["x"]);
     // It shows the active pane's filter when that is another.
     window.invoke_show_filter("보고".into());
     assert_eq!(field().accessible_value().as_deref(), Some("보고"));
+}
+
+/// The chips of a filter by a label and three tags, one of them as long as it can be.
+fn worn_chips(words: &Localizer) -> Vec<WornChip> {
+    let long = "가나다라마바사아자차카타파하".repeat(3);
+    let names = [
+        ("label", "중요", "no"),
+        ("tag", "여행", "yes"),
+        ("tag", "2026년 결산 자료", "no"),
+        ("tag", long.as_str(), "no"),
+    ];
+    names
+        .map(|(what, name, to)| {
+            let say = |part: &str| {
+                let args = [("name", name.into()), ("ko-to", to.into())];
+                words.text(&format!("filter-{part}-{what}"), &args)
+            };
+            WornChip {
+                text: say("chip"),
+                says: say("says"),
+                drops: say("drop"),
+            }
+        })
+        .into()
+}
+
+/// What the rows are filtered by of their labels and tags shows beside the filter box: each chip tells a
+/// screen reader what it does, and its button takes it off. Esc in the box clears them with the text.
+#[test]
+fn a_filter_by_labels_shows_as_chips_beside_the_box() {
+    use slint::platform::PointerEventButton;
+    let window = window();
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_filter_chip_dropped(move |index| record.note(format!("drop {index}")));
+    let record = calls.clone();
+    window.on_filter_cleared(move || record.note("cleared"));
+    let record = calls.clone();
+    window.on_filter_edited(move |text| record.note(format!("filter {text}")));
+    let chips = worn_chips(&Localizer::new(Lang::Ko));
+    let shows = |text: &str| !labelled(&window, text, AccessibleRole::Text).is_empty();
+    assert!(!shows("라벨 중요로 거르는 중"));
+
+    ui_bridge::show_chips(&window, chips[..2].to_vec());
+    settle_toolbar(&window);
+    assert!(shows("라벨 중요로 거르는 중") && shows("태그 여행으로 거르는 중"));
+    let button = |label: &str| labelled(&window, label, AccessibleRole::Button).remove(0);
+    button("태그 여행 거르기 끄기").mock_single_click(PointerEventButton::Left);
+    button("라벨 중요 거르기 끄기").invoke_accessible_default_action();
+    assert_eq!(calls.take(), ["drop 1", "drop 0"]);
+    window.invoke_focus_filter();
+    press(&window, Key::Escape);
+    assert_eq!(calls.take(), ["cleared"]);
+
+    ui_bridge::show_chips(&window, Vec::new());
+    slint::platform::update_timers_and_animations();
+    assert!(!shows("라벨 중요로 거르는 중"));
+}
+
+/// The toolbar keeps its buttons and the filter box inside the window with any number of chips, which have a
+/// part of it that scrolls: with every size of text, in both languages, from the narrowest window to one that
+/// has room for everything.
+#[test]
+fn the_chips_leave_the_toolbar_its_room() {
+    let window = window();
+    ui_bridge::follow_theme(&window);
+    let pane = listed_pane(vec![entry("a.txt", EntryKind::File, 1)]);
+    let models = PaneModels::default();
+    window.set_left_pane(models.view(&pane, true));
+    for lang in [Lang::Ko, Lang::En] {
+        let words = Localizer::new(lang);
+        ui_bridge::speak_in(&window, &words);
+        let chips = worn_chips(&words);
+        for (density, scale) in [(0, 90), (1, 100), (1, 115), (2, 130)] {
+            show_look(&window, density, scale);
+            for shown in [0, 1, 4] {
+                ui_bridge::show_chips(&window, chips[..shown].to_vec());
+                for width in [900, 950, 1000, 1200, 1400, 1600, 1800] {
+                    let what = format!("{lang:?} {density} {scale} %, {shown} chips, {width}px");
+                    let width = f32::from(u16::try_from(width).expect("a width"));
+                    window.window().set_size(LogicalSize::new(width, 560.0));
+                    settle_toolbar(&window);
+                    let sides = the_toolbar_is_whole(&window, &words, width, &what);
+                    if shown > 0 {
+                        the_chips_lie_between(&window, &words, sides, &what);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Lets the toolbar find its form: chips that came or went are in the window a turn of its loop later, and it
+/// measures itself anew in the one after.
+fn settle_toolbar(window: &MainWindow) {
+    for _ in 0..3 {
+        // Looking for an element brings those of a changed list into the window, as drawing does.
+        labelled(window, "", AccessibleRole::Button);
+        slint::platform::update_timers_and_animations();
+    }
+}
+
+/// Where `element` starts and ends, from the left.
+fn sides_of(element: &ElementHandle) -> (f32, f32) {
+    let at = element.absolute_position().x;
+    (at, at + element.size().width)
+}
+
+/// From left to right: 실행 취소, 보기, and the filter box with the button of its menu, all inside the window of
+/// this width. What lies between 보기 and the box is what this tells.
+fn the_toolbar_is_whole(
+    window: &MainWindow,
+    words: &Localizer,
+    width: f32,
+    what: &str,
+) -> (f32, f32) {
+    let find = |key: &str, role| sides_of(&labelled(window, &words.text(key, &[]), role).remove(0));
+    let in_order = [
+        find("command-undo", AccessibleRole::Button),
+        find("toolbar-view", AccessibleRole::Button),
+        find("toolbar-filter", AccessibleRole::TextInput),
+        find("filter-menu-name", AccessibleRole::Button),
+    ];
+    for pair in in_order.windows(2) {
+        assert!(pair[0].1 <= pair[1].0 + 0.5, "{what}: {in_order:?}");
+    }
+    assert!(in_order[3].1 <= width, "{what}: {in_order:?}");
+    (in_order[1].1, in_order[2].0)
+}
+
+/// The chips' part of the toolbar is between these two places, and the first chip shows whole there.
+fn the_chips_lie_between(window: &MainWindow, words: &Localizer, sides: (f32, f32), what: &str) {
+    let part = sides_of(&element_of(window, "FilterChips::view", false));
+    assert!(
+        sides.0 <= part.0 && part.1 <= sides.1,
+        "{what}: {part:?} in {sides:?}"
+    );
+    let first = words.text("filter-drop-label", &[("name", "중요".into())]);
+    let first = sides_of(&labelled(window, &first, AccessibleRole::Button).remove(0));
+    assert!(first.1 <= part.1 + 0.5, "{what}: {first:?} in {part:?}");
 }
 
 #[test]
@@ -5869,6 +6014,8 @@ fn the_shortcuts_reach_the_filter_box_and_the_view_menu() {
     let record = calls.clone();
     window.on_filter_edited(move |text| record.note(format!("filter {text}")));
     let record = calls.clone();
+    window.on_filter_cleared(move || record.note("cleared"));
+    let record = calls.clone();
     window.on_theme_chosen(move |choice| record.note(format!("theme {choice}")));
     let record = calls.clone();
     window.on_key(move |text, _, _, _, _, _| {
@@ -5882,7 +6029,7 @@ fn the_shortcuts_reach_the_filter_box_and_the_view_menu() {
     chord(&window, &["x"]);
     assert_eq!(calls.take(), ["filter x"]);
     press(&window, Key::Escape);
-    assert_eq!(calls.take(), ["filter "]);
+    assert_eq!(calls.take(), ["cleared"]);
 
     // The 보기 menu opens with the keys on it: after the 보기 방식, 정렬 and 열 menus, ↓ goes to
     // the 테마 menu, → opens it, ↓ goes past its themes of light and 내 테마 to 밝게, and Enter takes
@@ -8519,6 +8666,12 @@ fn the_view_menu_s_order_items_show_the_key_and_the_direction() {
     open(&["정렬"]);
     choose_item(&window, "내림차순");
     assert_eq!(calls.take(), Vec::<String>::new());
+    for (title, call) in [("라벨", "sort 0 17 false"), ("태그", "sort 0 18 false")] {
+        open(&["정렬"]);
+        assert!(!marked(title));
+        choose_item(&window, title);
+        assert_eq!(calls.take(), [call]);
+    }
     open(&["정렬", "2차 정렬"]);
     assert!(marked("이름"));
     assert!(!marked("없음"));
@@ -11593,6 +11746,8 @@ fn heads_in(window: &MainWindow, words: &Localizer) {
         14 => "column-artist",
         15 => "column-album",
         16 => "column-pages",
+        17 => "column-label",
+        18 => "column-tags",
         _ => "column-name",
     };
     let worded = |mut view: PaneView| {

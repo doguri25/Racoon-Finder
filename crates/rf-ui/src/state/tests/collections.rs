@@ -129,7 +129,7 @@ pub(super) fn collecting(effects: &[Effect]) -> Collecting {
     first.unwrap_or_else(|| panic!("nothing to put in: {effects:?}"))
 }
 
-fn delete(state: &mut AppState) -> Vec<Effect> {
+pub(super) fn delete(state: &mut AppState) -> Vec<Effect> {
     press(state, &special(Key::Delete), NONE).expect("a command of the window")
 }
 

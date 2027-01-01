@@ -68,6 +68,7 @@ mod show_photos;
 mod show_text;
 mod sidebar;
 mod sidebar_menus;
+mod stickers;
 mod tabs;
 mod text_viewer;
 mod trash;
@@ -79,6 +80,7 @@ mod update;
 mod view;
 mod viewer;
 mod windows;
+mod worn;
 
 fn folder(name: &str) -> VPath {
     VPath::local(std::env::temp_dir().join(name)).expect("a local path")

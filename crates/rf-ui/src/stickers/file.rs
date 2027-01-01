@@ -4,15 +4,21 @@
 //! {"format":1,"labels":{"red":"Important"}}
 //! {"disk":"NTFS 1a2b3c4d","root":"C:\\","ids":true}
 //! {"in":"Users\\a","items":[{"n":"Report.hwp","l":"red","t":["Trip"],"f":"0a1b","c":1767139200123456789}]}
-//! {"trash":{"in":"Users\\a","n":"Old","d":true,"at":1767139200,"items":[{"n":"","l":"red"}]}}
+//! {"trash":{"in":"Users\\a","n":"Old","d":true,"at":1767139200,"loc":"$Recycle.Bin\\$R1","f":"0b2c","items":[{"n":"","l":"red"}]}}
 //! {"end":4}
 //! ```
 //!
 //! The lines below that of a disk are on it. An item has its name (`n`), its label (`l`), its tags (`t`),
 //! whether it is a folder (`d`), and its [`Proof`]: its number (`f`, in hexadecimal digits) and when it was
 //! made (`c`, in nanoseconds from 1970). A name or a way that is no text is written as hexadecimal digits
-//! under another key (`x`, `inx`, `rootx`). The items of what lies in the trash have the way from it in the
+//! under another key (`x`, `inx`, `rootx`, `locx`). What lies in the trash has the folder and the name it had
+//! before, when it went (`at`, in seconds from 1970), where the trash has it (`loc`, from the root of the
+//! disk, or as a whole for one that is not on it) and its number (`f`); its items have the way from it in the
 //! place of a name. The last line has the number of the lines before it: a file without it was cut.
+//!
+//! A disk without an ID (`disk`) has none, or was not asked yet: what is still to go to its disk, once that
+//! is seen, is marked (`new`). What was given on disks that went before they could be asked is on one that
+//! says so (`lost`), and goes to no other.
 //!
 //! A line that cannot be read costs that line alone, and what follows a lost disk. What a later version
 //! added to this format, keys and lines, is kept and written back; a file of another format is neither read
@@ -36,8 +42,9 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+use super::follow::InTrash;
 use super::{
-    Disk, Folder, Item, Label, Proof, Sticker, Stickers, Tag, Trashed, is_name, label_text,
+    Disk, Folder, Item, Label, Proof, Sticker, Stickers, Tag, Times, Trashed, is_name, label_text,
     next_serial,
 };
 use crate::config_file::{ConfigFile, local_now, write_synced};
@@ -318,9 +325,12 @@ impl Reader {
 
     fn done(mut self) -> Read {
         for disk in &self.stickers.disks {
-            for (_, folder) in disk.folders.iter() {
+            for (way, folder) in disk.folders.iter() {
                 for item in folder.items.values() {
                     self.stickers.used.add(&item.sticker);
+                }
+                if disk.unasked_at(way) {
+                    self.stickers.unasked.insert(disk.whole_key(way).into());
                 }
             }
         }
@@ -366,14 +376,13 @@ impl Reader {
         let id = map.get("disk").and_then(Value::as_str).map(str::to_owned);
         let mut disk = Disk::new(id, Path::new(&root))?;
         disk.keeps_ids = map.get("ids") == Some(&Value::Bool(true));
-        for key in ["root", "rootx", "disk", "ids"] {
+        disk.lost = map.get("lost") == Some(&Value::Bool(true));
+        for key in ["root", "rootx", "disk", "ids", "lost"] {
             map.remove(key);
         }
-        let known = self
-            .stickers
-            .disks
-            .iter()
-            .position(|known| known.id == disk.id && known.root_key == disk.root_key);
+        let known = self.stickers.disks.iter().position(|known| {
+            known.id == disk.id && known.root_key == disk.root_key && known.lost == disk.lost
+        });
         let at = known.unwrap_or_else(|| {
             self.stickers.disks.push(disk);
             self.stickers.disks.len() - 1
@@ -397,8 +406,12 @@ impl Reader {
         map.remove("inx");
         let mut unread = line.unread;
         let mut read = Vec::new();
+        // What was given on a disk that seemed to be there is most likely on it, and what is on a lost one
+        // stays there.
+        let here = self.here();
+        let asked = here.is_none_or(|disk| disk.id.is_some() || disk.lost);
         for item in line.items? {
-            match self.item(item) {
+            match self.item(item, asked) {
                 Ok((name, item)) if is_name(&name) => read.push((name.into(), Arc::new(item))),
                 Ok((name, item)) => unread.push(json_of(&name, &item)),
                 Err(value) => unread.push(value),
@@ -429,7 +442,7 @@ impl Reader {
             ..Trashed::default()
         };
         for item in inner.items? {
-            match self.item(item) {
+            match self.item(item, true) {
                 Ok((name, item)) => match way_of(&name) {
                     Some(way) => trashed.items.push((way, item)),
                     None => trashed.unread.push(json_of(&name, &item)),
@@ -439,6 +452,15 @@ impl Reader {
         }
         for key in ["in", "inx", "n", "x", "d", "at"] {
             map.remove(key);
+        }
+        trashed.place = os_text(&map, "loc", "locx").and_then(|place| InTrash::read(place.into()));
+        if trashed.place.is_some() {
+            map.remove("loc");
+            map.remove("locx");
+        }
+        trashed.file = map.get("f").and_then(file_of);
+        if trashed.file.is_some() {
+            map.remove("f");
         }
         trashed.extra = map;
         self.here()?.trashed.push(Arc::new(trashed));
@@ -455,8 +477,9 @@ impl Reader {
         Some(())
     }
 
-    /// An item and its name, or what was there when it has none.
-    fn item(&mut self, mut said: Fields<'_>) -> Result<(OsString, Item), Value> {
+    /// An item and its name, or what was there when it has none. Unless its disk was `asked` what it is, it
+    /// may be still to come to it.
+    fn item(&mut self, mut said: Fields<'_>, asked: bool) -> Result<(OsString, Item), Value> {
         let text = |name: &Value| name.as_str().map(OsString::from);
         let name = said
             .take("n", text)
@@ -476,10 +499,9 @@ impl Reader {
             Some(all)
         });
         let dir = said.take("d", Value::as_bool).unwrap_or_default();
-        let file = said.take("f", |file| {
-            u128::from_str_radix(file.as_str()?, 16).ok().map(FileId)
-        });
+        let file = said.take("f", file_of);
         let made = said.take("c", |made| time_of(made.as_i64()?));
+        let new = said.take("new", Value::as_bool).unwrap_or_default();
         let sticker = Sticker {
             label,
             tags: tags.unwrap_or_default(),
@@ -487,7 +509,10 @@ impl Reader {
         let item = Item {
             sticker,
             dir,
-            proof: (file.is_some() || made.is_some()).then_some(Proof { file, made }),
+            // It was looked at, also when nothing is known of it.
+            proof: (asked || !new).then_some(Proof { file, made }),
+            as_of: None,
+            times: Times::default(),
             extra: said.rest(),
         };
         Ok((name, item))
@@ -680,6 +705,11 @@ fn way_of(text: &OsStr) -> Option<PathBuf> {
     names.then_some(way)
 }
 
+/// The number of a file, which is written in hexadecimal digits.
+fn file_of(digits: &Value) -> Option<FileId> {
+    u128::from_str_radix(digits.as_str()?, 16).ok().map(FileId)
+}
+
 fn time_of(nanos: i64) -> Option<SystemTime> {
     let apart = Duration::from_nanos(nanos.unsigned_abs());
     if nanos < 0 {
@@ -788,10 +818,13 @@ pub(crate) fn to_text(stickers: &Stickers) -> String {
             if disk.keeps_ids {
                 line.put("ids", &true);
             }
+            if disk.lost {
+                line.put("lost", &true);
+            }
             line.rest(&disk.extra, |_| false);
         });
         for (_, folder) in disk.folders.sorted() {
-            out.line(|line| put_folder(line, folder));
+            out.line(|line| put_folder(line, folder, disk.id.is_some()));
         }
         for trashed in &disk.trashed {
             out.line(|line| {
@@ -807,13 +840,14 @@ pub(crate) fn to_text(stickers: &Stickers) -> String {
     String::from_utf8(out.bytes).unwrap_or_default()
 }
 
-fn put_folder(line: &mut Object<'_>, folder: &Folder) {
+/// `folder`, of a disk that was `asked` what it is or not.
+fn put_folder(line: &mut Object<'_>, folder: &Folder, asked: bool) {
     line.os("in", "inx", folder.way.as_os_str());
     let mut items: Vec<_> = folder.items.iter().collect();
     items.sort_unstable_by_key(|(name, _)| *name);
     line.list("items", |list| {
         for (name, item) in items {
-            list.object(|line| put_item(line, name, item));
+            list.object(|line| put_item(line, name, item, asked));
         }
         for value in &folder.unread {
             list.put(value);
@@ -829,19 +863,30 @@ fn put_trashed(line: &mut Object<'_>, trashed: &Trashed) {
         line.put("d", &true);
     }
     line.put("at", &trashed.at);
+    if let Some(place) = &trashed.place {
+        line.os("loc", "locx", place.way().as_os_str());
+    }
+    if let Some(FileId(file)) = trashed.file {
+        line.put("f", &format!("{file:04x}"));
+    }
     line.list("items", |list| {
         for (way, item) in &trashed.items {
-            list.object(|line| put_item(line, way.as_os_str(), item));
+            list.object(|line| put_item(line, way.as_os_str(), item, true));
         }
         for value in &trashed.unread {
             list.put(value);
         }
     });
-    line.rest(&trashed.extra, |_| false);
+    line.rest(&trashed.extra, |key| match key {
+        "loc" | "locx" => trashed.place.is_some(),
+        "f" => trashed.file.is_some(),
+        _ => false,
+    });
 }
 
-fn put_item(line: &mut Object<'_>, name: &OsStr, item: &Item) {
+fn put_item(line: &mut Object<'_>, name: &OsStr, item: &Item, asked: bool) {
     let Item { sticker, dir, .. } = item;
+    let new = !asked && item.proof.is_none();
     let proof = item.proof.unwrap_or_default();
     let made = proof.made.and_then(nanos_of);
     line.os("n", "x", name);
@@ -864,6 +909,9 @@ fn put_item(line: &mut Object<'_>, name: &OsStr, item: &Item) {
     if let Some(made) = made {
         line.put("c", &made);
     }
+    if new {
+        line.put("new", &true);
+    }
     // What could not be read of these has another by now.
     line.rest(&item.extra, |key| match key {
         "l" => sticker.label.is_some(),
@@ -871,6 +919,7 @@ fn put_item(line: &mut Object<'_>, name: &OsStr, item: &Item) {
         "d" => *dir,
         "f" => proof.file.is_some(),
         "c" => made.is_some(),
+        "new" => new,
         _ => false,
     });
 }
@@ -878,7 +927,7 @@ fn put_item(line: &mut Object<'_>, name: &OsStr, item: &Item) {
 /// The value of an item whose name cannot be used here, to be written back.
 fn json_of(name: &OsStr, item: &Item) -> Value {
     let mut bytes = Vec::new();
-    Object::of(&mut bytes, |line| put_item(line, name, item));
+    Object::of(&mut bytes, |line| put_item(line, name, item, false));
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
 

@@ -563,18 +563,7 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
                 .collect();
             (word("command-open-with"), open_with_menu(&apps))
         }
-        About::Visits { .. } => {
-            let lines: Vec<VisitLine> = window
-                .get_visit_entries()
-                .iter()
-                .map(|entry| VisitLine {
-                    title: entry.title.to_string(),
-                    way: entry.way,
-                    index: entry.index,
-                })
-                .collect();
-            (word("toolbar-visits"), visits_menu(&lines))
-        }
+        About::Visits { .. } => (word("toolbar-visits"), visit_items(window)),
         About::Heads { side } => {
             let view = pane_view(window, side);
             let facts = HeadMenuFacts {
@@ -611,7 +600,13 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
         ),
         About::Filter => (
             word("filter-menu-name"),
-            filter_menu(window.get_filter_by(), &word, &key),
+            filter_menu(
+                window.get_filter_by(),
+                &crate::windows::with_window(window, super::Controller::worn_menu)
+                    .unwrap_or_default(),
+                &word,
+                &key,
+            ),
         ),
         About::Favorite { facts, .. } => (
             word("favorite-menu-name"),
@@ -628,6 +623,20 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
             ),
         },
     }
+}
+
+/// The items of the menu of the places that were visited.
+fn visit_items(window: &MainWindow) -> Vec<MenuItem> {
+    let lines: Vec<VisitLine> = window
+        .get_visit_entries()
+        .iter()
+        .map(|entry| VisitLine {
+            title: entry.title.to_string(),
+            way: entry.way,
+            index: entry.index,
+        })
+        .collect();
+    visits_menu(&lines)
 }
 
 /// The name and the items of a menu of the window that renames several items.
@@ -794,6 +803,7 @@ fn list_facts(window: &MainWindow, side: i32) -> ListMenuFacts {
         })
         .unwrap_or_default(),
         can_undo: menu.get_can_undo(),
+        undoes: crate::windows::with_window(window, super::Controller::undoes).flatten(),
         can_redo: menu.get_can_redo(),
         toolbar_shown: menu.get_toolbar_shown(),
         can_paste: !menu.invoke_no_files_to_paste(),

@@ -472,7 +472,7 @@ pub struct SyncSpec {
 impl SyncSpec {
     /// Whether what gives way or is deleted at `path`, which is in one of the two folders, goes to the
     /// trash.
-    pub(crate) fn trashes(&self, path: &VPath) -> bool {
+    pub fn trashes(&self, path: &VPath) -> bool {
         self.trash[usize::from(!path.starts_with(&self.left))]
     }
 }

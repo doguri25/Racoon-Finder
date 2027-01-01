@@ -684,6 +684,8 @@ fn the_view_menu_has_its_items_in_their_order() {
             "접근한 날짜",
             "종류",
             "확장자",
+            "라벨",
+            "태그",
             "파일 정보",
             "-",
             "오름차순",
@@ -702,7 +704,7 @@ fn the_view_menu_has_its_items_in_their_order() {
     assert_eq!(then[2].id.as_str(), "then:1;done");
 
     let columns = sub(&items, "열");
-    assert_eq!(checked(columns).len(), 8);
+    assert_eq!(checked(columns).len(), 10);
     let order = sub(columns, "열 순서");
     assert_eq!(titles(order), ["크기", "수정한 날짜"]);
     assert_eq!(order[0].children().map(<[MenuItem]>::len), Some(2));

@@ -22,6 +22,8 @@ filter-menu-name = Filter By
 filter-wildcards = Wildcards (*, ?)
 filter-text = Plain Text
 filter-regex = Regex
+filter-worn = Filter by Label or Tag
+filter-worn-any = All with a Label or Tag
 # Opens the search window (FIND-02): in the filter box's menu and in a folder's.
 command-search = Find in Subfolders…
 
@@ -37,6 +39,9 @@ command-compose-names = Join Split Names…
 command-compare = Compare Folders…
 command-dups = Find Duplicates…
 command-undo = Undo
+# What they are called when a change of labels or tags was the last thing that was done.
+command-undo-label = Undo Label
+command-undo-tags = Undo Tags
 command-redo = Redo
 command-cut = Cut
 command-copy = Copy
@@ -191,6 +196,8 @@ column-length = Length
 column-artist = Artist
 column-album = Album
 column-pages = PDF Pages
+column-label = Label
+column-tags = Tags
 
 ## The View menu
 

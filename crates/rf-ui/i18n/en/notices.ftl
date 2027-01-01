@@ -94,6 +94,26 @@ labels-damaged = The file of the labels and tags is damaged, so the app took wha
 # Nothing could be read of the file, so what it was before the last day it was saved on was read.
 labels-older = The file of the labels and tags is missing, so the app started with an older copy
 labels-older-copied = The file of the labels and tags can't be read, so the app started with an older copy and kept the file as it was: { $path }
+# After a change of labels or tags was undone, or done again.
+labels-undone = { $count ->
+        [one] Undid the label change of 1 item
+       *[other] Undid the label changes of { $count } items
+    }
+labels-redone = { $count ->
+        [one] Redid the label change of 1 item
+       *[other] Redid the label changes of { $count } items
+    }
+tags-undone = { $count ->
+        [one] Undid the tag change of 1 item
+       *[other] Undid the tag changes of { $count } items
+    }
+tags-redone = { $count ->
+        [one] Redid the tag change of 1 item
+       *[other] Redid the tag changes of { $count } items
+    }
+# An undo or a redo finds that all of the items have other labels or tags by now.
+labels-changed-since = The labels have changed since, so there is nothing to undo or redo
+tags-changed-since = The tags have changed since, so there is nothing to undo or redo
 
 ## Replacing File Explorer (Windows): turned on and off in the settings and by --winx on|off
 

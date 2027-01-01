@@ -12,12 +12,14 @@ use std::time::{Duration, Instant};
 use rf_core::{Entry, ErrorKind, Os, Scheme, VPath};
 use rf_jobs::testkit::wait_finished;
 use rf_jobs::{EngineConfig, JobEngine, JobSpec, NonInteractive, Outcome, TransferSpec};
-use rf_ui::facts::Known;
 use rf_ui::files::Files;
-use rf_ui::loader::{FolderName, LoadEvent, LoadRequest, LoadTicket, Loader, NamesRequest};
-use rf_ui::pane::{Asked, Flat, Handled, LoadStatus, Pane, Row};
+use rf_ui::loader::{
+    FolderName, LoadEvent, LoadRequest, LoadTicket, Loader, NamesRequest, Snapshot,
+};
+use rf_ui::pane::{Aside, Asked, Flat, Handled, LoadStatus, Pane, Row};
 use rf_ui::search::{SearchForm, SearchKind};
 use rf_ui::settings::Found;
+use rf_ui::stickers::{Change, Label, LabelChange, Stickers, Targets};
 use rf_vfs::{
     CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, LocalProvider, Password, Provider,
     ReadStream, RenameMode, SortSpec, Vfs, VisibilityFilter, WatchHandle, WatchSink, WriteMode,
@@ -41,8 +43,9 @@ fn request(path: VPath) -> LoadRequest {
         path,
         sort: SortSpec::default(),
         deep: None,
-        known: Known::default(),
+        aside: Aside::default(),
         kept: None,
+        stickers: Snapshot::default(),
     }
 }
 
@@ -272,6 +275,73 @@ fn a_missing_folder_fails() {
             kind: ErrorKind::NotFound,
         }
     );
+}
+
+/// A label of a file of a real disk: the list and a look at the file tell the same of it, so that nothing is
+/// written anew each time the folder is opened, and a file that another program renamed has it still, where
+/// the disk lets a file be known again.
+#[test]
+fn a_label_finds_its_file_on_a_real_disk() {
+    let t = tempfile::tempdir().expect("a temporary folder");
+    for name in ["a.txt", "b.txt"] {
+        std::fs::write(t.path().join(name), name).expect("a file");
+    }
+    let folder = local(t.path());
+    let path = |name: &str| folder.join(name).expect("a name");
+    let loader = loader();
+    let mut stickers = Stickers::default();
+    let given = Change {
+        label: LabelChange::Give(Label::Red),
+        ..Change::default()
+    };
+    let targets = Targets {
+        folder: folder.clone(),
+        names: vec![("a.txt".into(), false)],
+    };
+    stickers.change(&[targets], &given);
+    let (tell, told) = mpsc::channel();
+    let tell = Mutex::new(tell);
+    let all = Snapshot(Arc::new(stickers.clone()));
+    loader.prove(vec![path("a.txt")], all, move |proved| {
+        let _ = tell.lock().expect("one teller").send(proved);
+    });
+    let proved = told.recv_timeout(WAIT).expect("the disk answers");
+    let keeps_ids = proved.seen.first().expect("the disk").keeps_ids;
+    for seen in &proved.seen {
+        stickers.disk_seen(seen);
+    }
+    stickers.meet_them(proved.met);
+
+    // Opens the folder, and takes what comes of it; whether there was anything about the items.
+    let open = |stickers: &mut Stickers| {
+        let (tx, rx) = mpsc::channel();
+        let request = LoadRequest {
+            stickers: Snapshot(Arc::new(stickers.clone())),
+            ..request(folder.clone())
+        };
+        let _ticket = loader.request(request, sender(&tx));
+        let mut is_met = false;
+        loop {
+            match rx.recv_timeout(WAIT).expect("the list and the space") {
+                LoadEvent::Disk { seen, .. } => {
+                    stickers.disk_seen(&seen);
+                }
+                LoadEvent::Met { met, .. } => {
+                    is_met = true;
+                    stickers.meet_them(met);
+                }
+                LoadEvent::Space { .. } => return is_met,
+                _ => {}
+            }
+        }
+    };
+    assert!(!open(&mut stickers), "nothing is new");
+    assert!(stickers.at(&path("a.txt")).is_some());
+
+    std::fs::rename(t.path().join("a.txt"), t.path().join("c.txt")).expect("renamed");
+    open(&mut stickers);
+    assert_eq!(stickers.at(&path("c.txt")).is_some(), keeps_ids);
+    assert!(stickers.at(&path("b.txt")).is_none());
 }
 
 #[test]

@@ -9,6 +9,7 @@ use crate::state::pane_menus::{
     select_menu, tab_menu,
 };
 use crate::state::view_menu::{ViewMenuFacts, view_menu};
+use crate::state::{WornLine, WornMenu};
 
 /// Each command's own name in angle brackets, for its key.
 fn key(name: &str) -> String {
@@ -67,7 +68,7 @@ fn checks(items: &[MenuItem]) -> Vec<Option<bool>> {
 /// A folder's pane showing the size and the date modified, those two columns in that order (and the
 /// artist, for its mark).
 fn folder_heads() -> HeadMenuFacts {
-    let mut shows = vec![false; 17];
+    let mut shows = vec![false; 19];
     shows[1] = true;
     shows[2] = true;
     shows[14] = true;
@@ -92,6 +93,8 @@ fn a_folder_s_heads_menu_offers_its_columns_their_order_and_the_fit() {
             "확장자",
             "속성",
             "경로",
+            "라벨",
+            "태그",
             "파일 정보",
             "-",
             "열 순서",
@@ -109,6 +112,8 @@ fn a_folder_s_heads_menu_offers_its_columns_their_order_and_the_fit() {
             "column:5",
             "column:6",
             "column:8",
+            "column:17",
+            "column:18",
             "",
             "",
             "command:fit-columns",
@@ -126,15 +131,17 @@ fn a_folder_s_heads_menu_offers_its_columns_their_order_and_the_fit() {
             Some(false),
             Some(false),
             Some(false),
+            Some(false),
+            Some(false),
             None,
             None,
             None,
         ]
     );
-    assert_eq!(shortcuts(&items)[10], "<fit-columns>");
+    assert_eq!(shortcuts(&items)[12], "<fit-columns>");
     assert!(enabled(&items).iter().all(|on| *on));
     // 파일 정보 ▸ has the columns that are read from the files.
-    let of_files = items[8].children().expect("a sub-menu");
+    let of_files = items[10].children().expect("a sub-menu");
     assert_eq!(
         titles(of_files),
         [
@@ -155,7 +162,7 @@ fn a_folder_s_heads_menu_offers_its_columns_their_order_and_the_fit() {
         [false, false, false, true, false, false].map(Some)
     );
     // 열 순서 ▸ a column ▸ its moves: the first goes only right, the last only left.
-    let order = items[10].children().expect("a sub-menu");
+    let order = items[12].children().expect("a sub-menu");
     assert_eq!(titles(order), ["크기", "수정한 날짜"]);
     let first = order[0].children().expect("a sub-menu");
     let last = order[1].children().expect("a sub-menu");
@@ -451,13 +458,15 @@ fn the_pane_menus_speak_the_english_window_s_words() {
             "Extension",
             "Attributes",
             "Path",
+            "Label",
+            "Tags",
             "File Details",
             "-",
             "Column Order",
             "Size All Columns to Fit",
         ]
     );
-    let order = heads[10].children().expect("a sub-menu");
+    let order = heads[12].children().expect("a sub-menu");
     assert_eq!(titles(order), ["Size", "Date Modified"]);
     assert_eq!(
         titles(order[0].children().expect("a sub-menu")),
@@ -499,7 +508,7 @@ fn the_pane_menus_speak_the_english_window_s_words() {
 #[test]
 fn the_filter_s_menu_marks_the_way_chosen() {
     for chosen in 0..3 {
-        let items = filter_menu(chosen, &ko, &key);
+        let items = filter_menu(chosen, &WornMenu::default(), &ko, &key);
         assert_eq!(
             titles(&items),
             [
@@ -507,16 +516,71 @@ fn the_filter_s_menu_marks_the_way_chosen() {
                 "글자 그대로",
                 "정규식",
                 "-",
+                "라벨·태그로 거르기",
+                "-",
                 "하위 폴더에서 찾기…"
             ]
         );
         assert_eq!(
             ids(&items),
-            ["filter-wildcards", "filter-text", "filter-regex", "search"]
+            [
+                "filter-wildcards",
+                "filter-text",
+                "filter-regex",
+                "",
+                "search"
+            ]
         );
         let marks: Vec<Option<bool>> = items.iter().map(|item| item.checked).collect();
         assert_eq!(marks[..3], [0, 1, 2].map(|n| Some(n == chosen)));
+        assert!(!items[4].enabled, "nothing of the list has one");
     }
+}
+
+#[test]
+fn the_filter_s_menu_offers_the_labels_and_tags_of_the_list() {
+    let line = |id: &str, title: &str, chosen| WornLine {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        chosen,
+    };
+    let worn = WornMenu {
+        any: false,
+        lines: vec![
+            line("filter-worn:label:red", "중요 (2)", true),
+            line("filter-worn:tag:여행", "여행 (1)", false),
+        ],
+    };
+    let items = filter_menu(0, &worn, &ko, &key);
+    assert!(items[4].enabled);
+    let wears = items[4].children().expect("a sub-menu");
+    assert_eq!(
+        titles(wears),
+        ["라벨이나 태그가 있는 것 모두", "-", "중요 (2)", "여행 (1)"]
+    );
+    assert_eq!(
+        ids(wears),
+        [
+            "filter-worn-any",
+            "filter-worn:label:red",
+            "filter-worn:tag:여행"
+        ]
+    );
+    assert_eq!(
+        checks(wears),
+        [Some(false), Some(true), Some(false)],
+        "what is chosen has a mark"
+    );
+    assert!(depth_of(&items) < MAX_DEPTH);
+    // Chosen, and nothing has one any more: it can be taken off.
+    let any = WornMenu {
+        any: true,
+        lines: Vec::new(),
+    };
+    let items = filter_menu(0, &any, &ko, &key);
+    assert!(items[4].enabled);
+    let wears = items[4].children().expect("a sub-menu");
+    assert_eq!(checks(wears), [Some(true)]);
 }
 
 #[test]

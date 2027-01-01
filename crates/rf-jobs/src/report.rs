@@ -437,6 +437,10 @@ pub struct JobReport {
     ///
     /// [`TransferSpec::resumes`]: crate::TransferSpec::resumes
     pub moved_before: Vec<MovedItem>,
+    /// The items of `undo` that were where they are before this run of the job began: an earlier run, or
+    /// somebody else, had brought them there. Each is named as the record names where it comes from or
+    /// belongs: by [`MovedItem::from`], or by `TrashedItem::original`.
+    pub done_before: Vec<VPath>,
     /// A move that copied instead and left every source in place, because the folder of one
     /// of its sources cannot be written to (DND-06). A move to another volume copies and then
     /// deletes, and is still a move.
@@ -475,6 +479,7 @@ impl JobReport {
             issues: Vec::new(),
             outputs: Vec::new(),
             moved_before: Vec::new(),
+            done_before: Vec::new(),
             copied_instead_of_moved: false,
             one_name: false,
             left: Vec::new(),

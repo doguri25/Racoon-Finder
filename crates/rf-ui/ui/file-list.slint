@@ -48,6 +48,9 @@ export struct FileRow {
     artist: string,
     album: string,
     pages: string,
+    // The label the user gave it here, and its tags (라벨, 태그): `tags` are those of Finder.
+    label-name: string,
+    tag-names: string,
     // The line icon of the row, in every view (`Icon.name`).
     icon: string,
     is-dir: bool,
@@ -154,6 +157,12 @@ export global Cells {
         if (id == 16) {
             return row.pages;
         }
+        if (id == 17) {
+            return row.label-name;
+        }
+        if (id == 18) {
+            return row.tag-names;
+        }
         return row.name;
     }
 }
@@ -166,7 +175,7 @@ export component FileList inherits Rectangle {
     in property <int> place;
     // The keyboard cursor's row, or -1.
     in property <int> cursor: -1;
-    // The columns after the name, in their order, and which columns show by number (0 to 16),
+    // The columns after the name, in their order, and which columns show by number (0 to 18),
     // for the head's menu.
     in property <[ColumnView]> columns;
     in property <[bool]> shows;

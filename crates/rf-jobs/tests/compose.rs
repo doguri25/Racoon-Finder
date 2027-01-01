@@ -397,6 +397,15 @@ fn the_undo_of_a_job_that_was_cut_off_is_of_all_its_names() {
             assert_eq!(report.failures.len(), usize::from(taken));
             let record = report.undo.as_ref().expect("a record");
             assert_eq!(record.item_count(), 5 - usize::from(taken), "{point}");
+            // It tells which of them the run before had given.
+            let UndoRecord::RenamedMany { items } = record else {
+                panic!("no names: {record:?}");
+            };
+            let told = &report.done_before;
+            let now = usize::try_from(report.done.files + report.done.dirs).unwrap();
+            assert_eq!(told.len(), items.len() - now, "{point}");
+            let first = items.iter().take(told.len()).map(|item| &item.from);
+            assert!(told.iter().eq(first), "{point}: {told:?}");
             assert!(shutdown_with_grace(&engine, WAIT, WAIT));
             let back = undo(&report);
             assert_eq!(back.outcome, Outcome::Completed, "{:?}", back.failures);

@@ -97,7 +97,7 @@ impl Gathering {
 impl Tab {
     /// What is known of what is in the files of the rows.
     pub fn known(&self) -> &Known {
-        &self.known
+        &self.aside.known
     }
 
     /// Sees which files the order of the view needs; whether it waits for any.
@@ -113,11 +113,11 @@ impl Tab {
             let missing = if self.disk_folder().is_some() {
                 let filter = self.shown_filter();
                 let rows = self.all.iter().filter(|row| filter.is_visible(row));
-                self.known.missing(rows)
+                self.aside.known.missing(rows)
             } else {
                 Vec::new()
             };
-            self.gathering.need(&missing, first, &self.known);
+            self.gathering.need(&missing, first, &self.aside.known);
         }
         self.gathering.held > 0
     }
@@ -154,7 +154,7 @@ impl Tab {
             return Vec::new();
         }
         let rows = self.visible.iter().skip(first).take(last - first + 1);
-        self.known.missing(rows)
+        self.aside.known.missing(rows)
     }
 
     /// What is known of the tags of the rows.
@@ -192,8 +192,8 @@ impl Tab {
         for one in &told {
             self.gathering.was_read(&one.name, one.stamp);
         }
-        self.known.learn(told);
-        self.known.forget_others(&self.all);
+        self.aside.known.learn(told);
+        self.aside.known.forget_others(&self.all);
         true
     }
 }
@@ -289,7 +289,7 @@ mod tests {
         assert_eq!(names(&tab), ["a.mp3", "c.mp3", "b.mp3", "글.txt"]);
         // Listed again, all of it is known, and the list comes in its order.
         let request = tab.reload();
-        assert_eq!(request.known, *tab.known());
+        assert_eq!(request.aside.known, *tab.known());
         assert_eq!(tab.take_sort_request(), None);
         assert_eq!(tab.reading(), None);
         assert!(tab.apply_sorted(request.generation, vec![a, c, b]));
@@ -297,7 +297,7 @@ mod tests {
         assert_eq!(names(&tab), ["a.mp3", "c.mp3", "b.mp3"]);
         // In another folder nothing is.
         tab.navigate(VPath::parse("shell://computer").expect("a place"));
-        assert_ne!(request.known, *tab.known());
+        assert_ne!(request.aside.known, *tab.known());
     }
 
     #[test]

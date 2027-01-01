@@ -35,7 +35,7 @@ pub use shell::{
     SystemTrash, TrashRow, TrashSource, drive_name, trash_entry,
 };
 pub use sort::{
-    FactsOf, SortBy, SortKey, SortOrder, SortSpec, compare_entries, folder_of_row, merge_entries,
+    Beside, SortBy, SortKey, SortOrder, SortSpec, compare_entries, folder_of_row, merge_entries,
     sort_by_name, sort_entries, sort_entries_with,
 };
 pub use watch::{Change, MAX_PENDING_CHANGES, WATCH_DEBOUNCE, WatchEvent, WatchHandle, WatchSink};

@@ -84,6 +84,14 @@ labels-damaged = 라벨과 태그의 파일이 손상되어 읽을 수 있는 �
 # 파일에서 아무것도 읽지 못해, 마지막으로 저장한 날보다 앞의 것을 읽었다.
 labels-older = 라벨과 태그의 파일이 없어 예전에 남겨 둔 것으로 시작했습니다
 labels-older-copied = 라벨과 태그의 파일을 읽을 수 없어 예전에 남겨 둔 것으로 시작하고 원래 파일을 따로 남겼습니다: { $path }
+# 라벨이나 태그를 바꾼 것을 되돌리거나 다시 실행한 뒤.
+labels-undone = 항목 { $count }개의 라벨을 되돌렸습니다
+labels-redone = 항목 { $count }개의 라벨을 다시 바꿨습니다
+tags-undone = 항목 { $count }개의 태그를 되돌렸습니다
+tags-redone = 항목 { $count }개의 태그를 다시 바꿨습니다
+# 되돌리거나 다시 실행하려는데 모든 항목의 라벨이나 태그가 그사이 바뀌었을 때.
+labels-changed-since = 라벨이 그사이 바뀌어 되돌리거나 다시 실행할 것이 없습니다
+tags-changed-since = 태그가 그사이 바뀌어 되돌리거나 다시 실행할 것이 없습니다
 
 ## 탐색기 대체 (Windows): 설정에서 켜고 끌 때와 --winx on|off
 

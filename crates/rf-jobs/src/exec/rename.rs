@@ -321,6 +321,8 @@ impl Names {
             !matches!(entry, Ok(Err(error)) if error.kind() == ErrorKind::NotFound)
         };
         let mut done = Vec::new();
+        // Those of them that get their names only now.
+        let mut now = HashSet::new();
         // Those that someone took away.
         let mut lost = Vec::new();
         let numbers: HashMap<_, _> = group
@@ -334,12 +336,16 @@ impl Names {
                 at: group.at.clone(),
                 ..ring.clone()
             };
+            let had = had_names(&*provider, &ring);
             if settle_in_turn(ctx, &ring, &mut None, &mut waits).is_err() {
                 ctx.stop(Stopped::Aborted);
                 return Break(());
             }
-            for (old, new) in ring.names.iter().rev().filter(|_| ring.forth) {
-                if let Some(item) = numbers.get(OsStr::new(old)) {
+            for (at, (old, new)) in ring.names.iter().enumerate().rev() {
+                if let Some(item) = numbers.get(OsStr::new(old)).filter(|_| ring.forth) {
+                    if at < had {
+                        now.insert(*item);
+                    }
                     let ends = if is_there(OsStr::new(new)) {
                         &mut done
                     } else {
@@ -378,6 +384,10 @@ impl Names {
             self.gone.insert(self.items[item].path.clone());
         }
         for item in done {
+            if !now.contains(&item) {
+                let path = self.items[item].path.clone();
+                ctx.report.done_before.push(path);
+            }
             self.give_name(item);
         }
         Continue(())
@@ -885,6 +895,17 @@ fn how_far(
             Some(knows.unwrap_or(guess))
         }
     })
+}
+
+/// The first item of `ring` that has its new name before anybody [`settle`]s it: all after it have theirs
+/// too. It is their number where that cannot be told.
+fn had_names(provider: &dyn Provider, ring: &Ring) -> usize {
+    let first = match is_there(provider, ring, &ring.aside) {
+        Ok(false) => Some(0),
+        Ok(true) => how_far(provider, ring, None).ok().flatten(),
+        Err(_) => None,
+    };
+    first.unwrap_or(ring.names.len())
 }
 
 fn is_there(provider: &dyn Provider, ring: &Ring, name: &str) -> rf_core::Result<bool> {

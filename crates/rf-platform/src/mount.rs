@@ -15,6 +15,8 @@ pub struct Mount {
     id: String,
     lasts: bool,
     numbers_last: bool,
+    keeps_ids: bool,
+    stands_for: Option<String>,
 }
 
 /// What tells a volume from any other, and whether it will still do so once the system starts anew.
@@ -23,6 +25,8 @@ struct Identity {
     lasts: bool,
     /// See [`Mount::numbers_last`].
     numbers_last: bool,
+    /// See [`Mount::keeps_ids`].
+    keeps_ids: bool,
 }
 
 impl Mount {
@@ -33,6 +37,8 @@ impl Mount {
             id: id.into(),
             lasts: true,
             numbers_last: true,
+            keeps_ids: true,
+            stands_for: None,
         }
     }
 
@@ -41,6 +47,17 @@ impl Mount {
     pub fn of_passing_numbers(self) -> Mount {
         Mount {
             numbers_last: false,
+            keeps_ids: false,
+            ..self
+        }
+    }
+
+    /// The same volume, with a root that is a share or a folder of it: see
+    /// [`stands_for`](Self::stands_for).
+    #[must_use]
+    pub fn standing_for(self, what: impl Into<String>) -> Mount {
+        Mount {
+            stands_for: Some(what.into()),
             ..self
         }
     }
@@ -56,12 +73,20 @@ impl Mount {
             id,
             lasts,
             numbers_last,
+            keeps_ids,
         } = imp::identity(&root)?;
+        #[cfg(windows)]
+        let stands_for = imp::stands_for(&root);
+        // What is mounted is told by where it is mounted from elsewhere, a share by its address.
+        #[cfg(not(windows))]
+        let stands_for = None;
         Ok(Mount {
             root,
             id,
             lasts,
             numbers_last,
+            keeps_ids,
+            stands_for,
         })
     }
 
@@ -87,6 +112,22 @@ impl Mount {
     /// file system of a program (`sshfs`), and gives a file another one once it has forgotten it.
     pub fn numbers_last(&self) -> bool {
         self.numbers_last
+    }
+
+    /// Whether a file keeps the number it is known by from one mounting of the volume to the next: not on
+    /// FAT, exFAT, a server or the file system of a program, nor on a volume that does not last, and not
+    /// where the system does not say what it is. Another file may get the number once the first is gone.
+    /// Another question than [`numbers_last`](Self::numbers_last), which ends with the mounting.
+    pub fn keeps_ids(&self) -> bool {
+        self.keeps_ids
+    }
+
+    /// What the root is when it is not the top folder of the volume itself. Windows gives a share the number
+    /// of the volume of the server that it is on, which two shares may have in common, and a letter that
+    /// stands for a folder (`subst`) the number of the volume of that folder. So the [`id`](Self::id) alone
+    /// does not tell that another share or another folder is there by now.
+    pub fn stands_for(&self) -> Option<&str> {
+        self.stands_for.as_deref()
     }
 
     /// Whether the volume is there: its top folder answers, and is of this volume. Where a volume was
@@ -213,6 +254,7 @@ mod imp {
             id: format!("{:x}", rustix::fs::statvfs(root)?.f_fsid),
             lasts: false,
             numbers_last: true,
+            keeps_ids: false,
         })
     }
 
@@ -223,9 +265,11 @@ mod imp {
         };
         // The name of a device is given anew each time it is put in; what it was formatted with stays.
         let given = uuid_of(Path::new(&source));
+        let lasts = given.is_some() || !source.starts_with("/dev/");
         Ok(Identity {
-            lasts: given.is_some() || !source.starts_with("/dev/"),
+            lasts,
             numbers_last: super::numbers_last_on(&kind),
+            keeps_ids: lasts && super::keeps_ids_on(&kind, &source),
             id: format!("{kind} {}", given.unwrap_or(source)),
         })
     }
@@ -270,10 +314,13 @@ mod imp {
     #[cfg(target_os = "macos")]
     pub(super) fn identity(root: &Path) -> io::Result<Identity> {
         fs::metadata(root)?;
+        let kind = bytes_of(&rustix::fs::statfs(root)?.f_fstypename);
+        let kind = String::from_utf8_lossy(&kind);
         let named = |id| Identity {
             id,
             lasts: true,
             numbers_last: true,
+            keeps_ids: super::keeps_ids_as(&kind, || crate::medium::is_local(root)),
         };
         if let Some(id) = uuid_of(root) {
             return Ok(named(id));
@@ -387,9 +434,10 @@ mod imp {
 
     use std::ffi::OsString;
     use std::io;
-    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::path::{Path, PathBuf};
 
+    use rf_core::winpath::strip_extended_length;
     use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
     use windows::core::PCWSTR;
 
@@ -408,12 +456,25 @@ mod imp {
         )))
     }
 
+    /// [`Mount::stands_for`](super::Mount::stands_for) of the root `root`.
+    pub(super) fn stands_for(root: &Path) -> Option<String> {
+        let _quiet = Quiet::new();
+        let share = crate::clipboard::universal_path(root);
+        let share = share.as_deref().map(Path::to_string_lossy);
+        super::stands_for(&root.to_string_lossy(), share.as_deref(), || {
+            let real = std::fs::canonicalize(root).ok()?;
+            let real: Vec<u16> = real.as_os_str().encode_wide().collect();
+            Some(String::from_utf16_lossy(&strip_extended_length(&real)))
+        })
+    }
+
     /// The number the volume at `root` got when it was formatted, and its file system.
     pub(super) fn identity(root: &Path) -> io::Result<Identity> {
         let _quiet = Quiet::new();
         // The system wants the separator at the end, which the path of a share or of a folder that a
         // volume is mounted on loses when it is kept elsewhere.
-        let root = wide(root.join("").as_os_str());
+        let top = root.join("");
+        let root = wide(top.as_os_str());
         let mut serial = 0_u32;
         let mut name = [0_u16; FS_NAME_LEN];
         // SAFETY: `root` is NUL-terminated and outlives the call, `serial` is a live, writable
@@ -435,6 +496,8 @@ mod imp {
             id: format!("{name} {serial:08x}"),
             lasts: true,
             numbers_last: true,
+            // A server tells of its volume as if it were one of this machine.
+            keeps_ids: super::keeps_ids_as(&name, || crate::medium::is_local(&top)),
         })
     }
 }
@@ -443,6 +506,50 @@ mod imp {
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
 fn numbers_last_on(kind: &str) -> bool {
     !(["vfat", "msdos", "exfat"].contains(&kind) || kind.starts_with("fuse."))
+}
+
+/// [`Mount::keeps_ids`] of a file system of this `kind`, mounted from `source`, on Linux.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn keeps_ids_on(kind: &str, source: &str) -> bool {
+    /// Made anew each time they are mounted, or put together of others. What they are mounted from is one
+    /// name for all of a kind.
+    const PASSING: [&str; 4] = ["tmpfs", "ramfs", "devtmpfs", "overlay"];
+    // `fuseblk` may be a program's exFAT as well as its NTFS.
+    numbers_last_on(kind)
+        && kind != "fuseblk"
+        && !PASSING.contains(&kind)
+        && crate::medium::is_of_this_machine(kind, source)
+}
+
+/// [`Mount::keeps_ids`] of a file system of this `kind`, as Windows and macOS call it, when it is on a disk
+/// of this machine (`local`).
+#[cfg(any(test, windows, target_os = "macos"))]
+fn keeps_ids_as(kind: &str, local: impl FnOnce() -> bool) -> bool {
+    ["NTFS", "ReFS", "apfs", "hfs"].contains(&kind) && local()
+}
+
+/// [`Mount::stands_for`] of the root `root` of Windows, which is the top of the share `share` when that is
+/// given. `real` asks the disk which folder a letter leads to.
+#[cfg(any(test, windows))]
+fn stands_for(
+    root: &str,
+    share: Option<&str>,
+    real: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    // Windows takes two cases of a name for one.
+    let named = |path: &str| path.trim_end_matches('\\').to_lowercase();
+    if let Some(share) = share {
+        return Some(named(share));
+    }
+    if crate::disk::server_of(root).is_some() {
+        return Some(named(root));
+    }
+    // A folder that a volume is mounted on has the whole volume.
+    if !matches!(root.as_bytes(), [_, b':'] | [_, b':', b'\\']) {
+        return None;
+    }
+    let real = named(&real()?);
+    (real != named(root)).then_some(real)
 }
 
 /// The kind of file system the device `major:minor` is mounted as, and from what, in the lines of
@@ -605,6 +712,106 @@ mod tests {
         assert_ne!(keeper(r"C:\a"), keeper(r"D:\a"));
         assert_eq!(keeper(r"\\server\a\x"), keeper(r"\\?\UNC\SERVER\b"));
         assert_ne!(keeper(r"\\server\a"), keeper(r"\\other\a"));
+    }
+
+    #[test]
+    fn the_file_systems_that_keep_their_numbers() {
+        // As Windows and macOS call them, on a disk of this machine.
+        for (kind, keeps) in [
+            ("NTFS", true),
+            ("ReFS", true),
+            ("apfs", true),
+            ("hfs", true),
+            ("FAT32", false),
+            ("exFAT", false),
+            ("msdos", false),
+            ("UDF", false),
+            ("smbfs", false),
+            // One that is not known.
+            ("Dokan", false),
+            ("", false),
+        ] {
+            assert_eq!(keeps_ids_as(kind, || true), keeps, "{kind}");
+        }
+        // As Linux does, by what they are mounted from too.
+        for (kind, source, keeps) in [
+            ("ext4", "/dev/sda1", true),
+            ("btrfs", "/dev/sda1", true),
+            ("zfs", "tank/home", true),
+            ("ntfs3", "/dev/sdb1", true),
+            ("vfat", "/dev/sdb1", false),
+            ("exfat", "/dev/sdb1", false),
+            // The file system of a program, whether it reads a disk or something else.
+            ("fuseblk", "/dev/sdb1", false),
+            ("fuse", "anything", false),
+            ("fuse.sshfs", "me@server:/home", false),
+            // Made anew each time, and more than one goes by the same name.
+            ("tmpfs", "tmpfs", false),
+            ("overlay", "overlay", false),
+        ] {
+            assert_eq!(keeps_ids_on(kind, source), keeps, "{kind} {source}");
+        }
+        assert!(!Mount::new("/x", "x").of_passing_numbers().keeps_ids());
+
+        let dir = tempfile::tempdir().unwrap();
+        let mount = Mount::of(&dir.path().canonicalize().unwrap()).unwrap();
+        // Every other system has its temporary files on a disk of the kind it is made for.
+        #[cfg(any(windows, target_os = "macos"))]
+        assert!(mount.keeps_ids());
+        assert!(!mount.keeps_ids() || mount.lasts());
+    }
+
+    /// Two shares of a server may be on one volume of it, whose number each of them has, and a letter may
+    /// stand for a folder.
+    #[test]
+    fn what_a_root_of_windows_stands_for() {
+        let real = |path: &'static str| move || Some(path.to_owned());
+        let not_asked = || -> Option<String> { panic!("the disk is not asked") };
+        for (root, share) in [
+            (r"Z:\", Some(r"\\Server\A")),
+            (r"Z:\", Some(r"\\server\a\")),
+            (r"\\SERVER\a\", None),
+            (r"\\server\a", None),
+        ] {
+            let found = stands_for(root, share, not_asked);
+            assert_eq!(found.as_deref(), Some(r"\\server\a"), "{root} {share:?}");
+        }
+        let found = stands_for(r"S:\", None, real(r"C:\Work\A"));
+        assert_eq!(found.as_deref(), Some(r"c:\work\a"));
+        let found = stands_for(r"S:\", None, real(r"\\server\a\docs"));
+        assert_eq!(found.as_deref(), Some(r"\\server\a\docs"));
+        // A volume of this machine, one that only its driver knows, and one that is mounted on a folder.
+        assert_eq!(stands_for(r"c:\", None, real(r"C:\")), None);
+        assert_eq!(stands_for(r"R:\", None, || None), None);
+        assert_eq!(stands_for(r"C:\mnt\disk\", None, not_asked), None);
+        let volume = r"\\?\Volume{0a1b}\";
+        assert_eq!(stands_for(volume, None, not_asked), None);
+
+        let mount = Mount::new("/x", "x");
+        assert_eq!(mount.stands_for(), None);
+        let share = mount.standing_for(r"\\server\a");
+        assert_eq!((share.id(), share.stands_for()), ("x", Some(r"\\server\a")));
+        // The temporary files are on a volume of their machine.
+        let dir = tempfile::tempdir().unwrap();
+        let mount = Mount::of(&dir.path().canonicalize().unwrap()).unwrap();
+        assert_eq!(mount.stands_for(), None);
+    }
+
+    #[test]
+    fn a_server_that_says_ntfs_goes_by_the_path() {
+        for kind in ["NTFS", "ReFS", "apfs"] {
+            assert!(!keeps_ids_as(kind, || false), "{kind}");
+        }
+        for (kind, source) in [
+            ("cifs", "//server/share"),
+            ("nfs4", "server:/export"),
+            // A kind of a disk, from a server.
+            ("ntfs3", "//server/share"),
+        ] {
+            assert!(!keeps_ids_on(kind, source), "{kind} {source}");
+        }
+        // What the kind rules out is not asked about.
+        assert!(!keeps_ids_as("FAT32", || panic!("not asked")));
     }
 
     #[test]

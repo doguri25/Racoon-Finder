@@ -42,6 +42,7 @@
 use rf_archive::NameEncoding;
 use rf_jobs::Scheduling;
 
+use super::Column;
 use super::archive::encoding_menu;
 use super::menu::MenuItem;
 use super::pane_menus::{FILE_COLUMNS, HeadMenuFacts, column_items};
@@ -172,7 +173,7 @@ impl Default for ViewMenuFacts {
             then_key: -1,
             then_ascending: true,
             folders_first: true,
-            shows: vec![true; 11],
+            shows: vec![true; Column::COUNT],
             columns: Vec::new(),
             tabs: 1,
             active_tab: 0,
@@ -447,8 +448,8 @@ impl Maker<'_> {
     }
 
     /// The keys of the order, as a click on a head (the dates of a folder's items and a collection's,
-    /// the trash's original place and time of deletion, and where an item is in a list of many folders). What is in the
-    /// files of a folder is in a sub-menu ([`Self::sort_by_facts`]).
+    /// the trash's original place and time of deletion, where an item is in a list of many folders, and the
+    /// label and the tags). What is in the files of a folder is in a sub-menu ([`Self::sort_by_facts`]).
     fn sort_columns(&self) -> Vec<(&'static str, i32)> {
         let (folder, trash) = (self.lists_files(), self.f.place == 1);
         let gathers = self.f.deep || self.f.place == 3;
@@ -461,6 +462,8 @@ impl Maker<'_> {
             Some(("column-kind", 3)),
             Some(("column-extension", 5)),
             gathers.then_some(("column-path", 8)),
+            folder.then_some(("column-label", 17)),
+            folder.then_some(("column-tags", 18)),
             trash.then_some(("column-original", 9)),
             trash.then_some(("column-deleted", 10)),
         ]

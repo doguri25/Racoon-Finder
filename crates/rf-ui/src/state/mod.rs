@@ -39,7 +39,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use rf_core::{ErrorKind, Os, VPath};
-use rf_jobs::{CreatedItem, JobId, JobSpec, TransferMode, UndoRecord};
+use rf_jobs::{CreatedItem, HistoryOrder, JobId, JobSpec, TransferMode, UndoRecord};
 use rf_platform::dnd::DragMods;
 use rf_vfs::{SortKey, SortSpec, VisibilityFilter};
 
@@ -48,9 +48,11 @@ use crate::dialogs::{Failures, Modal};
 use crate::hashing::HashRequest;
 use crate::jobs::{History, JobEffect, JobRows, RecentJobs, SharedReport};
 use crate::keys::{Command, Mods};
-use crate::loader::{Followed, LoadEvent, LoadRequest, NamesRequest};
+use crate::loader::{Followed, LoadEvent, LoadRequest, NamesRequest, ShownList};
 use crate::notify::Notice;
-use crate::pane::{Handled, LoadStatus, OpenAction, Pane, Recheck, SortRequest, Tab, ancestors};
+use crate::pane::{
+    DressRequest, Handled, LoadStatus, OpenAction, Pane, Recheck, SortRequest, Tab, ancestors,
+};
 use crate::places::Place;
 use crate::preview::PreviewRequest;
 use crate::properties::MeasureRequest;
@@ -59,6 +61,7 @@ use crate::settings::{
     DragDefault, FilterBy, Found, MARKS_SPLIT_NAMES, OnError, OpenIn, PdfSettings, PhotoSettings,
     PickStart, Session, SessionPane, TextSettings, TransferSettings, Waiting,
 };
+use crate::stickers::Stickers;
 use crate::tree::{NodeId, Tree};
 use crate::words;
 
@@ -114,6 +117,7 @@ mod show_photos;
 mod show_text;
 mod sidebar;
 pub mod sidebar_menus;
+mod stickers;
 mod tabs;
 pub mod text_lines;
 pub mod text_search;
@@ -129,6 +133,7 @@ mod view;
 pub mod view_menu;
 pub mod viewer;
 pub mod windows;
+mod worn;
 
 pub use address::{
     Completion, Environment, FileUrl, MAX_NAMES, Names, Subfolders, Typed, expand_user_path,
@@ -152,7 +157,7 @@ pub use eject::EJECT_COMMAND;
 pub(crate) use eject::is_on;
 pub use ejects::{Answer, Ejects};
 pub use favorites::{RECENT_FOLDERS, RecentAt, Unkept};
-pub(crate) use follow::Moved;
+pub(crate) use follow::{Moved, now_of};
 pub use jobs::by_trash;
 use layout::Step;
 pub use layout::{
@@ -183,6 +188,7 @@ pub use view::{
     ShownColumn, StoredView, THUMB_STEPS, TILE_WIDTH, UnknownParts, ViewMode, ViewStore,
     grid_shape, target, thumb_request_side,
 };
+pub use worn::{WornChip, WornLine, WornMenu};
 
 /// The left pane's position in [`AppState::panes`].
 pub const LEFT: usize = 0;
@@ -201,6 +207,9 @@ pub enum Effect {
     /// Put a tab's rows in a new order on a worker thread ([`SortRequest::run`]), then hand them
     /// to [`AppState::sorted`].
     Sort(SortRequest),
+    /// Make the table of what a tab's rows wear on a worker thread ([`DressRequest::run`]), then hand it to
+    /// [`AppState::dressed`].
+    Dress(DressRequest),
     /// The walk that finds what is below the folder of the tab with `generation` brings its rows
     /// in the order `sort` from now on ([`LoadTicket::set_sort`](crate::loader::LoadTicket::set_sort)).
     SortFound { generation: u64, sort: SortSpec },
@@ -340,6 +349,14 @@ pub enum Effect {
     /// This window changed the collections ([`AppState::collections`]), or gave one another name:
     /// save them, and hand them to the other windows ([`AppState::set_collections`]).
     CollectionsChanged(Option<Renamed>),
+    /// Undo the last change of labels and tags ([`crate::stickers`]), or do the one `again` that was undone
+    /// last, if that is the one with the number `stamp` when its turn comes. The engine's history is as
+    /// `order` says. Then call [`AppState::stickers_turned`].
+    TurnStickers {
+        again: bool,
+        order: HistoryOrder,
+        stamp: u64,
+    },
     /// List the names of folders for a list of the address bar
     /// ([`Loader::list_names`](crate::loader::Loader::list_names)); they come back to
     /// [`AppState::loaded`].
@@ -584,6 +601,8 @@ pub struct AppState {
     kept: favorites::Kept,
     /// The collections, which the windows share (module `collections`).
     collections: Arc<Collections>,
+    /// The labels and tags, which the windows share (module `stickers`).
+    stickers: Arc<Stickers>,
     /// The folders the picker offers as recent targets, the last one chosen first.
     recent: Vec<VPath>,
     /// Where a tab goes when its folder and every parent of it are gone.
@@ -796,6 +815,7 @@ impl AppState {
             places: Vec::new(),
             kept: favorites::Kept::default(),
             collections: Arc::default(),
+            stickers: Arc::default(),
             recent: Vec::new(),
             home,
             auto_reloads: HashMap::new(),
@@ -1265,8 +1285,7 @@ impl AppState {
         let syntax = self.filter_by.syntax();
         let tab = self.tab_mut(side);
         tab.set_name_filter(text, syntax);
-        let row = tab.selection().cursor().unwrap_or(0);
-        vec![Effect::ScrollTo { side, row }]
+        self.to_cursor()
     }
 
     /// What the filter box shows: the filter of the active pane's tab.
@@ -1810,6 +1829,8 @@ impl AppState {
             | LoadEvent::Archive { .. }
             | LoadEvent::Inside { .. }
             | LoadEvent::Locked { .. }
+            | LoadEvent::Disk { .. }
+            | LoadEvent::Met { .. }
             | LoadEvent::Names { .. } => Vec::new(),
         };
         let mut effects = if in_picker {
@@ -1896,6 +1917,30 @@ impl AppState {
             let index = tabs.iter().position(|tab| tab.generation() == generation)?;
             Some((side, index))
         })
+    }
+
+    /// Whether the list that the request `generation` was for is still that of a tab.
+    pub(crate) fn has_list(&self, generation: u64) -> bool {
+        self.place_of(generation).is_some()
+    }
+
+    /// The lists that the tabs show, for their labels and tags to be looked up: that of the request
+    /// `generation`, or all of them.
+    pub(crate) fn shown_lists(&self, generation: Option<u64>) -> Vec<ShownList> {
+        let tabs = self.panes.iter().flat_map(Pane::tabs);
+        let asked = tabs.filter(|tab| generation.is_none_or(|asked| tab.generation() == asked));
+        let shown = asked.filter_map(|tab| {
+            let deep = tab.deep().is_some();
+            // What is below a folder shows as it is found.
+            let shows = deep || tab.status() == LoadStatus::Ready;
+            shows.then(|| ShownList {
+                generation: tab.generation(),
+                path: tab.location().clone(),
+                deep,
+                rows: if deep { Vec::new() } else { tab.all().to_vec() },
+            })
+        });
+        shown.collect()
     }
 
     /// Moves the active tab of pane `side` with `step` (back, forward, up), if it can go (a

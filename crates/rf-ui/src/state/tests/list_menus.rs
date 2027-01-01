@@ -14,6 +14,7 @@ use crate::state::list_menus::{
 };
 use crate::state::menu::{MAX_DEPTH, MenuItem, depth_of};
 use crate::state::view_menu::PATH_FORMS;
+use crate::stickers::past::Said;
 
 /// The keys of a system: each command's own name in angle brackets, but those it has no key
 /// for (`none`).
@@ -662,6 +663,19 @@ fn the_folder_s_menu_has_its_items_in_their_order_with_their_keys() {
         WINDOWS,
     );
     assert!(titled(&undoing, "되돌리기").enabled && titled(&undoing, "다시 실행").enabled);
+    // It says so when that is a change of labels or tags.
+    for (what, title) in [
+        (Said::Label, "라벨 되돌리기"),
+        (Said::Tags, "태그 되돌리기"),
+    ] {
+        let facts = ListMenuFacts {
+            can_undo: true,
+            undoes: Some(what),
+            ..everything()
+        };
+        let undo = titled(&blank(&facts, WINDOWS), title).clone();
+        assert!(undo.enabled && undo.id.as_str() == "undo" && undo.shortcut == "<undo>");
+    }
     let new = titled(&items, "새 파일").children().expect("its kinds");
     assert_eq!(ids(new), ["new-file"]);
     // macOS: 여기로 이동 after 붙여넣기, no menu of the system's own.

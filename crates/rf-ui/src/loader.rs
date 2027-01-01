@@ -16,6 +16,8 @@
 //! of the folders in a folder that start with a prefix, for the address bar's lists (NAV-03),
 //! at most a limit of them. [`Loader::follow`] works the same way for a link a tab opens, and
 //! its result carries the tab's generation too.
+//! Where something has a label or a tag ([`crate::stickers`]), the disks are asked what they are, and which
+//! of the items have moved, once the list was sent ([`LoadEvent::Disk`], [`LoadEvent::Met`]).
 //! [`Loader::nearest_existing_parent`], [`Loader::inspect_target`] and [`Loader::check_copy`]
 //! block and are called on a worker thread.
 
@@ -37,13 +39,19 @@ use rf_vfs::{
 };
 
 use crate::collections::{Items, Kept, collection_at};
-use crate::facts::Known;
 use crate::format::shell_place_at;
-use crate::pane::{DeepRequest, OpenAction, Recheck, Row, found_in, put_in_order, shared};
+use crate::pane::{
+    Aside, DeepRequest, OpenAction, Recheck, Row, Wearers, found_in, put_in_order, shared,
+};
 use crate::pick::TargetFacts;
 use crate::settings::Found;
+use crate::stickers::disks::DiskSeen;
+use crate::stickers::meet::Met;
 
 mod collected;
+mod disks;
+
+pub use disks::{Proved, ShownList, Snapshot};
 
 /// What a tab asks the [`Loader`] for: the listing of `path` in the order `sort`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,11 +64,28 @@ pub struct LoadRequest {
     pub sort: SortSpec,
     /// What to find below the folder, however deep, in place of listing it: no watch then.
     pub deep: Option<Arc<DeepRequest>>,
-    /// What is known of the files, for an order by it: a folder that is listed again comes in it.
-    pub known: Known,
+    /// What is known of the items, for an order by it: a folder that is listed again comes in it. What they
+    /// wear is made of `stickers` by the worker.
+    pub aside: Aside,
     /// The items of the collection `path` is ([`crate::collections`]); `None` for any other path, and for
     /// a collection that is no more.
     pub kept: Option<Arc<Items>>,
+    /// The labels and tags there are, which tell what is to be asked of the disks; none for a list that
+    /// shows none. The controller puts them in.
+    pub stickers: Snapshot,
+}
+
+impl LoadRequest {
+    /// What is known of the items for the order `sort`: what they wear too, when that looks at it. It
+    /// may take a while: a worker calls it.
+    fn aside_for(&self, sort: SortSpec) -> Aside {
+        let mut aside = self.aside.clone();
+        if sort.needs_labels() {
+            let wearers = Wearers::new(&self.path, self.deep.is_some(), self.kept.as_ref());
+            aside.worn = wearers.wear(&self.stickers.0);
+        }
+        aside
+    }
 }
 
 /// What the address bar asks the [`Loader`] for ([`Loader::list_names`]): the names of the
@@ -223,6 +248,16 @@ pub enum LoadEvent {
         more: usize,
         links_left: bool,
     },
+    /// The disk that the folder is on, or one that items of the list may be on, as the labels and tags have
+    /// to know it. Sent after `Listed`, and only where something is known of what is there. Who keeps the
+    /// labels and tags takes it, not the tab.
+    Disk {
+        generation: u64,
+        seen: Box<DiskSeen>,
+    },
+    /// Items with a label or a tag that are rows of the list now. Sent after the `Disk` they are on, maybe
+    /// in parts.
+    Met { generation: u64, met: Vec<Met> },
 }
 
 impl LoadEvent {
@@ -242,7 +277,9 @@ impl LoadEvent {
             | LoadEvent::Space { generation, .. }
             | LoadEvent::TrashItems { generation, .. }
             | LoadEvent::Archive { generation, .. }
-            | LoadEvent::Names { generation, .. } => *generation,
+            | LoadEvent::Names { generation, .. }
+            | LoadEvent::Disk { generation, .. }
+            | LoadEvent::Met { generation, .. } => *generation,
         }
     }
 }
@@ -335,8 +372,9 @@ impl Loader {
             path: folder,
             sort: SortSpec::default(),
             deep: None,
-            known: Known::default(),
+            aside: Aside::default(),
             kept: None,
+            stickers: Snapshot::default(),
         };
         let rule = NameRule {
             start: NameStart::new(&prefix, os),
@@ -1058,8 +1096,9 @@ impl Worker {
             ref path,
             sort,
             ref deep,
-            ref known,
+            aside: _,
             ref kept,
+            stickers: _,
         } = *request;
         if collection_at(path).is_some() {
             return match kept {
@@ -1109,13 +1148,15 @@ impl Worker {
             return Ok(());
         }
         listed?;
-        put_in_order(&mut entries, sort, known);
+        put_in_order(&mut entries, sort, &request.aside_for(sort));
         if live {
             self.send_archive(provider.as_ref(), path, generation);
         }
         if self.cancel.is_cancelled() {
             return Ok(());
         }
+        // The labels and tags are looked up after the list was sent, which has the rows then.
+        let rows = (live && !request.stickers.0.is_empty()).then(|| entries.clone());
         emit(
             &self.shared,
             LoadEvent::Listed {
@@ -1123,11 +1164,25 @@ impl Worker {
                 entries,
             },
         );
-
+        if let Some(rows) = rows {
+            self.look(generation)
+                .at_folder(path, rows, &request.stickers);
+        }
         if live {
             self.send_space(provider.as_ref(), path, generation);
         }
         Ok(())
+    }
+
+    /// The look at the disks for the labels and tags of the list `generation`.
+    fn look(&self, generation: u64) -> disks::Look {
+        disks::Look {
+            vfs: self.vfs.clone(),
+            asking: self.asking.clone(),
+            cancel: self.cancel.clone(),
+            shared: Arc::clone(&self.shared),
+            generation,
+        }
     }
 
     /// The room left on the volume of `folder`, when it can be told.
@@ -1176,16 +1231,19 @@ impl Worker {
         request: &LoadRequest,
         deep: &DeepRequest,
     ) -> rf_core::Result<()> {
-        let (folder, generation, known) = (&request.path, request.generation, &request.known);
+        let (folder, generation) = (&request.path, request.generation);
+        self.look(generation).below(folder, &request.stickers);
         let mut sort = request.sort;
+        let mut aside = request.aside_for(sort);
         let mut rows: Vec<Row> = Vec::new();
         // Puts the rows in the order asked for since; whether it did.
-        let reorder = |rows: &mut Vec<Row>, sort: &mut SortSpec| {
+        let reorder = |rows: &mut Vec<Row>, sort: &mut SortSpec, aside: &mut Aside| {
             let Some(order) = lock(&self.shared).order.take() else {
                 return false;
             };
             *sort = order;
-            put_in_order(rows, *sort, known);
+            *aside = request.aside_for(order);
+            put_in_order(rows, order, aside);
             true
         };
         let found = |rows: &[Row], sort: SortSpec, done: Option<Walked>| {
@@ -1208,13 +1266,13 @@ impl Worker {
             MAX_FOUND,
             &self.cancel,
             &mut |step| {
-                let reordered = reorder(&mut rows, &mut sort);
+                let reordered = reorder(&mut rows, &mut sort, &mut aside);
                 if !std::mem::replace(&mut told, true) {
                     self.send_archive(provider, folder, generation);
                 }
                 match step {
                     Step::Found(entries) => {
-                        merge_entries(&mut rows, shared(entries), &sort, &|it| known.of(it));
+                        merge_entries(&mut rows, shared(entries), &sort, &aside, &aside);
                         found(&rows, sort, None);
                     }
                     Step::Progress { folders } => {
@@ -1241,7 +1299,7 @@ impl Worker {
         if !told {
             self.send_archive(provider, folder, generation);
         }
-        reorder(&mut rows, &mut sort);
+        reorder(&mut rows, &mut sort, &mut aside);
         found(&rows, sort, Some(walked));
         self.send_space(provider, folder, generation);
         Ok(())
@@ -1263,7 +1321,7 @@ impl Worker {
         }
         let items = listed?;
         let mut entries: Vec<Entry> = items.iter().map(trash_entry).collect();
-        put_in_order(&mut entries, sort, &Known::default());
+        put_in_order(&mut entries, sort, &Aside::default());
         if self.cancel.is_cancelled() {
             return Ok(());
         }

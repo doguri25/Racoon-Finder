@@ -673,6 +673,39 @@ mod in_a_trash_of_its_own {
         assert_eq!(names(&b.home), ["a (2).txt", "a.txt", "b (2).txt", "b.txt"]);
     }
 
+    /// What was back before an undo of a delete, as one that was cut off leaves it, is in its record with
+    /// the rest, and the report tells which that was.
+    #[test]
+    fn an_undo_tells_what_was_back_before_it() {
+        let b = bin();
+        let paths = ["a.txt", "b.txt"].map(|name| b.home.join(name));
+        for path in &paths {
+            std::fs::write(path, "A").unwrap();
+        }
+        let delete = JobSpec::Delete(DeleteSpec {
+            paths: paths.iter().map(v).collect(),
+            method: DeleteMethod::Trash,
+            errors: ErrorPolicy::Continue,
+            retried: false,
+        });
+        let deleted = run_with(&delete, &b.vfs, &NonInteractive);
+        let Some(UndoRecord::Trashed { items }) = deleted.undo else {
+            panic!("{:?}", deleted.undo);
+        };
+        let undo = |items: &[TrashedItem]| {
+            let items = items.to_vec();
+            let job = JobSpec::Undo(UndoRecord::Trashed { items });
+            let report = run_with(&job, &b.vfs, &NonInteractive);
+            assert_eq!(report.outcome, Outcome::Completed, "{:?}", report.failures);
+            report
+        };
+        assert_eq!(undo(&items[1..]).done_before, []);
+        let report = undo(&items);
+        assert_eq!((report.done.files, report.skipped), (1, 1));
+        assert_eq!(report.done_before, [v(&paths[1])]);
+        assert_eq!(report.undo, Some(UndoRecord::Restored { items }));
+    }
+
     /// Deleting for good takes the item and its record, and nothing else: not what a link in it
     /// leads to, not another item of the trash.
     #[test]

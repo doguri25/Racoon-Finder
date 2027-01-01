@@ -892,6 +892,7 @@ fn came_back(ctx: &mut Ctx<'_>, original: &VPath, is_dir: bool, now: bool) {
         ctx.item_done(!is_dir, is_dir);
     } else {
         ctx.report.skipped += 1;
+        ctx.report.done_before.push(original.clone());
     }
 }
 

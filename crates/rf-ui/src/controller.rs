@@ -112,7 +112,7 @@ use crate::icons::{IconShelf, IconSource};
 use crate::instance::RequestStop;
 use crate::jobs::{self, Jobs, QUIT_TIMEOUT, Started};
 use crate::keys::{self, Command, Mods};
-use crate::loader::{CopyChecks, LoadEvent, LoadTicket, Loader, Looked};
+use crate::loader::{CopyChecks, LoadEvent, LoadTicket, Loader, Looked, Snapshot};
 use crate::notify::{NOTICE_WAIT, Notifier, OsNotifier, SlintTray, Tray};
 use crate::open::ShellNews;
 use crate::pane::{Recheck, TabPlace};
@@ -153,6 +153,7 @@ mod compare;
 mod composed;
 mod convert;
 mod document;
+mod dresser;
 mod drops;
 mod dups;
 mod eject;
@@ -198,6 +199,7 @@ use collections::KeptCollections;
 pub use collections::LastCollections;
 use compare::ComparePlace;
 use composed::Composed;
+use dresser::Dresser;
 use drops::{DropTarget, WindowDrops};
 use dups::DupsPlace;
 use formats::WrittenBy;
@@ -244,6 +246,11 @@ pub fn with<R>(id: WindowId, f: impl FnOnce(&Controller) -> R) -> Option<R> {
 /// [`Jobs::start`]): every window shows the jobs, whichever started them. The news of the
 /// journal goes to the window that was active last only, which tells it once.
 pub fn job_event(event: JobEvent) {
+    if let JobEvent::Finished { report, .. } = &event {
+        // Before the windows list anew what the job has touched. They have the labels in common.
+        let (report, heard) = (Arc::clone(report), SystemTime::now());
+        windows::post_active(move |c| c.labels_follow(report, heard));
+    }
     if matches!(
         event,
         JobEvent::Recovered { .. } | JobEvent::JournalError { .. }
@@ -1090,6 +1097,12 @@ fn connect(window: &MainWindow, id: WindowId) {
     connect_address(window, id);
     window.on_filter_edited(move |text| {
         with(id, |c| c.update(|state| state.filter_edited(&text)));
+    });
+    window.on_filter_cleared(move || {
+        with(id, |c| c.update(AppState::filter_cleared));
+    });
+    window.on_filter_chip_dropped(move |i| {
+        with(id, |c| c.update_at(i, AppState::drop_worn_chip));
     });
     connect_view(window, id);
     window.on_row_clicked(move |s, i, ctrl, shift, on_name| {
@@ -2130,7 +2143,8 @@ struct WindowCalls {
     /// Takes the panel's window's own button off the taskbar (Windows; nothing elsewhere).
     leave_taskbar: fn(&JobWindow),
     /// Hands work to the UI thread, to run on the controller of the window there ([`post`]):
-    /// the way the answer of `set_owner` comes back from the thread that tells it.
+    /// the way the answer of `set_owner` comes back from the thread that tells it, and what a
+    /// worker finds out for the labels of a list that shows already ([`stickers`]).
     post: fn(WindowId, Posted),
 }
 
@@ -2578,6 +2592,7 @@ pub struct Controller {
     checks: RefCell<CopyChecks>,
     /// Puts the rows of long listings in a new order, the newest sort of each tab only.
     sorter: Sorter,
+    dresser: Dresser,
     /// Matches the names of the pattern window's rows, the newest request only.
     matcher: Matcher,
     /// Makes the previews of the preview panel and quick look, the newest request only.
@@ -2872,6 +2887,7 @@ impl Controller {
             system_drag: Cell::new(dnd::drag_out as SystemDrag),
             checks: RefCell::new(CopyChecks::default()),
             sorter: sorter_for(id),
+            dresser: dresser_for(id),
             matcher: matcher_for(id),
             previewer: previewer(id, shared.files.readable()),
             documents: document::Documents::new(id, &shared.files),
@@ -2978,6 +2994,7 @@ impl Controller {
         // their orders; those of collections, with the items.
         state.set_views(self.settings.borrow().views());
         state.start_collections(self.collections.all());
+        state.set_stickers(self.stickers.all());
         {
             let settings = self.settings.borrow();
             state.set_drag_default(settings.drag_default);
@@ -3123,6 +3140,7 @@ impl Controller {
             self.compare_ended(&report);
             self.dups_job_ended(&report);
             self.light_ended(id, &report);
+            self.look_for_gone();
         }
     }
 
@@ -4477,9 +4495,12 @@ impl Controller {
         });
     }
 
-    /// The commands of the trash (its menus, its strip) and about collections: true when `name` was one of them.
+    /// The commands of the trash (its menus, its strip), about collections and of the filter by labels and
+    /// tags: true when `name` was one of them.
     fn place_command(&self, name: &str) -> bool {
-        if TRASH_COMMANDS.contains(&name) {
+        if name.starts_with("filter-worn") {
+            self.update(|state| state.filter_by_worn(name).unwrap_or_default());
+        } else if TRASH_COMMANDS.contains(&name) {
             self.update(|state| state.trash_command(name).unwrap_or_default());
         } else if name == EJECT_COMMAND {
             self.update(AppState::eject_chosen);
@@ -4560,6 +4581,19 @@ impl Controller {
         }
     }
 
+    /// Changes what the windows have in common: the collections, or the labels and tags.
+    fn change_shared(&self, effect: Effect) {
+        match effect {
+            Effect::CollectionsChanged(renamed) => self.collections_changed(renamed.as_ref()),
+            Effect::TurnStickers {
+                again,
+                order,
+                stamp,
+            } => self.turn_stickers(again, order, stamp),
+            _ => {}
+        }
+    }
+
     fn apply(&self, effects: Vec<Effect>) {
         let id = self.id;
         let mut on_screen = Vec::new();
@@ -4587,7 +4621,9 @@ impl Controller {
                 | Effect::LookAtAsked { .. }
                 | Effect::Recheck(_)
                 | Effect::ReadSpace { .. } => self.on_worker(effect),
-                Effect::CollectionsChanged(renamed) => self.collections_changed(renamed.as_ref()),
+                Effect::CollectionsChanged(_) | Effect::TurnStickers { .. } => {
+                    self.change_shared(effect);
+                }
                 Effect::SaveLog { report, folder } => self.save_log(report, folder),
                 Effect::Removal(_) | Effect::Update(_) => self.app_work(effect),
                 Effect::Notify(_)
@@ -4596,6 +4632,7 @@ impl Controller {
                 | Effect::Eject { .. }
                 | Effect::CloseEjectNote(_) => self.desktop(effect),
                 Effect::Sort(_)
+                | Effect::Dress(_)
                 | Effect::SortFound { .. }
                 | Effect::MatchNames(_)
                 | Effect::Preview(_)
@@ -4641,9 +4678,7 @@ impl Controller {
                 | Effect::Share(_)
                 | Effect::Toast { .. }
                 | Effect::Busy { .. }
-                | Effect::NotBusy(_) => {
-                    on_screen.push(effect);
-                }
+                | Effect::NotBusy(_) => on_screen.push(effect),
             }
         }
         if job_asked {
@@ -4835,6 +4870,7 @@ impl Controller {
             // `apply` carries these out itself: it hands only the ones above to this method.
             Effect::Load(_)
             | Effect::Sort(_)
+            | Effect::Dress(_)
             | Effect::SortFound { .. }
             | Effect::MatchNames(_)
             | Effect::Preview(_)
@@ -4884,6 +4920,7 @@ impl Controller {
             | Effect::CloseEjectNote(_)
             | Effect::FromTray
             | Effect::CollectionsChanged(_)
+            | Effect::TurnStickers { .. }
             | Effect::NewWindow
             | Effect::OpenWindow { .. }
             | Effect::CloseWindow
@@ -5042,6 +5079,7 @@ impl Controller {
             // Carried out by `apply`.
             Effect::Load(_)
             | Effect::Sort(_)
+            | Effect::Dress(_)
             | Effect::SortFound { .. }
             | Effect::Recheck(_)
             | Effect::MatchNames(_)
@@ -5068,6 +5106,7 @@ impl Controller {
             | Effect::KeepDropped { .. }
             | Effect::Collect(_)
             | Effect::CollectionsChanged(_)
+            | Effect::TurnStickers { .. }
             | Effect::InspectTarget { .. }
             | Effect::ReadSpace { .. }
             | Effect::SaveLog { .. }
@@ -5300,6 +5339,7 @@ impl Controller {
             window.set_mark_split_names(state.mark_split_names());
             window.set_filter_by(ui_bridge::filter_by_number(state.filter_by()));
             window.set_filter_wrong(state.filter_wrong());
+            ui_bridge::show_chips(&window, state.worn_chips());
             window.set_system_menu_first(state.system_menu_first());
             show_layout(&window, state.layout(), state.syncing());
             window.set_preview_fits(!state.preview_cramped());
@@ -5495,6 +5535,10 @@ impl Controller {
             // A sort no thread can be started for comes back failed, and the state says so.
             Effect::Sort(request) => {
                 let _ = self.sorter.submit(request);
+            }
+            // As a sort; the rows stay as they are then.
+            Effect::Dress(request) => {
+                let _ = self.dresser.submit(request);
             }
             // The walk sorts what it finds itself.
             Effect::SortFound { generation, sort } => {
@@ -6093,10 +6137,10 @@ impl Controller {
 
     /// Starts the listing `effect` asks for (a tab's folder, the folders of a folder of a tree,
     /// or the names of a list of the address bar) on the loader; it comes back to
-    /// [`Controller::loaded`].
+    /// `Controller::list_told`.
     fn list(&self, effect: Effect) {
-        let id = self.id;
-        let loaded = move |event: LoadEvent| post(id, move |c| c.loaded(event));
+        let (id, since) = (self.id, self.stickers.now());
+        let loaded = move |event: LoadEvent| post(id, move |c| c.list_told(event, since));
         let (generation, ticket) = match effect {
             // 내 PC lists the sidebar's drives, which the state has: no look at the disks.
             Effect::Load(request)
@@ -6111,7 +6155,10 @@ impl Controller {
             }
             // The window waits behind the tray icon: the folder is listed as it shows again.
             Effect::Load(_) if self.folders_rest() => return,
-            Effect::Load(request) => (request.generation, self.loader.request(request, loaded)),
+            Effect::Load(mut request) => {
+                request.stickers = Snapshot(self.stickers.all());
+                (request.generation, self.loader.request(request, loaded))
+            }
             Effect::LoadChildren(request) => (
                 request.generation,
                 self.loader.list_folders(request, loaded),
@@ -6328,6 +6375,18 @@ fn sorter_for(id: WindowId) -> Sorter {
             c.update(|state| match outcome {
                 Outcome::Done(sorted) => state.sorted(sorted),
                 Outcome::Failed((generation, serial)) => state.sort_failed(generation, serial),
+            });
+        });
+    })
+}
+
+/// The worker that makes the tables of what the rows wear for the window `id`, as [`sorter_for`].
+fn dresser_for(id: WindowId) -> Dresser {
+    dresser::dresser(move |outcome| {
+        post(id, move |c| {
+            c.update(|state| match outcome {
+                Outcome::Done(dressed) => state.dressed(dressed),
+                Outcome::Failed((generation, serial)) => state.dress_failed(generation, serial),
             });
         });
     })

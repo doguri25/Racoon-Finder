@@ -87,6 +87,8 @@ pub(crate) fn run_compose(
     before: &[FolderNames],
 ) {
     let mut done = done_of(ctx, before);
+    let earlier = done.items.iter().map(|item| item.from.clone());
+    ctx.report.done_before.extend(earlier);
     compose(ctx, items, inside, &mut done);
     // A folder has got its name after what is in it: that is somewhere else now.
     for failure in &mut ctx.report.failures {

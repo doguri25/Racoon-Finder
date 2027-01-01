@@ -31,9 +31,8 @@ use rf_core::{Attributes, Entry, EntryKind, Os, VPath};
 use rf_vfs::{SortSpec, VisibilityFilter, sort_entries};
 
 use crate::collections::collection_at;
-use crate::facts::Known;
-use crate::loader::LoadRequest;
-use crate::pane::{Row, next_generation, search_key};
+use crate::loader::{LoadRequest, Snapshot};
+use crate::pane::{Aside, Row, next_generation, search_key};
 
 /// Whether `path` is a folder whose folders the tree shows below it: every folder but a place of
 /// the shell (`shell://trash`, `shell://computer`, NAV-16) and a collection, which are roots
@@ -582,8 +581,9 @@ impl Tree {
             path: node.path.clone(),
             sort: SortSpec::default(),
             deep: None,
-            known: Known::default(),
+            aside: Aside::default(),
             kept: None,
+            stickers: Snapshot::default(),
         }
     }
 

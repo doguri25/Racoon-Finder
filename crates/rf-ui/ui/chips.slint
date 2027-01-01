@@ -1,0 +1,102 @@
+// The chips beside the filter box: each says a label or a tag that the list is filtered by, and has a
+// button that takes it off. They have a part of the toolbar to themselves, which scrolls sideways (the
+// wheel, a touchpad, a touch screen) where they need more.
+
+import { Theme } from "theme.slint";
+import { ToolButton } from "widgets.slint";
+
+// A chip, as Rust says: its text, what a screen reader says for it, and what its button does.
+export struct FilterChip {
+    text: string,
+    says: string,
+    drops: string,
+}
+
+component Chip inherits Rectangle {
+    in property <FilterChip> chip;
+    in property <length> longest;
+    callback dropped();
+
+    height: 26px;
+    border-radius: Theme.pill;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.lit ? Theme.glass-bar : Theme.raised;
+    accessible-role: text;
+    accessible-label: root.chip.says;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 2px;
+        spacing: 2px;
+
+        Text {
+            accessible-role: none;
+            max-width: root.longest;
+            text: root.chip.text;
+            color: Theme.text;
+            font-size: Theme.font-note;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+
+            ToolButton {
+                width: 22px;
+                height: 22px;
+                icon: "close";
+                icon-size: 14px;
+                label: root.chip.drops;
+                clicked => {
+                    root.dropped();
+                }
+            }
+        }
+    }
+}
+
+export component FilterChips inherits Rectangle {
+    in property <[FilterChip]> chips;
+    // How wide the text of a chip gets at most: a longer one is cut.
+    in property <length> longest;
+    // The width they have at least, if they need it.
+    in property <length> least;
+    callback dropped(index: int);
+
+    // The widest chip shows whole in any case: its text, and its button with the room around both.
+    min-width: min(row.preferred-width, max(root.least, root.longest + 40px));
+    preferred-width: row.preferred-width;
+    max-width: row.preferred-width;
+    horizontal-stretch: 0;
+
+    view := Flickable {
+        content-width: row.width;
+        interactive: row.width > root.width;
+        mouse-drag-pan-enabled: false;
+        changed width => {
+            self.content-x = max(self.content-x, min(0px, root.width - row.width));
+        }
+        changed content-width => {
+            self.content-x = max(self.content-x, min(0px, root.width - row.width));
+        }
+
+        row := HorizontalLayout {
+            width: self.preferred-width;
+            height: root.height;
+            spacing: 6px;
+
+            for chip[i] in root.chips: VerticalLayout {
+                alignment: center;
+
+                Chip {
+                    chip: chip;
+                    longest: root.longest;
+                    dropped => {
+                        root.dropped(i);
+                    }
+                }
+            }
+        }
+    }
+}

@@ -44,6 +44,7 @@ use super::archive::encoding_menu;
 use super::menu::MenuItem;
 use super::view_menu::PATH_FORMS;
 use crate::convert::{ConvertOffer, command, every_way, media, picture};
+use crate::stickers::past::Said;
 
 /// What the menus of a list offer, as the window has it as the menu opens (`ItemMenu`, the
 /// pane's place, `Shortcuts.copy-path-form`).
@@ -113,6 +114,8 @@ pub struct ListMenuFacts {
     pub collections: Vec<String>,
     /// Something to undo, or to do again, and no undo or redo under way.
     pub can_undo: bool,
+    /// What is undone when that is a change of labels or tags.
+    pub undoes: Option<Said>,
     pub can_redo: bool,
     /// The toolbar shows; while it does not, the folder's menu offers 툴바 보이기.
     pub toolbar_shown: bool,
@@ -157,6 +160,7 @@ impl Default for ListMenuFacts {
             links: Vec::new(),
             collections: Vec::new(),
             can_undo: false,
+            undoes: None,
             can_redo: false,
             toolbar_shown: true,
             can_paste: false,
@@ -573,9 +577,13 @@ pub fn blank_menu(
         items.extend(m.unpack(m.command("unpack-all", "command-unpack", "")));
         items.push(MenuItem::separator());
     }
+    let undo = match facts.undoes {
+        None => m.command("undo", "command-undo", "undo"),
+        Some(Said::Label) => m.command("undo", "command-undo-label", "undo"),
+        Some(Said::Tags) => m.command("undo", "command-undo-tags", "undo"),
+    };
     items.extend([
-        m.command("undo", "command-undo", "undo")
-            .enabled_if(facts.can_undo),
+        undo.enabled_if(facts.can_undo),
         m.command("redo", "command-redo", "redo")
             .enabled_if(facts.can_redo),
         MenuItem::separator(),
@@ -802,6 +810,8 @@ pub fn list_menus_words() -> Vec<String> {
                 encoding: Some(NameEncoding::Auto),
                 // One item of the menu names the viewer that suits.
                 pdf: !flipped,
+                // And one says what it undoes.
+                undoes: Some(if flipped { Said::Tags } else { Said::Label }),
                 ..facts
             };
             let _ = row_menu(&archive, &word, &key);

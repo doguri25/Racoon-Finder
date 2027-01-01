@@ -1,10 +1,12 @@
 use std::time::{Duration, UNIX_EPOCH};
 
+use rf_jobs::{CreateKind, JobId, JobReport, JobSpec, MovedItem, UndoRecord};
+
 use super::file::{News, Read, parse, to_text};
 use super::*;
 
 /// A path below the folder for temporary files: nothing is asked of the disk.
-fn at(parts: &str) -> VPath {
+pub(crate) fn at(parts: &str) -> VPath {
     let path = parts
         .split('/')
         .filter(|part| !part.is_empty())
@@ -12,18 +14,18 @@ fn at(parts: &str) -> VPath {
     VPath::local(path).expect("a local path")
 }
 
-fn tag(text: &str) -> Tag {
+pub(crate) fn tag(text: &str) -> Tag {
     Tag::new(text).expect("a tag")
 }
 
-fn give(label: Label) -> Change {
+pub(crate) fn give(label: Label) -> Change {
     Change {
         label: LabelChange::Give(label),
         ..Change::default()
     }
 }
 
-fn add(tags: &[&str]) -> Change {
+pub(crate) fn add(tags: &[&str]) -> Change {
     Change {
         add: tags.iter().map(|text| tag(text)).collect(),
         ..Change::default()
@@ -31,7 +33,7 @@ fn add(tags: &[&str]) -> Change {
 }
 
 /// The items `names` of the folder `folder`; one whose name ends in `/` is a folder.
-fn items(folder: &str, names: &[&str]) -> Vec<Targets> {
+pub(crate) fn items(folder: &str, names: &[&str]) -> Vec<Targets> {
     let names = names
         .iter()
         .map(|name| (name.trim_end_matches('/').into(), name.ends_with('/')))
@@ -43,14 +45,14 @@ fn items(folder: &str, names: &[&str]) -> Vec<Targets> {
 }
 
 /// The disks of `stickers` are seen where they were.
-fn seen(mut stickers: Stickers) -> Stickers {
+pub(crate) fn seen(mut stickers: Stickers) -> Stickers {
     for disk in &mut stickers.disks {
         disk.here = true;
     }
     stickers
 }
 
-fn whole(text: &str) -> Stickers {
+pub(crate) fn whole(text: &str) -> Stickers {
     match parse(text) {
         Read::Whole(stickers) => stickers,
         other => panic!("not whole: {other:?}"),
@@ -113,8 +115,33 @@ fn folder_line(folder: &str, name: &str, label: &str) -> String {
     )
 }
 
-fn label_at(stickers: &Stickers, path: &str) -> Option<Label> {
+pub(crate) fn label_at(stickers: &Stickers, path: &str) -> Option<Label> {
     stickers.at(&at(path)).and_then(|sticker| sticker.label)
+}
+
+/// A job has ended that moved these items, each from one place to another, and their stickers went along.
+pub(crate) fn moved_by_a_job(stickers: &mut Stickers, moves: &[(&str, &str)]) {
+    let spec = JobSpec::Create {
+        parent: at("any"),
+        name: "name".into(),
+        kind: CreateKind::File,
+    };
+    let mut report = JobReport::new(JobId::generate(), &spec);
+    // The user gave nothing since it began.
+    report.started = SystemTime::now() + Duration::from_secs(3_600);
+    let moves = moves.iter().map(|(from, to)| MovedItem {
+        from: at(from),
+        to: at(to),
+    });
+    report.undo = Some(UndoRecord::Moved {
+        moves: moves.collect(),
+        created_dirs: Vec::new(),
+        removed_dirs: Vec::new(),
+        overwritten: 0,
+        copied_dirs: Vec::new(),
+    });
+    let followed = stickers.follow(&report);
+    assert!(!followed.changed.is_empty(), "something went along");
 }
 
 #[test]
@@ -150,6 +177,8 @@ fn a_file_reads_back_as_it_was_written() {
             tags: vec![tag("여행")],
         },
         dir: true,
+        // As one that was looked at, which is all that the file says of it.
+        proof: Some(Proof::default()),
         ..Item::default()
     };
     disk.trashed.push(Arc::new(Trashed {
@@ -208,9 +237,9 @@ fn the_lines_have_their_shape() {
     let (a, b) = (way("a"), way("b"));
     let lines = [
         disk_line(),
-        format!("{{\"in\":{a},\"items\":[{{\"n\":\"x\",\"t\":[\"t\"]}}]}}"),
+        format!("{{\"in\":{a},\"items\":[{{\"n\":\"x\",\"t\":[\"t\"],\"new\":true}}]}}"),
         format!(
-            "{{\"in\":{b},\"items\":[{{\"n\":\"1\",\"l\":\"green\",\"d\":true}},{{\"n\":\"2\",\"l\":\"green\"}}]}}"
+            "{{\"in\":{b},\"items\":[{{\"n\":\"1\",\"l\":\"green\",\"d\":true,\"new\":true}},{{\"n\":\"2\",\"l\":\"green\",\"new\":true}}]}}"
         ),
     ];
     assert_eq!(to_text(&stickers), file(&lines));
@@ -225,6 +254,53 @@ fn the_lines_have_their_shape() {
         format!("\u{feff}{}", file(&lines)),
     ] {
         assert_eq!(to_text(&whole(&text)), file(&lines));
+    }
+    // Once they were looked at, or are on a disk that is known, they are new no more.
+    let looked_at = file(&lines).replace(",\"new\":true", "");
+    assert_eq!(to_text(&whole(&looked_at)), looked_at);
+    let on_a_disk = [
+        format!("{{\"disk\":\"D\",\"root\":{}}}", root()),
+        lines[1].clone(),
+    ];
+    let read = to_text(&whole(&file(&on_a_disk)));
+    assert!(!read.contains("new"), "{read}");
+    // Nor is what nobody could tell the disk of in time.
+    let on_a_lost_disk = [
+        format!("{{\"root\":{},\"lost\":true}}", root()),
+        lines[1].clone(),
+    ];
+    let read = to_text(&whole(&file(&on_a_lost_disk)));
+    assert!(
+        read.contains("\"lost\":true") && !read.contains("new"),
+        "{read}"
+    );
+}
+
+#[test]
+fn where_the_trash_has_it_is_written_as_it_was() {
+    let in_file = |place: &str| {
+        let folder = way("a");
+        let items = "\"items\":[{\"n\":\"\",\"l\":\"red\"}]";
+        let line =
+            format!("{{\"trash\":{{\"in\":{folder},\"n\":\"1\",\"at\":5,{place},{items}}}}}");
+        file(&[disk_line(), line])
+    };
+    let mut places = vec![
+        ("\"loc\":\"x\"", true),
+        // None of these is a place, but a later version may know what it says.
+        ("\"loc\":\"../x\"", false),
+        ("\"loc\":\"\"", false),
+        ("\"loc\":7", false),
+    ];
+    if cfg!(unix) {
+        places.push(("\"locx\":\"542fff\"", true));
+    }
+    for (place, is) in places {
+        let read = whole(&in_file(place));
+        assert_eq!(read.disks[0].trashed[0].place.is_some(), is, "{place}");
+        let text = to_text(&read);
+        assert!(text.contains(place), "{text}");
+        assert_eq!(to_text(&whole(&text)), text);
     }
 }
 

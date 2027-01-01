@@ -28,6 +28,7 @@ use rf_vfs::{NameFolding, fold_name};
 
 use super::compose::renamed_items;
 use super::follow::now_of;
+use super::stickers::ToTurn;
 use super::{AppState, Effect, MOVE_TOAST_TIME, RIGHT, ToastAction, UpdateWork};
 use crate::dialogs::{
     Confirm, ConfirmPurpose, ConflictChoice, ConflictQuestion, DeleteWhy, ErrorChoice,
@@ -129,10 +130,9 @@ impl AppState {
         self.jobs.sample_speeds(now)
     }
 
-    /// Whether Undo has something to do now: a collection was changed last ([`AppState::step_to_undo`]),
-    /// or a job can be undone.
+    /// Whether Undo has something to do now ([`AppState::to_undo`]).
     pub fn can_undo(&self) -> bool {
-        self.step_to_undo().is_some() || self.can_undo_job()
+        self.to_undo().is_some()
     }
 
     /// Whether the undo of a job can start now: there is one to undo, and no undo or redo is under
@@ -141,10 +141,9 @@ impl AppState {
         self.history.top.is_some() && !self.jobs.undo_running()
     }
 
-    /// Whether Redo has something to do now: a change of a collection was undone last, or a job can be
-    /// redone.
+    /// Whether Redo has something to do now ([`AppState::to_redo`]).
     pub fn can_redo(&self) -> bool {
-        self.step_to_redo().is_some() || self.can_redo_job()
+        self.to_redo().is_some()
     }
 
     /// Whether the redo of a job can start now.
@@ -865,7 +864,9 @@ impl AppState {
                 Vec::new()
             }
             ToastAction::RestoreElsewhere(items) => self.restore_elsewhere_items(items),
-            ToastAction::Step(step) if self.step_to_undo() == Some(step) => self.turn_step(false),
+            ToastAction::Step(step) if self.to_undo() == Some(ToTurn::Collection(step)) => {
+                self.turn_step(false)
+            }
             ToastAction::Step(_) => vec![Effect::Notice(words::undo_order().to_owned())],
         }
     }
@@ -880,7 +881,7 @@ impl AppState {
             Some((_, ToastAction::Undo(record))) => {
                 !self.jobs.undo_running() && self.history.top.as_ref() == Some(record)
             }
-            Some((_, ToastAction::Step(step))) => self.step_to_undo() == Some(*step),
+            Some((_, ToastAction::Step(step))) => self.to_undo() == Some(ToTurn::Collection(*step)),
             Some((_, ToastAction::Details(_) | ToastAction::RestoreElsewhere(_))) => true,
         }
     }
@@ -1620,12 +1621,12 @@ impl AppState {
     }
 
     /// Ctrl+Z, or the toolbar's button: the last thing done is undone, a change of a collection
-    /// ([`AppState::turn_step`]) or a job.
-    pub(super) fn undo(&mut self) -> Vec<Effect> {
-        if self.step_to_undo().is_some() {
-            self.turn_step(false)
-        } else {
-            self.undo_job()
+    /// ([`AppState::turn_step`]), one of labels and tags ([`AppState::turn_stickers`]) or a job.
+    pub(crate) fn undo(&mut self) -> Vec<Effect> {
+        match self.to_undo() {
+            Some(ToTurn::Collection(_)) => self.turn_step(false),
+            Some(ToTurn::Stickers(_, stamp)) => self.turn_stickers(false, stamp),
+            Some(ToTurn::Job) | None => self.undo_job(),
         }
     }
 
@@ -1640,12 +1641,13 @@ impl AppState {
         }
     }
 
-    /// Ctrl+Y, Ctrl+Shift+Z: what was undone last is done again, a change of a collection or a job.
-    pub(super) fn redo(&mut self) -> Vec<Effect> {
-        if self.step_to_redo().is_some() {
-            self.turn_step(true)
-        } else {
-            self.redo_job()
+    /// Ctrl+Y, Ctrl+Shift+Z: what was undone last is done again, a change of a collection, one of labels
+    /// and tags or a job.
+    pub(crate) fn redo(&mut self) -> Vec<Effect> {
+        match self.to_redo() {
+            Some(ToTurn::Collection(_)) => self.turn_step(true),
+            Some(ToTurn::Stickers(_, stamp)) => self.turn_stickers(true, stamp),
+            Some(ToTurn::Job) | None => self.redo_job(),
         }
     }
 

@@ -297,11 +297,15 @@ pub enum Column {
     Album,
     /// How many pages a PDF file has.
     Pages,
+    /// The label the user gave the item here, and its tags ([`crate::pane::Worn`]): not those of Finder,
+    /// which show beside the name.
+    Label,
+    Tags,
 }
 
 impl Column {
     /// The columns besides the name of a folder, in the order the header's menu lists them.
-    pub const OPTIONAL: [Column; 14] = [
+    pub const OPTIONAL: [Column; 16] = [
         Column::Size,
         Column::Modified,
         Column::Created,
@@ -310,6 +314,8 @@ impl Column {
         Column::Extension,
         Column::Attributes,
         Column::Path,
+        Column::Label,
+        Column::Tags,
         Column::Dimensions,
         Column::Taken,
         Column::Length,
@@ -330,7 +336,7 @@ impl Column {
     ];
 
     /// Every column but the name, the folders' and the trash's.
-    const ALL_OPTIONAL: [Column; 16] = [
+    const ALL_OPTIONAL: [Column; 18] = [
         Column::Size,
         Column::Modified,
         Column::Created,
@@ -339,6 +345,8 @@ impl Column {
         Column::Extension,
         Column::Attributes,
         Column::Path,
+        Column::Label,
+        Column::Tags,
         Column::Original,
         Column::Deleted,
         Column::Dimensions,
@@ -380,6 +388,8 @@ impl Column {
             Column::Artist => "artist",
             Column::Album => "album",
             Column::Pages => "pages",
+            Column::Label => "label",
+            Column::Tags => "tags",
         }
     }
 
@@ -393,7 +403,7 @@ impl Column {
     /// The number the screen knows the column by: 0 name, 1 size, 2 modified, 3 kind (the
     /// numbers of the first demo's column heads), 4 created, 5 extension, 6 attributes,
     /// 7 accessed, 8 path, 9 original place, 10 deleted, 11 dimensions, 12 taken, 13 length,
-    /// 14 artist, 15 album, 16 pages.
+    /// 14 artist, 15 album, 16 pages, 17 label, 18 tags.
     pub fn number(self) -> i32 {
         match self {
             Column::Name => 0,
@@ -413,11 +423,13 @@ impl Column {
             Column::Artist => 14,
             Column::Album => 15,
             Column::Pages => 16,
+            Column::Label => 17,
+            Column::Tags => 18,
         }
     }
 
-    /// How many numbers the columns take (0 to 16): the length of `PaneView.shows`.
-    pub const COUNT: usize = 17;
+    /// How many numbers the columns take (0 to 18): the length of `PaneView.shows`.
+    pub const COUNT: usize = 19;
 
     /// Whether it shows what is in the files, which are read for it.
     pub fn needs_facts(self) -> bool {
@@ -457,6 +469,8 @@ impl Column {
             Column::Artist => SortKey::Artist,
             Column::Album => SortKey::Album,
             Column::Pages => SortKey::Pages,
+            Column::Label => SortKey::Label,
+            Column::Tags => SortKey::Tags,
             Column::Attributes => return None,
         })
     }
@@ -480,6 +494,8 @@ impl Column {
             SortKey::Artist => Column::Artist,
             SortKey::Album => Column::Album,
             SortKey::Pages => Column::Pages,
+            SortKey::Label => Column::Label,
+            SortKey::Tags => Column::Tags,
         }
     }
 
@@ -513,9 +529,9 @@ impl Column {
             | Column::Accessed
             | Column::Deleted
             | Column::Taken => 126,
-            Column::Kind | Column::Dimensions => 104,
+            Column::Kind | Column::Dimensions | Column::Label => 104,
             Column::Size | Column::Length | Column::Pages => 72,
-            Column::Artist | Column::Album => 140,
+            Column::Artist | Column::Album | Column::Tags => 140,
             Column::Extension => 64,
             Column::Attributes => 56,
             Column::Path | Column::Original => 220,
@@ -923,6 +939,8 @@ impl AppState {
     /// view too ([`FolderView::below`]). A sort a tab needs ([`Tab::take_sort_request`]) becomes
     /// an [`Effect::Sort`], and an order chosen while such a list is still being found an
     /// [`Effect::SortFound`]. The listing of a collection is asked for with its items as they are now.
+    /// Before that the rows wear the labels and tags as they are now, or a worker makes the table of that
+    /// ([`Effect::Dress`]).
     ///
     /// [`Tab::take_sort_request`]: crate::pane::Tab::take_sort_request
     pub fn settle_views(&mut self, effects: &mut Vec<Effect>) {
@@ -951,6 +969,11 @@ impl AppState {
             }
         }
         for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
+            if !tab.is_dressed(&self.stickers) {
+                let collection = self.collections.at(tab.location());
+                let items = collection.map(crate::collections::Collection::items);
+                effects.extend(tab.dress(&self.stickers, items).map(Effect::Dress));
+            }
             if let Some(request) = tab.take_sort_request() {
                 effects.push(Effect::Sort(request));
             }
@@ -966,6 +989,24 @@ impl AppState {
     pub fn sorted(&mut self, sorted: crate::pane::Sorted) -> Vec<Effect> {
         if let Some(tab) = self.tab_by_generation(sorted.generation) {
             tab.apply_sort(sorted);
+        }
+        Vec::new()
+    }
+
+    /// A worker made the table of what the rows of a tab wear ([`Effect::Dress`]): the tab that asked takes it,
+    /// if it still waits for it.
+    pub fn dressed(&mut self, dressed: crate::pane::Dressed) -> Vec<Effect> {
+        if let Some(tab) = self.tab_by_generation(dressed.generation) {
+            tab.apply_dressed(dressed);
+        }
+        Vec::new()
+    }
+
+    /// The worker could not make it for the content `serial` of the store: the rows of the listing
+    /// `generation` go on wearing what they did.
+    pub fn dress_failed(&mut self, generation: u64, serial: u64) -> Vec<Effect> {
+        if let Some(tab) = self.tab_by_generation(generation) {
+            tab.dress_failed(generation, serial);
         }
         Vec::new()
     }
@@ -1673,7 +1714,7 @@ mod tests {
                 assert_eq!(Column::of_key(key), column);
             }
         }
-        assert_eq!(Column::from_number(17), None);
+        assert_eq!(Column::from_number(19), None);
         // The trash's columns have their own numbers and keys, and are no folder's.
         for column in Column::TRASH {
             assert_eq!(Column::from_name(column.name()), Some(column));

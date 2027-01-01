@@ -23,8 +23,8 @@ import { Tr } from "tr.slint";
 
 // A column after the name, as Rust says: its number (1 size, 2 modified, 3 kind, 4 created,
 // 5 extension, 6 attributes, 7 accessed, 8 path, 9 original place, 10 deleted, 11 to 16 what is
-// in the files), what its head says, how wide it is, how wide those before it are together, whether
-// its text lines up on the right, and whether a click on its head sorts.
+// in the files, 17 label, 18 tags), what its head says, how wide it is, how wide those before it
+// are together, whether its text lines up on the right, and whether a click on its head sorts.
 export struct ColumnView {
     id: int,
     title: string,
@@ -260,7 +260,7 @@ export component FileHead inherits Rectangle {
     // goes to: before the first column whose middle is right of it. (As many as a view has at most:
     // Rust's `Column::COUNT` but the name.)
     pure function slot-at(at: length) -> int {
-        return root.passed(0, at) + root.passed(1, at) + root.passed(2, at) + root.passed(3, at) + root.passed(4, at) + root.passed(5, at) + root.passed(6, at) + root.passed(7, at) + root.passed(8, at) + root.passed(9, at) + root.passed(10, at) + root.passed(11, at) + root.passed(12, at) + root.passed(13, at) + root.passed(14, at) + root.passed(15, at);
+        return root.passed(0, at) + root.passed(1, at) + root.passed(2, at) + root.passed(3, at) + root.passed(4, at) + root.passed(5, at) + root.passed(6, at) + root.passed(7, at) + root.passed(8, at) + root.passed(9, at) + root.passed(10, at) + root.passed(11, at) + root.passed(12, at) + root.passed(13, at) + root.passed(14, at) + root.passed(15, at) + root.passed(16, at) + root.passed(17, at);
     }
     // Where the line that shows that place is.
     pure function slot-x(slot: int) -> length {

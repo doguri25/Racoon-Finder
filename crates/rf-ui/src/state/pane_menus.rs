@@ -39,6 +39,7 @@
 
 use super::Column;
 use super::menu::MenuItem;
+use super::worn::WornMenu;
 
 /// What the menu of a pane's column heads shows, as the pane has it as the menu opens.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -82,8 +83,8 @@ pub const FILE_COLUMNS: [(&str, u8); 6] = [
 
 /// The columns after the name that a list of `place` offers (`(title, number)`), shown or hidden
 /// by `column:N`, in the order of the heads' menu: the trash's own first, then the size, the
-/// dates of a folder, the kind, the extension, and a folder's attributes and path; a collection has a
-/// folder's. What is in its files is in a sub-menu ([`FILE_COLUMNS`]).
+/// dates of a folder, the kind, the extension, and a folder's attributes, path, label and tags; a collection
+/// has a folder's. What is in its files is in a sub-menu ([`FILE_COLUMNS`]).
 fn offered_columns(place: i32) -> Vec<(&'static str, usize)> {
     let (folder, trash) = (matches!(place, 0 | 3), place == 1);
     [
@@ -100,6 +101,8 @@ fn offered_columns(place: i32) -> Vec<(&'static str, usize)> {
         // The folder of each item: one folder's on every row here, many once a view lists the
         // items of many (search, a flat view).
         folder.then_some(("column-path", 8)),
+        folder.then_some(("column-label", 17)),
+        folder.then_some(("column-tags", 18)),
     ]
     .into_iter()
     .flatten()
@@ -222,9 +225,11 @@ pub fn select_menu(
 
 /// The menu of the filter box, under the button at its end (FIND-01): how its text is taken,
 /// `chosen` (0 wildcards, 1 the text as it is, 2 a regular expression) with its mark; then the
-/// search window, which starts with the text (FIND-02).
+/// labels and the tags that the list has (`worn`), with a mark at those the rows are filtered by;
+/// then the search window, which starts with the text (FIND-02).
 pub fn filter_menu(
     chosen: i32,
+    worn: &WornMenu,
     word: &dyn Fn(&str) -> String,
     key: &dyn Fn(&str) -> String,
 ) -> Vec<MenuItem> {
@@ -233,7 +238,21 @@ pub fn filter_menu(
         .zip(0..)
         .map(|(name, number)| MenuItem::item(name, word(name)).checked_if(number == chosen))
         .collect();
+    let any = MenuItem::item("filter-worn-any", word("filter-worn-any")).checked_if(worn.any);
+    let lines = worn
+        .lines
+        .iter()
+        .map(|line| MenuItem::item(line.id.as_str(), line.title.as_str()).checked_if(line.chosen));
+    let mut wears = vec![any];
+    if !worn.lines.is_empty() {
+        wears.push(MenuItem::separator());
+    }
+    wears.extend(lines);
     items.extend([
+        MenuItem::separator(),
+        // Nothing of the list has a label or a tag, and it is not filtered by one.
+        MenuItem::submenu(word("filter-worn"), wears)
+            .enabled_if(worn.any || !worn.lines.is_empty()),
         MenuItem::separator(),
         MenuItem::item("search", word("command-search")).with_shortcut(key("search")),
     ]);
@@ -279,7 +298,7 @@ pub fn pane_menus_words() -> Vec<String> {
         let _ = tab_menu(facts, &word, &key);
     }
     let _ = select_menu(true, &word, &key);
-    let _ = filter_menu(0, &word, &key);
+    let _ = filter_menu(0, &WornMenu::default(), &word, &key);
     for name in PANE_MENU_NAMES {
         let _ = word(name);
     }

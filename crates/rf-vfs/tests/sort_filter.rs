@@ -6,7 +6,7 @@ use rf_core::{Attributes, Entry, EntryKind, Facts, Moment};
 use rf_vfs::SortKey::{Kind, Modified, Name, Size};
 use rf_vfs::SortOrder::{Ascending, Descending};
 use rf_vfs::{
-    SortBy, SortKey, SortOrder, SortSpec, VisibilityFilter, compare_entries, merge_entries,
+    Beside, SortBy, SortKey, SortOrder, SortSpec, VisibilityFilter, compare_entries, merge_entries,
     sort_entries, sort_entries_with,
 };
 
@@ -482,6 +482,27 @@ fn items_from_below_a_folder_sort_by_their_folders() {
     assert_eq!(shown(&items), ["a.txt", "b.txt", "m.txt", "z.txt"]);
 }
 
+/// The names of `entries` in the order of `spec`, with what `beside` tells of them.
+fn sorted_with(mut entries: Vec<Entry>, spec: SortSpec, beside: &dyn Beside) -> Vec<String> {
+    sort_entries_with(&mut entries, &spec, beside);
+    // One after the other into the list gives the same.
+    let mut merged = Vec::new();
+    for entry in entries.iter().rev() {
+        merge_entries(&mut merged, vec![entry.clone()], &spec, beside, beside);
+    }
+    assert_eq!(names(&merged), names(&entries));
+    names(&entries)
+}
+
+/// What each file says of itself, by its name.
+struct Says<F>(F);
+
+impl<F: Fn(&str) -> Option<Facts>> Beside for Says<F> {
+    fn facts(&self, entry: &Entry) -> Option<Arc<Facts>> {
+        (self.0)(&entry.name.to_string_lossy()).map(Arc::new)
+    }
+}
+
 /// The names in the order of `spec`, when each file says of itself what `facts` tells.
 fn sorted_by_facts(
     names_of: &[&str],
@@ -490,15 +511,197 @@ fn sorted_by_facts(
 ) -> Vec<String> {
     let mut entries: Vec<Entry> = names_of.iter().map(|name| f(name)).collect();
     entries.push(d("folder"));
-    let of = |entry: &Entry| facts(&entry.name.to_string_lossy()).map(Arc::new);
-    sort_entries_with(&mut entries, &spec, &of);
-    // One after the other into the list gives the same.
-    let mut merged = Vec::new();
-    for entry in entries.iter().rev() {
-        merge_entries(&mut merged, vec![entry.clone()], &spec, &of);
+    sorted_with(entries, spec, &Says(facts))
+}
+
+/// What the items wear, and how large the folders are, by the names.
+#[derive(Default)]
+struct Told {
+    labels: Vec<(&'static str, u8)>,
+    tags: Vec<(&'static str, &'static str)>,
+    sizes: Vec<(&'static str, u64)>,
+}
+
+fn told<T: Copy>(of: &[(&str, T)], entry: &Entry) -> Option<T> {
+    let found = of.iter().find(|(name, _)| entry.name == *name);
+    found.map(|(_, told)| *told)
+}
+
+impl Beside for Told {
+    fn folder_size(&self, entry: &Entry) -> Option<u64> {
+        assert_eq!(entry.kind, EntryKind::Dir, "asked for the size of a file");
+        told(&self.sizes, entry)
     }
-    assert_eq!(names(&merged), names(&entries));
-    names(&entries)
+
+    fn label(&self, entry: &Entry) -> Option<u8> {
+        told(&self.labels, entry)
+    }
+
+    fn tags(&self, entry: &Entry) -> Option<Arc<str>> {
+        told(&self.tags, entry).map(Arc::from)
+    }
+}
+
+#[test]
+fn labels_sort_by_their_order_and_none_is_last_both_ways() {
+    let beside = Told {
+        labels: vec![
+            ("gray", 7),
+            ("red", 1),
+            ("blue", 5),
+            ("a red", 1),
+            ("dir", 2),
+        ],
+        ..Told::default()
+    };
+    let all = || {
+        vec![
+            f("none"),
+            f("gray"),
+            f("blue"),
+            d("bare"),
+            f("red"),
+            f("a red"),
+            d("dir"),
+        ]
+    };
+    assert!(!SortKey::Label.needs_facts());
+    let by_label = |order, folders_first| {
+        sorted_with(
+            all(),
+            spec(by(SortKey::Label, order), folders_first),
+            &beside,
+        )
+    };
+    assert_eq!(
+        by_label(Ascending, true),
+        ["dir", "bare", "a red", "red", "blue", "gray", "none"]
+    );
+    assert_eq!(
+        by_label(Descending, true),
+        ["dir", "bare", "gray", "blue", "a red", "red", "none"]
+    );
+    assert_eq!(
+        by_label(Descending, false),
+        ["gray", "blue", "dir", "a red", "red", "bare", "none"]
+    );
+    // As the second key it breaks the ties of the first.
+    let second = SortSpec {
+        secondary: Some(by(SortKey::Label, Descending)),
+        ..spec(by(Size, Ascending), false)
+    };
+    let files = ["none", "red", "gray"].map(|name| sized(name, 3));
+    assert_eq!(
+        sorted_with(files.to_vec(), second, &beside),
+        ["gray", "red", "none"]
+    );
+}
+
+/// What is told of an entry changed after it got its place: it stays there, and those that arrive find theirs
+/// around it.
+#[test]
+fn entries_arrive_among_those_that_were_placed_by_something_else() {
+    let old = ["1", "2", "3", "4", "5", "6", "7"];
+    let red = |name| Told {
+        labels: vec![(name, 1), ("new red", 1)],
+        ..Told::default()
+    };
+    let spec = spec(by(SortKey::Label, Ascending), true);
+    for changed in old {
+        for (arrived, place) in [("0", 0), ("1a", 1), ("3a", 3), ("7a", 7), ("new red", 0)] {
+            let mut entries: Vec<Entry> = old.map(f).to_vec();
+            merge_entries(&mut entries, vec![f(arrived)], &spec, &(), &red(changed));
+            let mut wanted = old.to_vec();
+            wanted.insert(place, arrived);
+            assert_eq!(names(&entries), wanted, "{changed} has a label now");
+        }
+    }
+}
+
+#[test]
+fn tags_sort_as_names_do() {
+    let beside = Told {
+        tags: vec![
+            ("1", "trip 10"),
+            ("2", "Trip 2"),
+            ("3", "\u{ac00}"),
+            ("4", "album, trip"),
+        ],
+        ..Told::default()
+    };
+    let all = ["5", "1", "3", "2", "4"];
+    let by_tags = |order| {
+        let files = all.map(f).to_vec();
+        sorted_with(files, spec(by(SortKey::Tags, order), true), &beside)
+    };
+    assert!(!SortKey::Tags.needs_facts());
+    assert_eq!(by_tags(Ascending), ["4", "2", "1", "3", "5"]);
+    assert_eq!(by_tags(Descending), ["3", "1", "2", "4", "5"]);
+}
+
+#[test]
+fn an_unknown_folder_size_is_last_among_folders() {
+    let beside = Told {
+        sizes: vec![("large", 90), ("small", 10), ("empty", 0)],
+        ..Told::default()
+    };
+    let all = || {
+        let folders = ["unknown", "large", "empty", "small", "another"].map(d);
+        let files = [sized("file", 50), sized("nothing", 0)];
+        folders.into_iter().chain(files).collect()
+    };
+    let by_size =
+        |order, folders_first| sorted_with(all(), spec(by(Size, order), folders_first), &beside);
+    assert_eq!(
+        by_size(Ascending, true),
+        [
+            "empty", "small", "large", "another", "unknown", "nothing", "file"
+        ]
+    );
+    assert_eq!(
+        by_size(Descending, true),
+        [
+            "large", "small", "empty", "another", "unknown", "file", "nothing"
+        ]
+    );
+    // Among the files a folder goes by its size too, and one of which none is known is last of all.
+    assert_eq!(
+        by_size(Ascending, false),
+        [
+            "empty", "nothing", "small", "file", "large", "another", "unknown"
+        ]
+    );
+    // What the trash says of a folder is known.
+    let mut kept = vec![d("b"), d("a"), d("c")];
+    kept[1].size = 7;
+    kept[2].size = 3;
+    assert_eq!(
+        sorted(kept, spec(by(Size, Descending), true)),
+        ["a", "c", "b"]
+    );
+}
+
+#[test]
+fn an_order_asks_for_nothing_it_does_not_look_at() {
+    struct Mute;
+    impl Beside for Mute {
+        fn facts(&self, _: &Entry) -> Option<Arc<Facts>> {
+            panic!("asked for facts")
+        }
+        fn folder_size(&self, _: &Entry) -> Option<u64> {
+            panic!("asked for a size")
+        }
+        fn label(&self, _: &Entry) -> Option<u8> {
+            panic!("asked for a label")
+        }
+        fn tags(&self, _: &Entry) -> Option<Arc<str>> {
+            panic!("asked for tags")
+        }
+    }
+    for key in [Name, Modified, Kind] {
+        let sorted = sorted_with(vec![f("b"), d("a")], spec(by(key, Ascending), false), &Mute);
+        assert_eq!(sorted, ["a", "b"], "{key:?}");
+    }
 }
 
 #[test]
@@ -593,10 +796,4 @@ fn times_lengths_and_pages_sort_and_what_is_not_known_is_last() {
             "{key:?}"
         );
     }
-    // An order that does not look at them does not ask.
-    let mut entries = vec![f("b"), f("a")];
-    sort_entries_with(&mut entries, &SortSpec::default(), &|_| {
-        panic!("asked for facts")
-    });
-    assert_eq!(names(&entries), ["a", "b"]);
 }

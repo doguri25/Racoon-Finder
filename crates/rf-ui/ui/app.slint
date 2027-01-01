@@ -21,6 +21,7 @@ import { Palette, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icon } from "icons.slint";
 import { ToolButton, TextButton, Toast, Field } from "widgets.slint";
+import { FilterChips, FilterChip } from "chips.slint";
 import { Shortcuts } from "shortcuts.slint";
 import { Tr } from "tr.slint";
 import { FileRow, ColumnView } from "file-list.slint";
@@ -71,7 +72,7 @@ export {
     DupsWindow, DupsAct, DupsChoice, DupsKeys, DupsMenu, DupsRow, PlaceFit, JobGraph, Shortcuts, Tr, FolderMenuView, FolderMenuRow, PatternView, SearchView, PasswordView, PreviewView, PreviewLine, PreviewKind, DocumentPlace, Playback, PlayerView,
     PropertiesView, FactRow, HashRowView, ItemMenu, LinkEntry, DragPointer, LongPressRing, DropPlace, DropAt,
     BatchView, BatchRule, BatchField, BatchFieldKind, BatchRow, BatchRowKind,
-    VisitEntry, IconLines, MenuLevelView, MenuRowView, MenuKeysView, MenuPlace, TrashView
+    FilterChip, VisitEntry, IconLines, MenuLevelView, MenuRowView, MenuKeysView, MenuPlace, TrashView
 }
 
 // Which dialog is open over the main window.
@@ -153,12 +154,20 @@ export component MainWindow inherits Window {
     in property <string> app-title;
     // What the toolbar leaves out where it does not fit, one after the other (`fit-toolbar`): the name (the
     // window's title bar has it), the texts of 되돌리기, 선택 and 보기 (`snug`), those of the other buttons
-    // (`compact`), and last that of 파일 바꾸기 (`bare`), which tells where to drop files. Handlers set
-    // them, not a binding: the window's width depends on the toolbar's layout.
+    // (`compact`), most of the room for the chips beside the filter box (`chip-room`), the text of 파일 바꾸기
+    // (`bare`), which tells where to drop files, and last, with chips and the largest text in the narrowest
+    // window, the logo and a part of the filter box (`tight`). Handlers set them, not a binding: the window's
+    // width depends on the toolbar's layout.
     private property <bool> titled;
     private property <bool> snug;
     private property <bool> compact;
     private property <bool> bare;
+    private property <bool> tight;
+    // The chips have this much at least, as far as they need it; what does not fit there scrolls.
+    private property <length> chip-room;
+    // How wide the text of a chip beside the filter box gets: the narrower the window, the sooner a long one
+    // is cut. In the narrowest the chips have what 60px of text need, and scroll.
+    private property <length> chip-longest;
 
     // The two panes; side 0 is the left one, 1 the right one.
     in property <PaneView> left-pane;
@@ -352,6 +361,8 @@ export component MainWindow inherits Window {
     // is, 2 a regular expression; and whether the text is none, which hides no row.
     in property <int> filter-by;
     in property <bool> filter-wrong;
+    // The labels and the tags that the active pane's rows are filtered by.
+    in property <[FilterChip]> filter-chips;
     // The payload of a drag of a tab, made by Rust as a left press shows the tab.
     in property <data-transfer> tab-drag-data;
     // The layout (Rust sets it from its state; the 보기 menu's marks are bound to it): two panes
@@ -515,6 +526,10 @@ export component MainWindow inherits Window {
     callback completion-dismissed(side: int);
     // The filter box changed: the active pane shows the rows whose names hold `text`.
     callback filter-edited(text: string);
+    // Esc in the filter box, which shows nothing now: the active pane is filtered by nothing. The button of
+    // chip `index` beside it.
+    callback filter-cleared();
+    callback filter-chip-dropped(index: int);
     // The order and the columns of pane `side` (NAV-07, NAV-08): a click on the head of
     // `column` (with Shift: `then`, the second key), the 보기 menu's 2차 정렬 (-1 for none), a
     // column shown or hidden, a head dragged from `from` to `slot` among the columns after the
@@ -1357,10 +1372,13 @@ export component MainWindow inherits Window {
     // the end the filter box is as narrow as it gets, 120px, before 파일 바꾸기 loses its text.
     function fit-toolbar() {
         let room = root.width - 40px;
+        root.chip-longest = max(60px, min(150px, root.width - 850px));
         root.titled = true;
         root.snug = false;
         root.compact = false;
         root.bare = false;
+        root.tight = false;
+        root.chip-room = 240px;
         if (toolbar.min-width > room) {
             root.titled = false;
         }
@@ -1371,7 +1389,13 @@ export component MainWindow inherits Window {
             root.compact = true;
         }
         if (toolbar.min-width > root.width) {
+            root.chip-room = 0px;
+        }
+        if (toolbar.min-width > root.width) {
             root.bare = true;
+        }
+        if (toolbar.min-width > root.width) {
+            root.tight = true;
         }
     }
 
@@ -1517,12 +1541,13 @@ export component MainWindow inherits Window {
 
                     HorizontalLayout {
                         horizontal-stretch: 0;
-                        padding-right: Theme.gap-s;
+                        padding-right: root.tight ? 0px : Theme.gap-s;
                         spacing: root.titled ? 10px : 0px;
 
                         Icon {
+                            visible: !root.tight;
                             y: (parent.height - self.height) / 2;
-                            width: 26px;
+                            width: root.tight ? 0px : 26px;
                             height: 26px;
                             name: "logo";
                             color: Theme.accent;
@@ -1731,74 +1756,89 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // The active pane shows only the rows whose names what is typed here finds. Esc
-                    // clears it, Enter and ↓ go back to the list, and Alt+↓, the key of a
-                    // drop-down list, opens the menu of the button at its end: how the text is
-                    // taken (FIND-01).
-                    Rectangle {
-                        min-width: 120px;
-                        preferred-width: 260px;
-                        max-width: 260px;
-                        height: Theme.lit ? 36px : 32px;
+                    HorizontalLayout {
+                        spacing: root.filter-chips.length > 0 ? Theme.gap-s : 0px;
                         horizontal-stretch: 0;
 
-                        filter-box := Field {
-                            floating: true;
-                            width: 100%;
-                            height: 100%;
-                            icon: "search";
-                            hint: Shortcuts.tip(Tr.toolbar-filter, Shortcuts.filter);
-                            label: Tr.toolbar-filter;
-                            wrong: root.filter-wrong;
-                            trailing: 20px;
-                            edited(text) => {
-                                root.filter-edited(text);
-                            }
-                            accepted => {
-                                keys.focus();
-                            }
-                            key(event) => {
-                                if (event.text == Key.Escape) {
-                                    self.text = "";
-                                    root.filter-edited("");
-                                    keys.focus();
-                                    return accept;
-                                }
-                                if (event.text == Key.DownArrow) {
-                                    if (event.modifiers.alt) {
-                                        // Not while an input method composes: the menu would
-                                        // take the focus, and the syllable with it.
-                                        if (!self.composing) {
-                                            root.open-filter-menu();
-                                        }
-                                    } else {
-                                        keys.focus();
-                                    }
-                                    return accept;
-                                }
-                                // F6 leaves the field (the window's keys), but not while an input
-                                // method composes: the syllable would be lost with the focus.
-                                if (event.text == Key.F6 && self.composing) {
-                                    return accept;
-                                }
-                                // Nor does a syllable go with the search, which takes the text.
-                                if (!self.composing && root.filter-key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta)) {
-                                    return accept;
-                                }
-                                reject
+                        // Not an `if`, as `fit-toolbar` measures it.
+                        FilterChips {
+                            chips: root.filter-chips;
+                            longest: root.chip-longest;
+                            least: root.chip-room;
+                            dropped(index) => {
+                                root.filter-chip-dropped(index);
                             }
                         }
 
-                        filter-button := ToolButton {
-                            x: parent.width - self.width - 4px;
-                            y: (parent.height - self.height) / 2;
-                            width: 24px;
-                            height: 24px;
-                            icon: "chevron-down";
-                            label: Tr.filter-menu-name;
-                            note: root.filter-by == 1 ? Tr.filter-text : root.filter-by == 2 ? Tr.filter-regex : Tr.filter-wildcards;
-                            clicked => {
-                                root.open-filter-menu();
+                        // The active pane shows only the rows whose names what is typed here finds. Esc
+                        // clears it and the chips, Enter and ↓ go back to the list, and Alt+↓, the key of a
+                        // drop-down list, opens the menu of the button at its end: how the text is
+                        // taken (FIND-01).
+                        Rectangle {
+                            min-width: root.tight ? 100px : 120px;
+                            preferred-width: 260px;
+                            max-width: 260px;
+                            height: Theme.lit ? 36px : 32px;
+                            horizontal-stretch: 0;
+
+                            filter-box := Field {
+                                floating: true;
+                                width: 100%;
+                                height: 100%;
+                                icon: "search";
+                                hint: Shortcuts.tip(Tr.toolbar-filter, Shortcuts.filter);
+                                label: Tr.toolbar-filter;
+                                wrong: root.filter-wrong;
+                                trailing: 20px;
+                                edited(text) => {
+                                    root.filter-edited(text);
+                                }
+                                accepted => {
+                                    keys.focus();
+                                }
+                                key(event) => {
+                                    if (event.text == Key.Escape) {
+                                        self.text = "";
+                                        root.filter-cleared();
+                                        keys.focus();
+                                        return accept;
+                                    }
+                                    if (event.text == Key.DownArrow) {
+                                        if (event.modifiers.alt) {
+                                            // Not while an input method composes: the menu would
+                                            // take the focus, and the syllable with it.
+                                            if (!self.composing) {
+                                                root.open-filter-menu();
+                                            }
+                                        } else {
+                                            keys.focus();
+                                        }
+                                        return accept;
+                                    }
+                                    // F6 leaves the field (the window's keys), but not while an input
+                                    // method composes: the syllable would be lost with the focus.
+                                    if (event.text == Key.F6 && self.composing) {
+                                        return accept;
+                                    }
+                                    // Nor does a syllable go with the search, which takes the text.
+                                    if (!self.composing && root.filter-key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta)) {
+                                        return accept;
+                                    }
+                                    reject
+                                }
+                            }
+
+                            filter-button := ToolButton {
+                                x: parent.width - self.width - 4px;
+                                y: (parent.height - self.height) / 2;
+                                width: 24px;
+                                height: 24px;
+                                icon: "chevron-down";
+                                label: Tr.filter-menu-name;
+                                note: root.filter-by == 1 ? Tr.filter-text : root.filter-by == 2 ? Tr.filter-regex : Tr.filter-wildcards;
+                                clicked => {
+                                    root.open-filter-menu();
+                                }
                             }
                         }
                     }

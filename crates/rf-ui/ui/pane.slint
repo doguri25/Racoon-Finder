@@ -239,7 +239,7 @@ export struct PaneView {
     thumb-size: int,
     // The columns of 자세히 after the name, in their order, and which columns show by number
     // (0 name, 1 size, 2 modified, 3 kind, 4 created, 5 extension, 6 attributes, 7 accessed,
-    // 8 path, 9 original place, 10 deleted).
+    // 8 path, 9 original place, 10 deleted, and the others as `ColumnView` says).
     columns: [ColumnView],
     shows: [bool],
     // Which of `columns` has the folder of each row, from 1 on, in a list of many folders; 0 in any

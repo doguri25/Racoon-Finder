@@ -35,10 +35,12 @@ use rf_vfs::{PackFormat, ShellPlace};
 mod batch;
 mod compare;
 mod dups;
+mod stickers;
 
 pub use batch::*;
 pub use compare::*;
 pub use dups::*;
+pub use stickers::*;
 
 use crate::collections::{Added, BadName, LONGEST_NAME, MOST_COLLECTIONS, MOST_IN_ALL, MOST_ITEMS};
 use crate::convert::ConvertProblem;
@@ -63,6 +65,7 @@ use crate::state::photo::{Loaded, NoPhoto};
 use crate::state::text_viewer::{FileFacts, NoText, Note};
 use crate::state::{ClipboardFailure, Column};
 use crate::stickers::file::News;
+use crate::stickers::past::Said;
 use crate::theme::ThemeError;
 use crate::update::NoInstall;
 use rf_search::{MAX_FOUND, MAX_PATTERN_CHARS, PatternError};
@@ -603,6 +606,8 @@ pub fn column_title(column: Column) -> &'static str {
         Column::Artist => "column-artist",
         Column::Album => "column-album",
         Column::Pages => "column-pages",
+        Column::Label => "column-label",
+        Column::Tags => "column-tags",
     })
 }
 
@@ -819,7 +824,10 @@ pub struct StatusFacts<'a> {
 /// The toolbar's filter, as the status line tells of it.
 #[derive(Clone, Copy, Debug)]
 pub struct StatusFilter<'a> {
+    /// Empty when it goes by labels and tags alone.
     pub text: &'a str,
+    /// The labels and tags, of which a row has one ([`FilteredBy::chip`]).
+    pub worn: &'a [String],
     /// Why the text is no pattern: it hides no row then, and the line says so in the place of
     /// how many show.
     pub problem: Option<PatternError>,
@@ -859,23 +867,31 @@ pub fn status_parts(facts: &StatusFacts<'_>) -> Vec<String> {
     parts.push(t("status-items", &[("count", count(facts.items))]));
     if let Some(filter) = facts.filter {
         let text = clip_end(filter.text, STATUS_FILTER_CELLS);
-        parts.push(match filter.problem {
-            Some(problem) => t(
+        let mut by = Vec::new();
+        if let Some(problem) = filter.problem {
+            parts.push(t(
                 "status-filter-wrong",
                 &[
                     ("filter", text.into()),
                     ("why", pattern_problem(problem).into()),
                 ],
-            ),
-            None => t(
+            ));
+        } else if !text.is_empty() {
+            by.push(text);
+        }
+        if !filter.worn.is_empty() {
+            by.push(clip_end(&filter.worn.join(", "), STATUS_FILTER_CELLS));
+        }
+        if !by.is_empty() {
+            parts.push(t(
                 "status-filter",
                 &[
-                    ("filter", text.into()),
+                    ("filter", by.join(", ").into()),
                     ("shown", count(filter.shown)),
                     ("of", count(filter.of)),
                 ],
-            ),
-        });
+            ));
+        }
     }
     if let Some(free) = facts.free {
         parts.push(t(
@@ -1151,6 +1167,20 @@ pub fn labels_news(news: &News) -> String {
         News::Damaged(copy) => t("labels-damaged", &[("path", shown_path(copy))]),
         News::Older(Some(copy)) => t("labels-older-copied", &[("path", shown_path(copy))]),
         News::Older(None) => t_static("labels-older").to_owned(),
+    }
+}
+
+/// The notice when a change of labels or tags of `n` items was undone, or done `again`. With none, all of them
+/// have others by now.
+pub fn stickers_turned(what: Said, n: usize, again: bool) -> String {
+    let args = [("count", count(n))];
+    match (what, n, again) {
+        (Said::Label, 0, _) => t_static("labels-changed-since").to_owned(),
+        (Said::Tags, 0, _) => t_static("tags-changed-since").to_owned(),
+        (Said::Label, _, false) => t("labels-undone", &args),
+        (Said::Label, _, true) => t("labels-redone", &args),
+        (Said::Tags, _, false) => t("tags-undone", &args),
+        (Said::Tags, _, true) => t("tags-redone", &args),
     }
 }
 
@@ -3892,19 +3922,41 @@ pub fn conflict_description(name: &str, folder: &str) -> String {
 
 /// Whether `word` ends in a final consonant as it is read, as the Korean messages' `$ko-final`
 /// selects it (`yes` or `no`) to choose the particle after it: `이` after a final consonant,
-/// else `가`. Hangul is read by its last syllable, digits and Latin letters by their Korean
-/// names (`1` 일, `L` 엘, `M` 엠, `N` 엔, `R` 알); anything else, and nothing, has none.
+/// else `가`.
 fn ko_final(word: &str) -> FluentValue<'static> {
+    FluentValue::from(if last_sound(word) == LastSound::Vowel {
+        "no"
+    } else {
+        "yes"
+    })
+}
+
+/// How a word ends as it is read, for the Korean particle after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LastSound {
+    /// In no final consonant.
+    Vowel,
+    /// In ㄹ, which some particles take for none.
+    Liquid,
+    Consonant,
+}
+
+/// How `word` ends: Hangul is read by its last syllable, digits and Latin letters by their Korean
+/// names (`1` 일, `L` 엘, `M` 엠, `N` 엔, `R` 알); anything else, and nothing, ends in no consonant.
+fn last_sound(word: &str) -> LastSound {
     /// The first Hangul syllable, 가: the syllables after it come in runs of 28, the first of
-    /// each with no final consonant.
+    /// each with no final consonant, the ninth with ㄹ.
     const FIRST_SYLLABLE: u32 = 0xAC00;
-    let final_consonant = word.chars().last().is_some_and(|last| match last {
-        '\u{AC00}'..='\u{D7A3}' => !(u32::from(last) - FIRST_SYLLABLE).is_multiple_of(28),
-        '0' | '1' | '3' | '6' | '7' | '8' => true,
-        c if c.is_ascii_alphabetic() => matches!(c.to_ascii_lowercase(), 'l' | 'm' | 'n' | 'r'),
-        _ => false,
-    });
-    FluentValue::from(if final_consonant { "yes" } else { "no" })
+    match word.chars().last() {
+        Some(last @ '\u{AC00}'..='\u{D7A3}') => match (u32::from(last) - FIRST_SYLLABLE) % 28 {
+            0 => LastSound::Vowel,
+            8 => LastSound::Liquid,
+            _ => LastSound::Consonant,
+        },
+        Some('1' | '7' | '8' | 'l' | 'L' | 'r' | 'R') => LastSound::Liquid,
+        Some('0' | '3' | '6' | 'm' | 'M' | 'n' | 'N') => LastSound::Consonant,
+        _ => LastSound::Vowel,
+    }
 }
 
 /// An item of `kind` as the conflict window's messages' `$kind` selects it: `file`, `folder`, or
@@ -5356,6 +5408,47 @@ mod tests {
     }
 
     #[test]
+    fn the_status_line_says_all_that_the_rows_are_filtered_by() {
+        let says = |text, worn, problem| {
+            let filter = StatusFilter {
+                text,
+                worn,
+                problem,
+                shown: 4,
+                of: 9,
+            };
+            let parts = status_parts(&StatusFacts {
+                items: 4,
+                selected: 0,
+                selected_bytes: None,
+                selected_folders: 0,
+                filter: Some(filter),
+                free: None,
+                reading: None,
+            });
+            parts[1..].to_vec()
+        };
+        let worn = ["라벨 중요".to_owned(), "태그 여행".to_owned()];
+        // What they wear says so beside the text, and alone.
+        assert_eq!(
+            says("*.jpg", &worn, None),
+            ["거르기: *.jpg, 라벨 중요, 태그 여행 · 4/9"]
+        );
+        assert_eq!(
+            says("", &worn, None),
+            ["거르기: 라벨 중요, 태그 여행 · 4/9"]
+        );
+        // A text that is no pattern says why, and what they wear hides rows all the same.
+        assert_eq!(
+            says("[a-", &worn, Some(PatternError::Invalid)),
+            [
+                "거르기: [a- · 올바른 정규식이 아닙니다",
+                "거르기: 라벨 중요, 태그 여행 · 4/9"
+            ]
+        );
+    }
+
+    #[test]
     fn the_status_line_lists_its_parts_in_the_order_of_their_worth() {
         const GB: u64 = 1 << 30;
         let facts = |selected, bytes, folders, filter, free| StatusFacts {
@@ -5402,6 +5495,7 @@ mod tests {
         // A filter comes after the count and says how many rows show of how many.
         let filter = Some(StatusFilter {
             text: "*.jpg",
+            worn: &[],
             problem: None,
             shown: 4,
             of: 9,
@@ -5467,6 +5561,7 @@ mod tests {
             selected_folders: 0,
             filter: Some(StatusFilter {
                 text,
+                worn: &[],
                 problem: None,
                 shown: 1,
                 of: 3,
@@ -5527,6 +5622,7 @@ mod tests {
             selected_folders: 0,
             filter: Some(StatusFilter {
                 text: "*.jpg",
+                worn: &[],
                 problem: None,
                 shown: 4,
                 of: 9,

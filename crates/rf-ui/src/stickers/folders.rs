@@ -24,6 +24,18 @@ impl Folders {
         self.parts.get(part_of(way))?.get(way)
     }
 
+    /// [`Folders::get`], with its way as it is kept.
+    pub(super) fn entry(&self, way: &str) -> Option<(&Arc<str>, &Arc<Folder>)> {
+        self.parts.get(part_of(way))?.get_key_value(way)
+    }
+
+    /// The folder at `way` for a change; `None`, and nothing is copied, when there is none.
+    pub(super) fn get_mut(&mut self, way: &str) -> Option<&mut Folder> {
+        self.get(way)?;
+        let folder = Arc::make_mut(&mut self.parts[part_of(way)]).get_mut(way)?;
+        Some(Arc::make_mut(folder))
+    }
+
     /// The folder for a change, made empty by `make` when there is none.
     pub(super) fn or_insert_with(
         &mut self,
@@ -40,10 +52,9 @@ impl Folders {
         Arc::make_mut(folder)
     }
 
-    pub(super) fn remove(&mut self, way: &str) {
-        if self.get(way).is_some() {
-            Arc::make_mut(&mut self.parts[part_of(way)]).remove(way);
-        }
+    pub(super) fn remove(&mut self, way: &str) -> Option<Arc<Folder>> {
+        self.get(way)?;
+        Arc::make_mut(&mut self.parts[part_of(way)]).remove(way)
     }
 
     /// All of them, in no order.
@@ -59,7 +70,10 @@ impl Folders {
     }
 
     /// The folder at `way` and all below it, in no order.
-    pub(super) fn below(&self, way: &str) -> impl Iterator<Item = (&Arc<str>, &Arc<Folder>)> {
+    pub(super) fn below(
+        &self,
+        way: &str,
+    ) -> impl Iterator<Item = (&Arc<str>, &Arc<Folder>)> + use<'_> {
         // `0` comes right after `/`. All are below the root, which has no name.
         let (from, to) = match way {
             "" => (String::new(), None),
@@ -74,6 +88,11 @@ impl Folders {
             part.range::<str, _>((Bound::Included(from.as_str()), to))
         });
         own.into_iter().chain(inside)
+    }
+
+    /// How many there are.
+    pub(super) fn len(&self) -> usize {
+        self.parts.iter().map(|part| part.len()).sum()
     }
 
     pub(super) fn is_empty(&self) -> bool {

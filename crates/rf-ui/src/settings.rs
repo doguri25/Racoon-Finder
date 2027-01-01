@@ -4144,7 +4144,7 @@ mod tests {
         let b = toml_string(&folder(dir.path(), "b").to_uri());
         let text = format!(
             "theme = \"dark\"\n\n[[folder_views]]\nfolder = {a}\nmode = \"gallery\"\n\
-             columns = [\"size\", \"tags\", \"kind\", \"name\", \"size\"]\n\
+             columns = [\"size\", \"stars\", \"kind\", \"name\", \"size\"]\n\
              widths = [5000, 90, 0]\nsort = \"rating\"\ndescending = true\nthen = \"kind\"\n\
              zoom = 2\n\n[[folder_views]]\nfolder = {b}\nmode = 7\nsubfolders = \"yes\"\n\
              mixed = true\n"
@@ -4193,7 +4193,7 @@ mod tests {
         assert_eq!(entry.mode, "gallery");
         assert_eq!(
             entry.columns.as_deref(),
-            Some(&["size".to_owned(), "kind".to_owned(), "tags".to_owned()][..]),
+            Some(&["size".to_owned(), "kind".to_owned(), "stars".to_owned()][..]),
             "the unknown column after the known ones"
         );
         assert_eq!(entry.widths, [MAX_COLUMN_WIDTH, 0, 90]);
@@ -4216,6 +4216,70 @@ mod tests {
             assert!(loaded.writable, "{broken}");
             assert!(loaded.settings.views().is_empty(), "{broken}");
         }
+    }
+
+    #[test]
+    fn a_settings_file_with_the_new_columns_reads_in_the_old_way() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let mut views = ViewStore::default();
+        let mut view = FolderView::default();
+        view.toggle_column(Column::Label);
+        view.toggle_column(Column::Tags);
+        view.set_width(Column::Tags, 200);
+        view.sort_by(rf_vfs::SortKey::Label, false);
+        view.sort_by(rf_vfs::SortKey::Tags, true);
+        views.remember(&folder(dir.path(), "a"), view);
+        let mut settings = Settings::default();
+        settings.set_views(&views);
+        let text = settings.to_text().expect("text");
+        // The file is of the same version: one that does not know the columns leaves them out, and writes
+        // them back.
+        assert!(text.contains(&format!("version = {SETTINGS_VERSION}\n")));
+        std::fs::write(dir.path().join(FILE_NAME), &text).expect("written");
+        let read = load(dir.path());
+        assert!(read.writable);
+        let own = read.settings.views();
+        let own = own.own(&folder(dir.path(), "a")).expect("its view");
+        assert_eq!(own.view, view_of(&views, dir.path()));
+        let entry = &read.settings.folder_views[0];
+        assert_eq!(
+            entry.columns.as_deref(),
+            Some(
+                ["size", "modified", "kind", "label", "tags"]
+                    .map(str::to_owned)
+                    .as_slice()
+            )
+        );
+        assert_eq!(entry.widths, [0, 0, 0, 0, 200]);
+        assert_eq!(
+            (entry.sort.as_str(), entry.then.as_str()),
+            ("label", "tags")
+        );
+
+        // Among columns that this version does not know, which stay as they were.
+        let mut newer = read.settings.clone();
+        let entry = &mut newer.folder_views[0];
+        let columns = entry.columns.as_mut().expect("its columns");
+        columns.insert(3, "stars".to_owned());
+        entry.widths.insert(3, 77);
+        newer.save(dir.path()).expect("saved");
+        let read = load(dir.path()).settings;
+        let views = read.views();
+        assert_eq!(view_of(&views, dir.path()), own.view);
+        let mut again = read.clone();
+        again.set_views(&views);
+        let entry = &again.folder_views[0];
+        let columns = ["size", "modified", "kind", "label", "tags", "stars"];
+        assert_eq!(
+            entry.columns.as_deref(),
+            Some(columns.map(str::to_owned).as_slice())
+        );
+        assert_eq!(entry.widths, [0, 0, 0, 0, 200, 77]);
+    }
+
+    fn view_of(views: &ViewStore, dir: &Path) -> FolderView {
+        let own = views.own(&folder(dir, "a")).expect("its view");
+        own.view.clone()
     }
 
     #[test]

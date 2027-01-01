@@ -39,6 +39,9 @@ pub(crate) struct Moved {
     now: HashMap<VPath, VPath>,
     /// Those of them that are folders whose items went into a folder that was there already.
     merged: HashSet<VPath>,
+    /// Those of them that an earlier run of the job has moved, or a folder that they were in, and where this
+    /// run alone has moved what it found there.
+    earlier: HashMap<VPath, Option<VPath>>,
 }
 
 impl Moved {
@@ -47,13 +50,25 @@ impl Moved {
     /// The renames can be very many, and so can the places be (the items of collections). Most have to do
     /// with none of the others: the work is what looking up each once takes, and each move of a place.
     fn by<'a>(renames: &[(&VPath, &VPath)], places: impl Iterator<Item = &'a VPath>) -> Moved {
-        // A place that nothing is renamed at or above stays, whatever else is.
         let sources: Vec<Cow<'_, str>> = renames.iter().map(|(from, _)| path_key(from)).collect();
-        let renamed: HashSet<&str> = sources.iter().map(|key| &**key).collect();
-        let mut now: Vec<(VPath, VPath)> = places
-            .filter(|place| any_holder(place, |key| renamed.contains(key)))
-            .map(|place| (place.clone(), place.clone()))
-            .collect();
+        // Which rename each of them is of; `None` for one that is of several.
+        let mut renamed: HashMap<&str, Option<usize>> = HashMap::with_capacity(sources.len());
+        for (number, key) in sources.iter().enumerate() {
+            let of_several = |one: &mut Option<usize>| *one = None;
+            let one = renamed.entry(key).and_modify(of_several);
+            one.or_insert(Some(number));
+        }
+        let mut moved = HashMap::new();
+        let mut now: Vec<(VPath, VPath)> = Vec::new();
+        for place in places {
+            match by_one(place, renames, &renamed) {
+                ByOne::None => {}
+                ByOne::To(there) => {
+                    moved.insert(place.clone(), there);
+                }
+                ByOne::Several => now.push((place.clone(), place.clone())),
+            }
+        }
         // The places at and below each path, by their numbers, and some that have left it since.
         let mut below: HashMap<String, Vec<usize>> = HashMap::new();
         for (number, (_, place)) in now.iter().enumerate() {
@@ -77,9 +92,10 @@ impl Moved {
                 }
             }
         }
+        moved.extend(now.into_iter().filter(|(was, now)| was != now));
         Moved {
-            now: now.into_iter().filter(|(was, now)| was != now).collect(),
-            merged: HashSet::new(),
+            now: moved,
+            ..Moved::default()
         }
     }
 
@@ -96,7 +112,7 @@ impl Moved {
             .filter_map(|place| Some((place.clone(), named_now(place, &given)?)));
         Moved {
             now: now.filter(|(was, now)| was != now).collect(),
-            merged: HashSet::new(),
+            ..Moved::default()
         }
     }
 
@@ -119,6 +135,20 @@ impl Moved {
     /// Where the place `was` is now, if it has moved.
     pub(crate) fn now(&self, was: &VPath) -> Option<&VPath> {
         self.now.get(was)
+    }
+
+    /// Where that is now which was at the place `was` when this run of the job began, if it has moved: what an
+    /// earlier run has moved from there, if one did, was something else.
+    pub(crate) fn now_by_this_run(&self, was: &VPath) -> Option<&VPath> {
+        match self.earlier.get(was) {
+            Some(now) => now.as_ref(),
+            None => self.now(was),
+        }
+    }
+
+    /// Whether an earlier run of the job has moved what was at `was`, by itself or with a folder.
+    pub(crate) fn is_earlier(&self, was: &VPath) -> bool {
+        self.earlier.contains_key(was)
     }
 
     /// Whether the place `was` is a folder that went into one that was there already: that one has its
@@ -169,9 +199,27 @@ impl Moved {
             return Moved::default();
         }
         let mut moved = Moved::of(report, &renames, places.clone());
+        moved.note_earlier(report, &renames);
         moved.folders(removed, made, &renames, asked, places.clone());
         moved.before(report, removed, places);
         moved
+    }
+
+    /// Notes which of the places an earlier run has given another name, by itself or with a folder: one of
+    /// the `renames` that the job of `report` tells of.
+    fn note_earlier(&mut self, report: &JobReport, renames: &[(&VPath, &VPath)]) {
+        if report.done_before.is_empty() {
+            return;
+        }
+        let before: HashSet<&VPath> = report.done_before.iter().collect();
+        let new = renames.iter().filter(|(from, _)| !before.contains(from));
+        let new: Vec<_> = new.copied().collect();
+        let new = Moved::of(report, &new, self.now.keys());
+        let earlier = self.now.iter().filter_map(|(was, now)| {
+            let by_this_run = new.now(was);
+            (by_this_run != Some(now)).then(|| (was.clone(), by_this_run.cloned()))
+        });
+        self.earlier = earlier.collect();
     }
 
     /// The folders `removed` that a move took apart, among the `places`: a folder that goes to another
@@ -271,7 +319,58 @@ impl Moved {
             self.now(place).is_none() && any_holder(place, |key| sources.contains(key))
         });
         let before = Moved::by(&renames, left);
+        // What has come to one of them since then went the same way, for its source is gone.
+        let earlier = before.now.iter();
+        let earlier = earlier.map(|(was, now)| (was.clone(), Some(now.clone())));
+        self.earlier.extend(earlier);
         self.now.extend(before.now);
+    }
+}
+
+/// What renames do to a place, as far as it is plain in which order they come.
+enum ByOne {
+    /// It stays: nothing is renamed at or above it, whatever else is.
+    None,
+    /// One of them moves it here, where none of the others is about it.
+    To(VPath),
+    Several,
+}
+
+/// What `renames` do to `place`, of which `renamed` has each by the key of its source.
+fn by_one(
+    place: &VPath,
+    renames: &[(&VPath, &VPath)],
+    renamed: &HashMap<&str, Option<usize>>,
+) -> ByOne {
+    let mut found = None;
+    let mut is_at = true;
+    let is_several = any_holder(place, |key| {
+        let own = std::mem::take(&mut is_at);
+        match renamed.get(key) {
+            None => false,
+            Some(Some(number)) if found.is_none() => {
+                found = Some((*number, own));
+                false
+            }
+            Some(_) => true,
+        }
+    });
+    if is_several {
+        return ByOne::Several;
+    }
+    let Some((number, own)) = found else {
+        return ByOne::None;
+    };
+    let (from, to) = renames[number];
+    let there = if own {
+        Some(to.clone())
+    } else {
+        after(place, from, to)
+    };
+    match there {
+        Some(there) if there == *place => ByOne::None,
+        Some(there) if !any_holder(&there, |key| renamed.contains_key(key)) => ByOne::To(there),
+        _ => ByOne::Several,
     }
 }
 
@@ -282,7 +381,7 @@ fn ends(item: &MovedItem) -> (&VPath, &VPath) {
 
 /// Where the items of [`UndoRecord::RenamedMany`] are now, in their order. The record has each by its new
 /// name in the folder it was in, which may have another name itself.
-pub(super) fn now_of(items: &[MovedItem]) -> Vec<VPath> {
+pub(crate) fn now_of(items: &[MovedItem]) -> Vec<VPath> {
     let given: HashMap<Cow<'_, str>, &VPath> = items
         .iter()
         .map(|item| (path_key(&item.from), &item.to))
@@ -479,6 +578,36 @@ mod tests {
             .collect();
         let renames: Vec<_> = renames.iter().map(|(from, to)| (from, to)).collect();
         Moved::by(&renames, places.iter())
+    }
+
+    /// Most places have to do with one rename alone, and are not looked at again for the others.
+    #[test]
+    fn renames_count_in_their_order_for_every_place() {
+        let renames = [
+            ("a", "b"),
+            ("b/c", "d"),
+            ("e/f", "e/g"),
+            ("e", "h"),
+            ("i", "j"),
+            ("j", "i"),
+            ("k", "l"),
+            ("k", "m"),
+            ("n", "o/p"),
+        ];
+        let places = [
+            "a", "a/x", "a/c", "a/c/x", "b", "b/c", "b/c/x", "d", "e", "e/f", "e/f/x", "e/x", "i",
+            "i/x", "j", "j/x", "k", "k/x", "l", "n", "n/x/y", "o", "o/p", "q",
+        ];
+        let moved = moved(&renames, &places.map(at));
+        for path in places {
+            let place = at(path);
+            let mut now = place.clone();
+            for (from, to) in renames {
+                now = after(&now, &at(from), &at(to)).unwrap_or(now);
+            }
+            let now = (now != place).then_some(&now);
+            assert!(moved.now(&place) == now, "{path}");
+        }
     }
 
     #[test]

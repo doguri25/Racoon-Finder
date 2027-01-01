@@ -27,7 +27,7 @@ use rf_search::{Kinds, Query, Scope, Walked, item_path};
 use rf_vfs::{Change, SortSpec, VisibilityFilter, folder_of_row};
 use serde::{Deserialize, Serialize};
 
-use super::{INLINE_SORT_ROWS, LoadStatus, Row, Tab, merge_changes, put_in_order};
+use super::{INLINE_SORT_ROWS, LoadStatus, Row, Tab, put_in_order};
 use crate::collections;
 use crate::loader::LoadRequest;
 use crate::search::Search;
@@ -272,22 +272,25 @@ pub(crate) fn found_in(rows: &[Row], sort: SortSpec) -> usize {
     }
 }
 
-/// The rows of `all`, in an order by folder, that `shows` finds, those of each folder below its own
-/// row, and how many such heads there are. A folder with nothing to show has none; one whose own row
-/// is not in the list (it came with a job since, or the list is at its most) gets one that tells its
-/// name alone.
-pub(super) fn under_heads(all: &[Row], mut shows: impl FnMut(&Entry) -> bool) -> (Vec<Row>, usize) {
+/// The rows of `all`, in an order by folder, that `shows` finds by their places in it and their entries,
+/// those of each folder below its own row, and how many such heads there are. A folder with nothing to
+/// show has none; one whose own row is not in the list (it came with a job since, or the list is at its
+/// most) gets one that tells its name alone.
+pub(super) fn under_heads(
+    all: &[Row],
+    mut shows: impl FnMut(usize, &Entry) -> bool,
+) -> (Vec<Row>, usize) {
     let mut rows: Vec<Row> = Vec::with_capacity(all.len());
     let mut heads = 0;
     // The last folder's row, and the folder the rows are in now.
     let mut own: Option<&Row> = None;
     let mut folder = OsStr::new("");
-    for row in all {
+    for (at, row) in all.iter().enumerate() {
         if row.kind == EntryKind::Dir {
             own = Some(row);
             continue;
         }
-        if !shows(row) {
+        if !shows(at, row) {
             continue;
         }
         let its = folder_of_row(row);
@@ -383,7 +386,8 @@ impl Tab {
 
     /// Lists what `asked` finds below the tab's folder. The folder is behind the list in the
     /// history; a list that shows already is replaced, and is no place of its own. The filter
-    /// box's text stays for the flat view, whose rows are the folder's too; a search has its own.
+    /// box's text stays for the flat view, whose rows are the folder's too, and so does the filter by what
+    /// the rows wear; a search has its own.
     pub fn show_deep(&mut self, asked: Asked) -> LoadRequest {
         if self.deep.is_none() {
             self.history.visit(self.place());
@@ -413,6 +417,7 @@ impl Tab {
             self.name_pattern.take(),
             self.filter_problem.take(),
         );
+        let worn_filter = std::mem::take(&mut self.worn_filter);
         let request = self.load(TabPlace {
             folder: self.location.clone(),
             asked: Some(asked),
@@ -422,6 +427,7 @@ impl Tab {
         }
         if keeps_filter {
             (self.name_filter, self.name_pattern, self.filter_problem) = filter;
+            self.worn_filter = worn_filter;
         }
         request
     }
@@ -540,20 +546,20 @@ impl Tab {
         self.all = entries;
         self.shown_sort = sort;
         self.ordered = self.requested_known;
+        self.place_by(self.requested_placed.clone());
         let since = if done.is_some() {
             std::mem::take(&mut self.pending)
         } else {
             self.pending.clone()
         };
-        if !since.is_empty() {
-            merge_changes(&mut self.all, since, sort, &self.known);
-        }
+        self.merge(since);
         // The order was changed since the worker began.
-        if sort != self.order() && self.all.len() <= INLINE_SORT_ROWS {
-            self.shown_sort = self.order();
-            self.ordered = self.known.times();
-            put_in_order(&mut self.all, self.shown_sort, &self.known);
+        let is_other = sort != self.order();
+        if is_other && self.all.len() <= INLINE_SORT_ROWS && !self.waits_for_worn() {
+            self.note_order();
+            put_in_order(&mut self.all, self.shown_sort, &self.aside);
         }
+        self.place_arrived();
         self.status = LoadStatus::Ready;
         self.was_listed = true;
         self.refresh_visible();
@@ -603,7 +609,7 @@ impl Tab {
     /// go on top of every list the walk still brings.
     pub(super) fn change_while_walking(&mut self, changes: Vec<Change>) {
         self.pending.extend(changes.iter().cloned());
-        merge_changes(&mut self.all, changes, self.shown_sort, &self.known);
+        self.merge(changes);
         self.refresh_visible();
     }
 

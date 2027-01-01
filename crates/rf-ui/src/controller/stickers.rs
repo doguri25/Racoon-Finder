@@ -2,30 +2,62 @@
 //! read on a worker once the window shows, which does not wait for it: what is done before it has come
 //! waits, and is done to what was read, in its order. They are written a moment after a change, on worker
 //! threads, one at a time, and as the app ends.
+//!
+//! They go with what the jobs of the app do to files, and back as the user asks: module [`turns`].
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use std::{fmt, io};
 
+use rf_core::VPath;
 use slint::TimerMode;
 
-use super::{Controller, spawn_worker};
+use turns::{Followings, Turn};
+
+use super::{Controller, Posted, spawn_worker};
 use crate::config_file::Saver;
+use crate::loader::{LoadEvent, Proved, Snapshot};
+use crate::state::{AppState, WornMenu, is_on};
 use crate::stickers::Stickers;
 use crate::stickers::file::{self, FILE, Loaded, News};
+use crate::stickers::meet::Met;
+use crate::windows::WindowId;
 use crate::{windows, words};
+
+mod turns;
 
 /// How long after the last change they are written.
 const SAVE_DELAY: Duration = Duration::from_secs(1);
 /// How long after the first change that is not written they are at the latest, however many follow.
 const SAVE_AT_MOST: Duration = Duration::from_secs(5);
 
-/// Something done to the labels and tags.
-struct Edit(Box<dyn FnOnce(&mut Stickers) + Send>);
+/// What was known of the labels and tags when a worker was asked about the disks.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Since {
+    /// Their file was read.
+    read: bool,
+    /// How many volumes had been ejected.
+    ejected: usize,
+    /// How many jobs had been followed.
+    followed: usize,
+}
+
+/// Something to be done to the labels and tags, and when the user asked for it.
+struct Edit(SystemTime, Box<dyn FnOnce(&mut Stickers) + Send>);
+
+impl Edit {
+    fn do_to(self, all: &mut Stickers) {
+        let Edit(asked, edit) = self;
+        all.asked_at(Some(asked));
+        edit(all);
+        all.asked_at(None);
+    }
+}
 
 impl fmt::Debug for Edit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -48,8 +80,8 @@ type Late = Arc<Mutex<Waited>>;
 
 #[derive(Debug)]
 enum Waited {
-    /// To be done to what is in the file.
-    Undone(Vec<Edit>),
+    /// To be done to what is in the file, and the jobs to be followed then.
+    Undone(Vec<Edit>, Vec<Turn>),
     /// What there is since it was done: it stays, for a write that failed is tried again.
     Done(Arc<Stickers>),
 }
@@ -70,6 +102,24 @@ pub struct KeptStickers {
     timer: slint::Timer,
     /// Whether the user was told that they could not be written.
     failure_told: Cell<bool>,
+    /// The volumes that were ejected in this run, one after another.
+    ejected: RefCell<Vec<VPath>>,
+    /// What is to be done in its turn.
+    turns: RefCell<VecDeque<Turn>>,
+    /// A worker does the first of them.
+    working: Cell<bool>,
+    /// How often one did it for nothing, since something else was done meanwhile.
+    in_vain: Cell<u8>,
+    /// How many there have been, and how many of these the end has counted as a change.
+    asked: Cell<u64>,
+    counted: Cell<u64>,
+    followed: RefCell<Followings>,
+    /// What is to be looked for once no job runs any more, as it was not where a job was to delete it whose end
+    /// was heard of then.
+    unsure: RefCell<Vec<(Vec<VPath>, SystemTime)>>,
+    /// Hands what a worker found out to the thread of the windows; the tests, which have no event loop, put a
+    /// stand-in here.
+    back: Cell<fn(WindowId, Posted)>,
 }
 
 impl fmt::Debug for KeptStickers {
@@ -93,6 +143,15 @@ impl KeptStickers {
             unsaved_since: Cell::new(None),
             timer: slint::Timer::default(),
             failure_told: Cell::new(false),
+            ejected: RefCell::default(),
+            turns: RefCell::default(),
+            working: Cell::new(false),
+            in_vain: Cell::new(0),
+            asked: Cell::new(0),
+            counted: Cell::new(0),
+            followed: RefCell::default(),
+            unsure: RefCell::default(),
+            back: Cell::new(turns::to_the_windows),
         }
     }
 
@@ -126,15 +185,16 @@ impl KeptStickers {
     ) -> Option<R> {
         let (done, changed) = match &mut *self.held.borrow_mut() {
             Held::Waiting(waiting) => {
-                waiting.push(Edit(Box::new(|all| {
+                let edit = Box::new(|all: &mut Stickers| {
                     edit(all);
-                })));
+                });
+                waiting.push(Edit(SystemTime::now(), edit));
                 return None;
             }
             Held::Read(all) => {
-                let before = all.serial();
+                let before = all.text_serial();
                 let done = edit(Arc::make_mut(all));
-                (done, all.serial() != before)
+                (done, all.text_serial() != before)
             }
             Held::Ended(_) => return None,
         };
@@ -148,19 +208,19 @@ impl KeptStickers {
     pub fn came(self: &Rc<Self>, loaded: Loaded) -> Option<News> {
         let to_repair = loaded.to_repair();
         let mut all = loaded.stickers;
-        let before = all.serial();
+        let before = all.text_serial();
         {
             let mut held = self.held.borrow_mut();
             let Held::Waiting(waiting) = &mut *held else {
                 return None;
             };
-            for Edit(edit) in std::mem::take(waiting) {
-                edit(&mut all);
+            for edit in std::mem::take(waiting) {
+                edit.do_to(&mut all);
             }
             if !loaded.writable {
                 *self.saver.borrow_mut() = Saver::of(FILE, self.dir.clone(), false);
             }
-            let changed = to_repair || all.serial() != before;
+            let changed = to_repair || all.text_serial() != before;
             *held = Held::Read(Arc::new(all));
             if !changed {
                 return loaded.news;
@@ -168,6 +228,63 @@ impl KeptStickers {
         }
         self.changed();
         loaded.news
+    }
+
+    /// What a worker that is asked now knows.
+    pub(super) fn now(&self) -> Since {
+        Since {
+            read: self.is_read(),
+            ejected: self.ejected.borrow().len(),
+            followed: self.followed.borrow().count(),
+        }
+    }
+
+    /// The volumes at `roots` were ejected: what is on them does not show until they are seen again.
+    pub(super) fn disks_gone(self: &Rc<Self>, roots: &[VPath]) {
+        self.ejected.borrow_mut().extend_from_slice(roots);
+        let roots = roots.to_vec();
+        self.change(move |all| {
+            for root in &roots {
+                all.disk_gone(root);
+            }
+        });
+    }
+
+    /// Takes what a worker found out about the disks, which knew `since` as it was asked. It may have seen one
+    /// that was ejected meanwhile, which is not there for all that: another one may be in its place. So may
+    /// another file be where a job has moved one away. While a worker takes the items along with the files of
+    /// a job, it waits.
+    pub(super) fn learned(self: &Rc<Self>, since: Since, proved: Proved) {
+        if self.working.get() {
+            self.turns
+                .borrow_mut()
+                .push_back(Turn::Told { since, proved });
+            return;
+        }
+        let Proved { mut seen, mut met } = proved;
+        seen.retain(|disk| !self.is_ejected(since, &disk.root));
+        let followed = self.followed.borrow();
+        met.retain(|met| {
+            let from = match met {
+                Met::Moved { from, .. } | Met::Respelled { from, .. } => Some(from),
+                Met::Renewed { .. } => None,
+            };
+            let places = std::iter::once(met.path()).chain(from);
+            !self.is_ejected(since, met.path()) && !followed.touched(since.followed, places)
+        });
+        drop(followed);
+        self.change(move |all| {
+            for disk in &seen {
+                all.disk_seen(disk);
+            }
+            all.meet_them(met);
+        });
+    }
+
+    /// Whether `path` was on a volume that was ejected after `since`.
+    fn is_ejected(&self, since: Since, path: &VPath) -> bool {
+        let ejected = self.ejected.borrow();
+        is_on(path, ejected.get(since.ejected..).unwrap_or_default())
     }
 
     /// Notes a change, and plans the save of it.
@@ -224,13 +341,23 @@ impl KeptStickers {
     pub(super) fn end(&self) -> Option<LastStickers> {
         self.timer.stop();
         let mut held = self.held.borrow_mut();
+        let turns: Vec<Turn> = self.turns.borrow().iter().cloned().collect();
         if let Held::Waiting(waiting) = &mut *held {
             let waited = std::mem::take(waiting);
-            if !waited.is_empty() {
+            if !(waited.is_empty() && turns.is_empty()) {
                 // All of it is one change, which the file does not have.
                 self.changes.set(self.changes.get() + 1);
             }
-            *held = Held::Ended(Arc::new(Mutex::new(Waited::Undone(waited))));
+            let waited = Waited::Undone(waited, turns);
+            *held = Held::Ended(Arc::new(Mutex::new(waited)));
+        } else if let Held::Read(all) = &*held
+            && !turns.is_empty()
+        {
+            // A worker is at it, for which nobody waits any more. All of it is one change.
+            if self.counted.replace(self.asked.get()) != self.asked.get() {
+                self.changes.set(self.changes.get() + 1);
+            }
+            return self.unsaved(Made::Behind(Arc::clone(all), turns));
         }
         let Held::Ended(late) = &*held else {
             drop(held);
@@ -267,6 +394,8 @@ fn save_in(since: Instant, now: Instant) -> Duration {
 #[derive(Clone, Debug)]
 enum Made {
     All(Arc<Stickers>),
+    /// These, and what is still to be done to them.
+    Behind(Arc<Stickers>, Vec<Turn>),
     /// The file, which was not read, and what is to be done to it.
     Unread(Late),
 }
@@ -286,6 +415,11 @@ impl LastStickers {
     fn text(&self) -> io::Result<String> {
         match &self.made {
             Made::All(all) => Ok(file::text_to_save(&self.dir, all)),
+            Made::Behind(all, turns) => {
+                let mut all = Stickers::clone(all);
+                turns::do_all(turns, &mut all);
+                Ok(file::text_to_save(&self.dir, &all))
+            }
             Made::Unread(late) => {
                 let all = done_late(&self.dir, late)?;
                 Ok(file::text_to_save(&self.dir, &all))
@@ -306,17 +440,18 @@ impl LastStickers {
 /// or may not be written over: what waited stays undone then, for another try.
 fn done_late(dir: &Path, late: &Late) -> io::Result<Arc<Stickers>> {
     let mut late = late.lock().unwrap_or_else(PoisonError::into_inner);
-    let edits = match &mut *late {
+    let (edits, turns) = match &mut *late {
         Waited::Done(all) => return Ok(Arc::clone(all)),
-        Waited::Undone(edits) => edits,
+        Waited::Undone(edits, turns) => (edits, turns),
     };
     let mut loaded = file::load(dir);
     if !loaded.writable {
         return Err(io::Error::other("the file may not be written over"));
     }
-    for Edit(edit) in std::mem::take(edits) {
-        edit(&mut loaded.stickers);
+    for edit in std::mem::take(edits) {
+        edit.do_to(&mut loaded.stickers);
     }
+    turns::do_all(turns, &mut loaded.stickers);
     let all = Arc::new(loaded.stickers);
     *late = Waited::Done(Arc::clone(&all));
     Ok(all)
@@ -337,6 +472,85 @@ impl Controller {
         if let Some(news) = self.stickers.came(loaded) {
             self.notice(&words::labels_news(&news));
         }
+        self.share_stickers();
+        self.go_on_with_stickers();
+        // The lists that came before them could not ask for what they have.
+        windows::for_each(|c| c.look_up_stickers(None));
+    }
+
+    /// Has the disks asked for the labels and tags of the lists that show already: that of the request
+    /// `generation`, or all of them.
+    fn look_up_stickers(&self, generation: Option<u64>) {
+        let stickers = Snapshot(self.stickers.all());
+        if stickers.0.is_empty() {
+            return;
+        }
+        let lists = self
+            .state
+            .borrow()
+            .as_ref()
+            .map(|state| state.shown_lists(generation));
+        let (id, since) = (self.id, self.stickers.now());
+        let back = self.panel.calls.get().post;
+        for list in lists.unwrap_or_default() {
+            self.loader
+                .meet_again(list, stickers.clone(), move |event| {
+                    back(id, Box::new(move |c| c.list_told(event, since)));
+                });
+        }
+    }
+
+    /// Takes what the worker of a list tells, which knew `since` as it was asked. What it says of the disks is
+    /// of no use once the tab has left the list: another one may be there by now.
+    pub(super) fn list_told(&self, event: LoadEvent, since: Since) {
+        let generation = event.generation();
+        let proved = match event {
+            LoadEvent::Disk { seen, .. } => Proved {
+                seen: vec![*seen],
+                met: Vec::new(),
+            },
+            LoadEvent::Met { met, .. } => Proved {
+                seen: Vec::new(),
+                met,
+            },
+            event => {
+                let came = matches!(event, LoadEvent::Listed { .. });
+                self.loaded(event);
+                if came && !since.read && self.stickers.is_read() {
+                    self.look_up_stickers(Some(generation));
+                }
+                return;
+            }
+        };
+        let state = self.state.borrow();
+        let waits = state
+            .as_ref()
+            .is_some_and(|state| state.has_list(generation));
+        drop(state);
+        if waits {
+            self.stickers.learned(since, proved);
+            self.share_stickers();
+        }
+    }
+
+    /// What the filter box's menu has about labels and tags ([`AppState::worn_menu`]).
+    pub(super) fn worn_menu(&self) -> WornMenu {
+        let state = self.state.borrow();
+        state.as_ref().map(AppState::worn_menu).unwrap_or_default()
+    }
+
+    /// Has a worker find out which disks the items at `paths` are on, which were just given a label or a tag,
+    /// and what tells them from others: they have it in every list already.
+    pub fn prove_stickers(&self, paths: Vec<VPath>) {
+        let (id, since, back) = (self.id, self.stickers.now(), self.stickers.back.get());
+        let stickers = Snapshot(self.stickers.all());
+        self.loader.prove(paths, stickers, move |proved| {
+            let taken: Posted = Box::new(move |c| {
+                c.stickers.learned(since, proved);
+                c.share_stickers();
+            });
+            back(id, taken);
+        });
     }
 
     /// A save of the labels and tags failed: a notice says so, the first time.
@@ -349,10 +563,19 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
-    use rf_core::VPath;
+    use rf_core::{Entry, EntryKind, FileId};
+    use slint::Model as _;
 
+    use super::super::testkit::Bench;
+    use super::super::{Posted, WindowCalls};
     use super::*;
-    use crate::stickers::{Change, Changed, Label, LabelChange, Targets};
+    use crate::pane::LoadStatus;
+    use crate::state::LEFT;
+    use crate::stickers::disks::DiskSeen;
+    use crate::stickers::file::to_text;
+    use crate::stickers::meet::Met;
+    use crate::stickers::tests::{at, give, items, label_at, whole};
+    use crate::stickers::{Change, Changed, Label, LabelChange, Proof, Targets};
 
     const WAIT: Duration = Duration::from_secs(20);
 
@@ -552,6 +775,273 @@ mod tests {
         assert!(kept.timer.running());
         kept.end().expect("it is to be written").save_within(WAIT);
         assert_eq!(in_file(dir.path()), [1, 0, 0]);
+    }
+
+    /// The disk `id` is at `root`, and no more is known of it.
+    fn disk(id: &str, root: &str) -> Proved {
+        Proved {
+            seen: vec![DiskSeen::new(Some(id.to_owned()), at(root), true)],
+            met: Vec::new(),
+        }
+    }
+
+    /// The labels of an earlier run: a red file on the disk `one` at `e`, and one on `two` at `f`.
+    fn of_two_disks() -> Stickers {
+        let mut all = Stickers::default();
+        for (id, root) in [("one", "e"), ("two", "f")] {
+            all.disk_seen(&disk(id, root).seen[0]);
+            all.change(&items(root, &["a.txt"]), &give(Label::Red));
+        }
+        whole(&to_text(&all))
+    }
+
+    fn shows(kept: &KeptStickers) -> [bool; 2] {
+        let all = kept.all();
+        ["e/a.txt", "f/a.txt"].map(|path| label_at(&all, path).is_some())
+    }
+
+    #[test]
+    fn a_disk_that_is_seen_is_nothing_to_write() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let kept = Rc::new(KeptStickers::new(dir.path().to_owned()));
+        // It answers before the file is read.
+        kept.learned(kept.now(), disk("one", "e"));
+        let loaded = Loaded {
+            stickers: of_two_disks(),
+            writable: true,
+            ..Loaded::default()
+        };
+        assert_eq!(kept.came(loaded), None);
+        assert_eq!(shows(&kept), [true, false]);
+        kept.learned(kept.now(), disk("two", "f"));
+        assert_eq!(shows(&kept), [true, true]);
+        kept.disks_gone(&[at("e")]);
+        assert_eq!(shows(&kept), [false, true]);
+        assert!(!kept.timer.running() && kept.last().is_none());
+    }
+
+    /// The worker may have asked the disk just before it went.
+    #[test]
+    fn what_was_asked_before_an_eject_does_not_bring_the_disk_back() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let kept = Rc::new(KeptStickers::empty(dir.path().to_owned(), false));
+        kept.change(|all| *all = of_two_disks());
+        let before = kept.now();
+        kept.disks_gone(&[at("e")]);
+        for (id, root) in [("one", "e"), ("two", "f")] {
+            kept.learned(before, disk(id, root));
+        }
+        assert_eq!(shows(&kept), [false, true]);
+        // It is put in again.
+        kept.learned(kept.now(), disk("one", "e"));
+        assert_eq!(shows(&kept), [true, true]);
+        // What was seen of its items may be of the one before it; of the other disk it is as good as ever.
+        let met = |root: &str| Proved {
+            met: vec![Met::Renewed {
+                path: at(&format!("{root}/a.txt")),
+                proof: Proof {
+                    file: Some(FileId(7)),
+                    made: None,
+                },
+                as_of: None,
+            }],
+            ..Proved::default()
+        };
+        let text = to_text(&kept.all());
+        kept.learned(before, met("e"));
+        assert!(to_text(&kept.all()) == text, "an item of the ejected disk");
+        kept.learned(before, met("f"));
+        assert!(to_text(&kept.all()) != text, "an item of the other");
+    }
+
+    #[test]
+    fn what_comes_for_a_list_that_is_no_more_is_dropped() {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let bench = Bench::new(dir.path(), dir.path(), dir.path(), &[], (1280.0, 800.0));
+        let c = bench.controller();
+        c.stickers.change(|all| *all = of_two_disks());
+        let generation = || {
+            let state = c.state.borrow();
+            state.as_ref().expect("a state").tab(LEFT).generation()
+        };
+        let told = |generation, id, root| {
+            let seen = disk(id, root).seen.remove(0);
+            let seen = Box::new(seen);
+            c.list_told(LoadEvent::Disk { generation, seen }, c.stickers.now());
+        };
+        let old = generation();
+        told(old, "one", "e");
+        assert_eq!(shows(&c.stickers), [true, false]);
+        // The tab lists its folder again.
+        c.update(|state| {
+            state.loaded(LoadEvent::Rescan { generation: old });
+            Vec::new()
+        });
+        assert_ne!(generation(), old);
+        told(old, "two", "f");
+        assert_eq!(shows(&c.stickers), [true, false]);
+        told(generation(), "two", "f");
+        assert_eq!(shows(&c.stickers), [true, true]);
+        bench.finish();
+    }
+
+    /// What the workers of the next test hand to the thread of the windows.
+    static HANDED: Mutex<Vec<Posted>> = Mutex::new(Vec::new());
+
+    /// The file of the labels may be read after the first lists came, and while another is on its way.
+    #[test]
+    fn labels_read_after_a_list_show_in_it() {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let rows = vec![Entry::new("a.txt", EntryKind::File)];
+        let bench = Bench::new(dir.path(), dir.path(), dir.path(), &rows, (1280.0, 800.0));
+        let c = bench.controller();
+        c.panel.calls.set(WindowCalls {
+            post: |_, work| HANDED.lock().expect("no test panicked").push(work),
+            ..c.panel.calls.get()
+        });
+        let folder = VPath::local(dir.path()).expect("local");
+        let path = folder.join("a.txt").expect("a name");
+        // Given just before the last run ended: it is on whatever disk the folder turns out to be on.
+        let in_file = || {
+            let mut all = Stickers::default();
+            let targets = [Targets {
+                folder: folder.clone(),
+                names: vec![("a.txt".into(), false)],
+            }];
+            all.change(&targets, &give(Label::Red));
+            whole(&to_text(&all))
+        };
+        let shows = || c.stickers.all().at(&path).is_some();
+        let comes_to_show = |what: &str| {
+            let asked = Instant::now();
+            while !shows() {
+                assert!(asked.elapsed() < WAIT, "{what}");
+                let handed = std::mem::take(&mut *HANDED.lock().expect("no test panicked"));
+                for work in handed {
+                    work(c);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+
+        *c.stickers.held.borrow_mut() = Held::Waiting(Vec::new());
+        c.stickers_came(Loaded {
+            stickers: in_file(),
+            ..Loaded::default()
+        });
+        assert!(!shows(), "its disk was not asked yet");
+        comes_to_show("the lists that show are looked at");
+
+        // All that is still to come of those lists is of a disk that has gone.
+        let top = dir.path().ancestors().last().expect("a root");
+        c.stickers.disks_gone(&[VPath::local(top).expect("local")]);
+        let again = in_file();
+        c.stickers.change(move |all| *all = again);
+        let generation = || {
+            let state = c.state.borrow();
+            state.as_ref().expect("a state").tab(LEFT).generation()
+        };
+        let old = generation();
+        c.update(|state| {
+            state.loaded(LoadEvent::Rescan { generation: old });
+            Vec::new()
+        });
+        let since = Since {
+            read: false,
+            ..c.stickers.now()
+        };
+        let listed = LoadEvent::Listed {
+            generation: generation(),
+            entries: rows,
+        };
+        c.list_told(listed, since);
+        assert!(!shows());
+        comes_to_show("a list that was asked for before the file is looked at as it comes");
+        bench.finish();
+    }
+
+    /// A row shows its label from the moment its disk is seen until it has gone, and goes from under a filter
+    /// then.
+    #[test]
+    fn rows_show_the_labels_of_the_disks_that_are_there() {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let rows = vec![
+            Entry::new("a.txt", EntryKind::File),
+            Entry::new("b.txt", EntryKind::File),
+        ];
+        let bench = Bench::new(dir.path(), dir.path(), dir.path(), &rows, (1280.0, 800.0));
+        let c = bench.controller();
+        let root = VPath::local(dir.path()).expect("local");
+        let targets = [Targets {
+            folder: root.clone(),
+            names: vec![("a.txt".into(), false)],
+        }];
+        let here = Proved {
+            seen: vec![DiskSeen::new(Some("one".to_owned()), root.clone(), true)],
+            met: Vec::new(),
+        };
+        let mut all = Stickers::default();
+        all.disk_seen(&here.seen[0]);
+        all.change(&targets, &give(Label::Red));
+        let all = whole(&to_text(&all));
+        c.stickers.change(|held| *held = all);
+        c.share_stickers();
+        let shown = || -> Vec<(String, String)> {
+            let rows = bench.window.get_left_pane().rows;
+            rows.iter()
+                .map(|row| (row.name.into(), row.label_name.into()))
+                .collect()
+        };
+        let row = |name: &str, label: &str| (name.to_owned(), label.to_owned());
+        assert_eq!(shown(), [row("a.txt", ""), row("b.txt", "")]);
+
+        c.stickers.learned(c.stickers.now(), here);
+        c.share_stickers();
+        assert_eq!(shown(), [row("a.txt", "빨강"), row("b.txt", "")]);
+        assert!(c.place_command("filter-worn:label:red"));
+        assert_eq!(shown(), [row("a.txt", "빨강")]);
+        assert_eq!(bench.window.get_filter_chips().row_count(), 1);
+
+        c.stickers.disks_gone(&[root]);
+        c.share_stickers();
+        assert_eq!(shown(), []);
+        bench.window.invoke_filter_cleared();
+        assert_eq!(shown(), [row("a.txt", ""), row("b.txt", "")]);
+        assert_eq!(bench.window.get_filter_chips().row_count(), 0);
+        bench.finish();
+    }
+
+    /// Only a list that is there is looked at once the file is read: one that is asked for again is when it
+    /// comes.
+    #[test]
+    fn a_list_that_is_on_its_way_does_not_show() {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let bench = Bench::new(dir.path(), dir.path(), dir.path(), &[], (1280.0, 800.0));
+        let c = bench.controller();
+        let lists = || {
+            let state = c.state.borrow();
+            let lists = state.as_ref().expect("a state").shown_lists(None);
+            let lists = lists.into_iter().map(|list| (list.generation, list.path));
+            lists.collect::<Vec<_>>()
+        };
+        let both = lists();
+        let here = VPath::local(dir.path()).expect("local");
+        assert_eq!(both.len(), 2);
+        assert!(both.iter().all(|(_, path)| *path == here));
+        // One is asked for again, and has not come.
+        c.update(|state| {
+            state.loaded(LoadEvent::Rescan {
+                generation: both[0].0,
+            });
+            assert_eq!(state.tab(LEFT).status(), LoadStatus::Loading);
+            Vec::new()
+        });
+        assert_eq!(lists(), both[1..]);
+        bench.finish();
     }
 
     #[test]

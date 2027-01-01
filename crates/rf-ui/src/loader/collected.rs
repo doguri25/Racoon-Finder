@@ -9,14 +9,16 @@
 //!
 //! A question to such a drive cannot be taken back, so its threads stay until it answers, also when the
 //! tab has left. However often a list asks again, no more threads wait for one drive than
-//! [`ASK_ONE_DRIVE`] ([`Asking`]).
+//! [`ASK_ONE_DRIVE`] ([`Asking`]). What the labels and tags have to know of the drives is asked by the same
+//! threads ([`super::disks`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
+use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use rf_core::{Entry, EntryKind, ErrorKind, Missing, VPath};
@@ -126,7 +128,7 @@ pub(super) fn to_keep(vfs: &Vfs, asking: &Asking, paths: &[VPath]) -> (Vec<Kept>
 /// What tells the drive of `path` from others by the path alone, without a look at a disk that may not
 /// answer: the drive or the share on Windows, and the folder that drives are usually mounted on
 /// elsewhere; empty for the disk of the system there.
-fn drive_of(path: &Path) -> PathBuf {
+pub(super) fn drive_of(path: &Path) -> PathBuf {
     let parts: Vec<&OsStr> = path
         .components()
         .filter_map(|part| match part {
@@ -158,24 +160,88 @@ fn root_of(path: &Path) -> PathBuf {
     }
 }
 
-/// How many threads ask each drive now, for all the lists of a [`super::Loader`].
-#[derive(Clone, Debug, Default)]
-pub(super) struct Asking(Arc<Mutex<HashMap<PathBuf, usize>>>);
+/// Something to ask a drive.
+pub(super) type Question = Box<dyn FnOnce() + Send>;
+
+/// How many threads ask each drive now, for all the lists of a [`super::Loader`], and what waits for one of
+/// them.
+#[derive(Clone, Default)]
+pub(super) struct Asking(Arc<Mutex<HashMap<PathBuf, Drive>>>);
+
+#[derive(Default)]
+struct Drive {
+    threads: usize,
+    waiting: VecDeque<Question>,
+}
+
+impl fmt::Debug for Asking {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Asking")
+            .field("drives", &self.drives().len())
+            .finish()
+    }
+}
 
 impl Asking {
+    fn drives(&self) -> MutexGuard<'_, HashMap<PathBuf, Drive>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Leave for one more thread to ask `drive`, for as long as it is held; `None` while the drive has
     /// as many as it may have.
     fn one_more(&self, drive: &Path) -> Option<Turn> {
-        let mut threads = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let asking = threads.entry(drive.to_path_buf()).or_default();
-        if *asking >= ASK_ONE_DRIVE {
+        let mut drives = self.drives();
+        let asked = drives.entry(drive.to_path_buf()).or_default();
+        self.turn_at(drive, asked)
+    }
+
+    fn turn_at(&self, drive: &Path, asked: &mut Drive) -> Option<Turn> {
+        if asked.threads >= ASK_ONE_DRIVE {
             return None;
         }
-        *asking += 1;
+        asked.threads += 1;
         Some(Turn {
             asking: self.clone(),
             drive: drive.to_path_buf(),
         })
+    }
+
+    /// Has a thread put `question` to `drive` as soon as the drive takes one more, and returns at once. A
+    /// drive that does not answer leaves it waiting, without a thread of its own.
+    pub(super) fn soon(&self, drive: &Path, question: Question) {
+        let mut drives = self.drives();
+        let asked = drives.entry(drive.to_path_buf()).or_default();
+        asked.waiting.push_back(question);
+        drop(drives);
+        self.go_on(drive);
+    }
+
+    /// Starts a thread for what waits for `drive`, when there is anything and the drive takes one more.
+    fn go_on(&self, drive: &Path) {
+        let mut drives = self.drives();
+        let Some(asked) = drives.get_mut(drive) else {
+            return;
+        };
+        if asked.waiting.is_empty() {
+            return;
+        }
+        let Some(turn) = self.turn_at(drive, asked) else {
+            return;
+        };
+        let first = asked.waiting.pop_front();
+        drop(drives);
+        let asks = move || {
+            let mut question = first;
+            while let Some(ask) = question {
+                ask();
+                question = turn.next();
+            }
+        };
+        // Without a thread it is not asked: who waits for it goes without the answer. It was taken from
+        // those that wait, so that the turn, which goes too, does not try the same again for ever.
+        let _ = std::thread::Builder::new()
+            .name("rf-ui-disks".into())
+            .spawn(asks);
     }
 }
 
@@ -185,15 +251,26 @@ struct Turn {
     drive: PathBuf,
 }
 
+impl Turn {
+    /// What waits for the drive the longest.
+    fn next(&self) -> Option<Question> {
+        let mut drives = self.asking.drives();
+        drives.get_mut(&self.drive)?.waiting.pop_front()
+    }
+}
+
 impl Drop for Turn {
     fn drop(&mut self) {
-        let mut threads = self.asking.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(asking) = threads.get_mut(&self.drive) {
-            *asking -= 1;
-            if *asking == 0 {
-                threads.remove(&self.drive);
+        let mut drives = self.asking.drives();
+        if let Some(asked) = drives.get_mut(&self.drive) {
+            asked.threads -= 1;
+            if asked.threads == 0 && asked.waiting.is_empty() {
+                drives.remove(&self.drive);
             }
         }
+        drop(drives);
+        // Something may have come since this thread looked.
+        self.asking.go_on(&self.drive);
     }
 }
 
@@ -352,7 +429,8 @@ impl Worker {
             .zip(items.list())
             .map(|(known, item)| known.unwrap_or_else(|| row_of(item)))
             .collect();
-        put_in_order(&mut entries, request.sort, &request.known);
+        let sort = request.sort;
+        put_in_order(&mut entries, sort, &request.aside_for(sort));
         emit(
             &self.shared,
             LoadEvent::Listed {
@@ -360,6 +438,8 @@ impl Worker {
                 entries,
             },
         );
+        let places = items.list().iter().map(|item| &item.path);
+        self.look(generation).at_items(places, &request.stickers);
         while left > 0 && !self.cancel.is_cancelled() {
             questions.go_on();
             let first = match told.recv_timeout(TICK) {
@@ -399,8 +479,8 @@ mod tests {
 
     use super::*;
     use crate::collections::collection_path;
-    use crate::facts::Known;
-    use crate::loader::{LoadTicket, Loader};
+    use crate::loader::{LoadTicket, Loader, Snapshot};
+    use crate::pane::Aside;
 
     /// How long a test waits for what should come.
     const WAIT: Duration = Duration::from_secs(20);
@@ -536,8 +616,9 @@ mod tests {
             path: collection_path("모음"),
             sort: SortSpec::default(),
             deep: None,
-            known: Known::default(),
+            aside: Aside::default(),
             kept: Some(Arc::new(items.into_iter().collect())),
+            stickers: Snapshot::default(),
         };
         let ticket = loader.request(request, move |event| {
             // The test may have stopped listening.
@@ -669,6 +750,52 @@ mod tests {
         }
         // The first one was asked for, and the folder above it to tell why it is not there.
         assert!(disks.asked() <= 2, "{} questions", disks.asked());
+    }
+
+    /// What is asked of it meanwhile waits, without a thread of its own, and is not lost.
+    #[test]
+    fn a_drive_that_does_not_answer_gets_no_more_threads() {
+        let asking = Asking::default();
+        let (drive, other) = (Path::new("one"), Path::new("other"));
+        let (begin, begun) = mpsc::channel();
+        let (answer, answers) = mpsc::channel::<()>();
+        let answers = Arc::new(Mutex::new(answers));
+        let count = ASK_ONE_DRIVE + 3;
+        for number in 0..count {
+            let (begin, answers) = (begin.clone(), Arc::clone(&answers));
+            asking.soon(
+                drive,
+                Box::new(move || {
+                    let _ = begin.send(number);
+                    let _ = answers.lock().expect("alone").recv_timeout(WAIT);
+                }),
+            );
+        }
+        let next = || begun.recv_timeout(WAIT).expect("it is asked");
+        let mut asked: Vec<usize> = (0..ASK_ONE_DRIVE).map(|_| next()).collect();
+        assert!(begun.recv_timeout(QUIET).is_err(), "no more wait for it");
+        assert!(asking.one_more(drive).is_none());
+        // Another drive is asked all the same.
+        let begin = begin.clone();
+        asking.soon(
+            other,
+            Box::new(move || {
+                let _ = begin.send(count);
+            }),
+        );
+        assert_eq!(next(), count);
+
+        for _ in 0..count {
+            answer.send(()).expect("the drive waits");
+        }
+        asked.extend((ASK_ONE_DRIVE..count).map(|_| next()));
+        asked.sort_unstable();
+        assert_eq!(asked, (0..count).collect::<Vec<_>>());
+        let asked = Instant::now();
+        while !asking.drives().is_empty() {
+            assert!(asked.elapsed() < WAIT, "the threads end");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]

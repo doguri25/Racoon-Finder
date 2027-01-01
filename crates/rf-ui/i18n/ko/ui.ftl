@@ -21,6 +21,8 @@ filter-menu-name = 거르는 방식
 filter-wildcards = 와일드카드 (*, ?)
 filter-text = 글자 그대로
 filter-regex = 정규식
+filter-worn = 라벨·태그로 거르기
+filter-worn-any = 라벨이나 태그가 있는 것 모두
 # 찾기 창을 연다 (FIND-02): 거르기 칸의 메뉴, 폴더의 메뉴.
 command-search = 하위 폴더에서 찾기…
 
@@ -36,6 +38,9 @@ command-compose-names = 풀어진 이름 합치기…
 command-compare = 두 폴더 비교…
 command-dups = 중복 파일 찾기…
 command-undo = 되돌리기
+# 마지막으로 한 일이 라벨이나 태그를 바꾼 것일 때의 말.
+command-undo-label = 라벨 되돌리기
+command-undo-tags = 태그 되돌리기
 command-redo = 다시 실행
 command-cut = 잘라내기
 command-copy = 복사
@@ -166,6 +171,8 @@ column-length = 재생 시간
 column-artist = 가수
 column-album = 앨범
 column-pages = PDF 쪽수
+column-label = 라벨
+column-tags = 태그
 
 ## 보기 메뉴
 

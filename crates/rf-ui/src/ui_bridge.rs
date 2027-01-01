@@ -54,7 +54,7 @@ use crate::light::hue::Hue;
 use crate::marks::{Rows, ShownLines, Tones};
 use crate::own_theme;
 use crate::pack::{PackDraft, PackField, Split};
-use crate::pane::{Asked, Deep, Flat, LoadStatus, Pane, Row, Tab, TabPlace, ancestors};
+use crate::pane::{Asked, Deep, Flat, LoadStatus, Pane, Row, Tab, TabPlace, Worn, ancestors};
 use crate::pick::{POLICIES, PickPurpose, PickRequest, Picker, overwrites, validate};
 use crate::places::{Place, PlaceKind, recent_slot};
 use crate::preview::{DocumentPreview, Drawer, FontPreview, PreviewContent};
@@ -66,6 +66,7 @@ use crate::state::drop_rule::DropChoice;
 use crate::state::{
     AppState, Column, Completion, DropSpot, HistoryView, LEFT, LinkFacts, MenuFacts, Names,
     PLAYER_STEP, PathForm, PlayerShown, PreviewShown, RIGHT, RecentAt, SelectState, ViewMode,
+    WornChip,
 };
 use crate::theme::{self, Colors, Fonts, IconStyle, LightTokens, Rgba, Sizes, Tokens};
 use crate::tree::{NodeId, Tree, TreeRowData};
@@ -74,12 +75,12 @@ use crate::words;
 use crate::{
     ColumnView, CompareKeys, CompareWindow, ConfirmView, ConflictView, ConvertView, Crumb,
     DialogKind, DragPointer, DropAt, DropPlace, DupsKeys, DupsWindow, ErrorView, FactRow, FileRow,
-    FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, ItemMenu, JobGraph, JobRowView,
-    JobTray, JobWindow, LinkEntry, MainWindow, MessageView, NameView, NoticeWindow, PackView,
-    PaneView, PasswordView, PatternView, PdfKeys, PdfWindow, PhotoKeys, PhotoWindow, PickTarget,
-    PickView, PlaceFit, PlayerView, PreflightView, PreviewKind, PreviewView, PropertiesView,
-    RecentRowView, RecoveryView, RowKind, SearchView, SectionHead, Shortcuts, TabItem, TextKeys,
-    TextWindow, Theme, Tr, TrashView, TreeRow, VisitEntry,
+    FilterChip, FolderMenuRow, FolderMenuView, HashRowView, HistoryRowView, ItemMenu, JobGraph,
+    JobRowView, JobTray, JobWindow, LinkEntry, MainWindow, MessageView, NameView, NoticeWindow,
+    PackView, PaneView, PasswordView, PatternView, PdfKeys, PdfWindow, PhotoKeys, PhotoWindow,
+    PickTarget, PickView, PlaceFit, PlayerView, PreflightView, PreviewKind, PreviewView,
+    PropertiesView, RecentRowView, RecoveryView, RowKind, SearchView, SectionHead, Shortcuts,
+    TabItem, TextKeys, TextWindow, Theme, Tr, TrashView, TreeRow, VisitEntry,
 };
 
 /// What separates the parts of a pane's status line in `PaneView.status`:
@@ -288,6 +289,7 @@ impl PaneModels {
         }
         self.rows.set_by_folder(tab.by_folder());
         self.rows.know(tab.known(), tab.tagged());
+        self.rows.wear(tab.worn());
         self.rows.sync_look(tab);
         self.rows.tell_known();
         self.sync_tabs(pane);
@@ -541,6 +543,9 @@ pub struct FileRows {
     /// What is known of what is in the files, and of the tags of the items.
     known: Told,
     tagged: Told,
+    /// What the rows wear, and what they wore as the list was told of it last.
+    worn: RefCell<Worn>,
+    worn_told: RefCell<Worn>,
     /// The system's icons, which all lists share, and the side of those this one shows, in pixels of
     /// the screen ([`FileRows::set_icons`], [`FileRows::fit_icons`]).
     icons: RefCell<Rc<IconShelf>>,
@@ -683,6 +688,8 @@ impl Default for FileRows {
             drives: RefCell::new(HashMap::new()),
             known: Told::default(),
             tagged: Told::default(),
+            worn: RefCell::default(),
+            worn_told: RefCell::default(),
             icons: RefCell::default(),
             icon_size: Cell::new(0),
             icon_scale: Cell::new(1.0),
@@ -948,15 +955,28 @@ impl FileRows {
         self.tagged.follow(tagged);
     }
 
-    /// Tells the list of the rows on screen of which something was learned since the last call.
+    /// From now on the rows wear `worn`, of which [`FileRows::tell_known`] tells the list too.
+    pub fn wear(&self, worn: &Worn) {
+        if *self.worn.borrow() != *worn {
+            *self.worn.borrow_mut() = worn.clone();
+        }
+    }
+
+    /// Tells the list of the rows on screen of which something was learned since the last call, or that wear
+    /// something else.
     pub fn tell_known(&self) {
         let (known, tagged) = (self.known.newer(), self.tagged.newer());
-        if known.is_none() && tagged.is_none() {
+        let worn = self.worn.borrow().clone();
+        let wore = self.worn_told.replace(worn.clone());
+        let is_worn_anew = wore != worn;
+        if known.is_none() && tagged.is_none() && !is_worn_anew {
             return;
         }
         self.tell_near(|entry| {
             known.as_ref().is_some_and(|is_new| is_new(entry))
                 || tagged.as_ref().is_some_and(|is_new| is_new(entry))
+                // What a label is called may have changed too.
+                || is_worn_anew && (worn.of(entry).is_some() || wore.of(entry).is_some())
         });
     }
 
@@ -1049,6 +1069,18 @@ impl FileRows {
         row.pages = text(facts.pages.map(words::page_count));
     }
 
+    /// Writes into `row`, that of `entry`, what it wears.
+    fn tell_worn(&self, row: &mut FileRow, entry: &Entry) {
+        let worn = self.worn.borrow();
+        let Some(sticker) = worn.of(entry) else {
+            return;
+        };
+        if let Some(label) = sticker.label {
+            row.label_name = words::label_name(label, worn.label_name(label)).into();
+        }
+        row.tag_names = sticker.tags_text().into();
+    }
+
     /// Writes into `row`, that of `entry`, the tags that Finder gave it.
     fn tell_tags(&self, row: &mut FileRow, entry: &Entry) {
         if let Some(known) = self.tagged.known.borrow().last(entry)
@@ -1081,6 +1113,7 @@ impl FileRows {
                 let mut row = file_row(&shown.entry, shown.selected, &tz, self.extensions.get());
                 row.path = self.folder_of(&shown.entry);
                 self.tell_facts(&mut row, &shown.entry);
+                self.tell_worn(&mut row, &shown.entry);
                 cell_text(&row, column)
             })
             .collect();
@@ -1133,6 +1166,8 @@ fn cell_text(row: &FileRow, column: Column) -> String {
         Column::Artist => &row.artist,
         Column::Album => &row.album,
         Column::Pages => &row.pages,
+        Column::Label => &row.label_name,
+        Column::Tags => &row.tag_names,
     }
     .to_string()
 }
@@ -1166,6 +1201,7 @@ impl Model for FileRows {
             }
         }
         self.tell_facts(&mut file, &shown.entry);
+        self.tell_worn(&mut file, &shown.entry);
         self.tell_tags(&mut file, &shown.entry);
         if let Some((info, fill)) = self.drives.borrow().get(&shown.entry.name) {
             file.kind = SharedString::new();
@@ -1774,6 +1810,9 @@ pub fn file_row(entry: &Entry, selected: bool, tz: &TimeZone, show_extensions: b
         artist: SharedString::new(),
         album: SharedString::new(),
         pages: SharedString::new(),
+        // The label and the tags, which the list knows ([`FileRows::wear`]).
+        label_name: SharedString::new(),
+        tag_names: SharedString::new(),
         kind: kind_label(entry).into(),
         extension: file_extension(entry)
             .map(|ext| ext.to_string_lossy().to_lowercase())
@@ -1800,7 +1839,7 @@ pub fn file_row(entry: &Entry, selected: bool, tz: &TimeZone, show_extensions: b
             Some(Cloud::Local) => 2,
             Some(Cloud::Kept) => 3,
         },
-        // The tags, which the list knows too.
+        // Finder's tags, which the list knows too.
         dots: 0,
         tags: SharedString::new(),
         thumb: slint::Image::default(),
@@ -1901,6 +1940,19 @@ fn thumb_size_number(mode: ViewMode) -> i32 {
     mode.thumb_size()
         .and_then(|size| i32::try_from(size).ok())
         .unwrap_or(0)
+}
+
+/// The chips beside the filter box are `chips` now: `window` is told when they are others.
+pub fn show_chips(window: &MainWindow, chips: Vec<WornChip>) {
+    let chips = chips.into_iter().map(|chip| FilterChip {
+        text: chip.text.into(),
+        says: chip.says.into(),
+        drops: chip.drops.into(),
+    });
+    let chips: Vec<FilterChip> = chips.collect();
+    if !window.get_filter_chips().iter().eq(chips.iter().cloned()) {
+        window.set_filter_chips(ModelRc::new(VecModel::from(chips)));
+    }
 }
 
 /// The number of the column of the file list that sorts by `key` ([`Column::number`]: 0 name,
@@ -4734,6 +4786,84 @@ mod tests {
     }
 
     #[test]
+    fn only_rows_that_wear_something_else_are_told() {
+        use crate::stickers::tests::{add, at, give, items, seen};
+        use crate::stickers::{Change, Label, LabelChange, Stickers};
+
+        let (mut pane, request) = Pane::new(at("a"), VisibilityFilter::default());
+        pane.handle(LoadEvent::Listed {
+            generation: request.generation,
+            entries: ["a", "b", "c"]
+                .map(|name| entry(name, EntryKind::File, 1))
+                .into(),
+        });
+        let models = PaneModels::default();
+        models.view(&pane, true);
+        // The list reads back each row that it is told of.
+        let told = Rc::new(RefCell::new(Vec::<String>::new()));
+        let record = Rc::clone(&told);
+        let list = slint::FilterModel::new(Rc::clone(&models.rows), move |row: &FileRow| {
+            record.borrow_mut().push(row.name.to_string());
+            true
+        });
+        assert_eq!(list.row_count(), 3);
+        told.borrow_mut().clear();
+        let mut all = Stickers::default();
+        let mut shows = |change: &mut dyn FnMut(&mut Stickers)| {
+            change(&mut all);
+            let now = Arc::new(seen(all.clone()));
+            pane.tabs_mut()[0].dress(&now, None);
+            models.view(&pane, true);
+            let rows = list.iter();
+            let rows: Vec<String> = rows
+                .map(|row| format!("{}/{}", row.label_name, row.tag_names))
+                .collect();
+            (std::mem::take(&mut *told.borrow_mut()), rows)
+        };
+        let says = |told: &[&str], rows: [&str; 3]| {
+            let text = |list: &[&str]| -> Vec<String> {
+                list.iter().map(|&text| text.to_owned()).collect()
+            };
+            (text(told), text(&rows))
+        };
+        let (none, rows) = shows(&mut |_| {});
+        assert_eq!((none, rows), says(&[], ["/", "/", "/"]));
+        let given = shows(&mut |all| {
+            all.change(&items("a", &["b"]), &give(Label::Red));
+        });
+        assert_eq!(given, says(&["b"], ["/", "빨강/", "/"]));
+        let tagged = shows(&mut |all| {
+            all.change(&items("a", &["c"]), &add(&["여행", "일"]));
+        });
+        assert_eq!(tagged.1, says(&[], ["/", "빨강/", "/여행, 일"]).1);
+        assert!(!tagged.0.contains(&"a".to_owned()), "{:?}", tagged.0);
+        // Something of another folder is no news.
+        let other = shows(&mut |all| {
+            all.change(&items("b", &["a"]), &give(Label::Red));
+        });
+        assert_eq!(other.0, [""; 0]);
+        // What a label is called shows too.
+        let named = shows(&mut |all| {
+            let mut names = [const { None }; 7];
+            names[0] = Some("중요".to_owned());
+            all.name_labels(names);
+        });
+        assert_eq!(named.1[1], "중요/");
+        let taken = shows(&mut |all| {
+            let change = Change {
+                label: LabelChange::TakeOff,
+                ..Change::default()
+            };
+            all.change(&items("a", &["b"]), &change);
+        });
+        assert!(taken.0.contains(&"b".to_owned()));
+        assert_eq!(taken.1[1], "/");
+        // The widths that the heads fit to know the words too.
+        let texts = models.rows.texts(Column::Tags, 0, 3);
+        assert!(texts.lines().any(|line| line == "여행, 일"), "{texts:?}");
+    }
+
+    #[test]
     fn file_rows_dim_the_items_cut_by_name() {
         let model = FileRows::default();
         let selection = Selection::default();
@@ -5552,6 +5682,8 @@ mod tests {
             SortKey::Artist,
             SortKey::Album,
             SortKey::Pages,
+            SortKey::Label,
+            SortKey::Tags,
         ] {
             assert_eq!(sort_key(sort_column(key)), Some(key));
         }
@@ -5567,7 +5699,10 @@ mod tests {
         // What is in the files.
         assert_eq!(sort_key(11), Some(SortKey::Dimensions));
         assert_eq!(sort_key(16), Some(SortKey::Pages));
-        assert_eq!(sort_key(17), None);
+        // What the items wear.
+        assert_eq!(sort_key(17), Some(SortKey::Label));
+        assert_eq!(sort_key(18), Some(SortKey::Tags));
+        assert_eq!(sort_key(19), None);
         assert_eq!(sort_key(-1), None);
     }
 

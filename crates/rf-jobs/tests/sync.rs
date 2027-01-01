@@ -801,7 +801,13 @@ fn an_undo_that_was_cut_off_goes_on() {
             let report = run_with_trash(&f, &JobSpec::Undo(step.clone()));
             let failures = &report.failures;
             assert_eq!(report.outcome, Outcome::Completed, "{undone}: {failures:?}");
+            assert_eq!(report.done_before, [], "{undone}");
         }
+        let back = steps.iter().rev().take(undone).flat_map(|step| match step {
+            UndoRecord::Trashed { items } => items.as_slice(),
+            _ => &[],
+        });
+        let mut back: Vec<_> = back.map(|item| item.original.clone()).collect();
         let done = run_with_trash(&f, &JobSpec::Undo(undo));
         assert_eq!(
             done.outcome,
@@ -809,6 +815,11 @@ fn an_undo_that_was_cut_off_goes_on() {
             "{undone}: {:?}",
             done.failures
         );
+        // It tells what was back before it.
+        let mut told = done.done_before.clone();
+        told.sort_by_key(ToString::to_string);
+        back.sort_by_key(ToString::to_string);
+        assert_eq!(told, back, "{undone}");
         assert_eq!(both(&f), before, "{undone}");
         let redone = run_with_trash(&f, &JobSpec::Undo(done.undo.expect("a record")));
         let failures = &redone.failures;

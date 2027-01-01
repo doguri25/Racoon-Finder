@@ -2,8 +2,9 @@
 //! of it goes to the file, and the windows of the app share it with the collections.
 //!
 //! - The items that the user put in and took out, each time a [`Step`]. Ctrl+Z undoes the last thing that
-//!   was done, be it a step or a job of the engine; the numbers that the engine gives its records tell
-//!   which of the two came later ([`HistoryOrder`]).
+//!   was done, be it a step, one of the labels and tags ([`crate::stickers::past`]) or a job of the engine;
+//!   the numbers that the engine gives its records tell which of a step and a job came later
+//!   ([`HistoryOrder`]), and the steps of both have numbers of one count ([`Next::stamp`]).
 //! - The kept folders that a job moved into one that was there already ([`Merge`]): the way back cannot be
 //!   told from the job that undoes the move, since the other folder stays where it is.
 
@@ -14,6 +15,7 @@ use rf_core::VPath;
 use rf_jobs::HistoryOrder;
 
 use super::{Collections, Items, Kept, MOST_IN_ALL, MOST_ITEMS};
+use crate::pane::next_generation;
 use crate::path_key::path_key;
 use crate::state::Moved;
 
@@ -23,7 +25,7 @@ const MOST_STEPS: usize = 30;
 /// Items that were put in a collection or taken out of it together.
 #[derive(Clone, Debug, PartialEq)]
 struct Step {
-    id: u64,
+    next: Next,
     /// The collection, by the name it has now.
     name: String,
     /// The items, each with its place.
@@ -32,6 +34,15 @@ struct Step {
     took: bool,
     /// What the engine's history was when the step was done, or undone.
     order: HistoryOrder,
+}
+
+/// The step that goes next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Next {
+    /// The number of the step.
+    pub id: u64,
+    /// Another number when it is undone or done again: of two steps the one with the larger one came later.
+    pub stamp: u64,
 }
 
 /// A folder of a collection that went into another folder.
@@ -53,8 +64,8 @@ pub(super) struct Past {
     done: Vec<Step>,
     /// The steps that were undone, the last one at the end.
     undone: Vec<Step>,
-    /// How many steps there have been.
-    count: u64,
+    /// The stamp of the last step that was new.
+    newest: u64,
     /// In the order they came about.
     merges: Arc<Vec<Merge>>,
 }
@@ -152,32 +163,40 @@ impl Collections {
         let name = self.get(name).map_or(name, |one| one.name()).to_owned();
         let past = &mut self.past;
         past.undone.clear();
-        past.count += 1;
+        past.newest = next_generation();
         past.done.push(Step {
-            id: past.count,
+            next: Next {
+                id: past.newest,
+                stamp: past.newest,
+            },
             name,
             items: Arc::new(items),
             took,
             order,
         });
         past.trim();
-        past.count
+        past.newest
     }
 
-    /// The number of the step that an undo undoes when the engine's history is as `order` says; `None`
+    /// The stamp of the last step that was new. What was undone before it is not done again.
+    pub(crate) fn newest_step(&self) -> u64 {
+        self.past.newest
+    }
+
+    /// The step that an undo undoes when the engine's history is as `order` says; `None`
     /// when a job came later, or when there is no step.
-    pub(crate) fn step_to_undo(&self, order: HistoryOrder) -> Option<u64> {
+    pub(crate) fn step_to_undo(&self, order: HistoryOrder) -> Option<Next> {
         let step = self.past.done.last()?;
         let last = order.undo.is_none_or(|job| job < step.order.next);
-        last.then_some(step.id)
+        last.then_some(step.next)
     }
 
-    /// The number of the step that a redo does again; `None` when a job was undone after it, or a new one
+    /// The step that a redo does again; `None` when a job was undone after it, or a new one
     /// was done.
-    pub(crate) fn step_to_redo(&self, order: HistoryOrder) -> Option<u64> {
+    pub(crate) fn step_to_redo(&self, order: HistoryOrder) -> Option<Next> {
         let step = self.past.undone.last()?;
         let last = order.redo.is_none_or(|job| job < step.order.next);
-        (last && order.jobs == step.order.jobs).then_some(step.id)
+        (last && order.jobs == step.order.jobs).then_some(step.next)
     }
 
     /// Undoes the step that [`Collections::step_to_undo`] names.
@@ -220,6 +239,7 @@ impl Collections {
             self.put_back(&step.name, step.items.to_vec())
         };
         step.order = order;
+        step.next.stamp = next_generation();
         let turned = Turned {
             name: step.name.clone(),
             out,

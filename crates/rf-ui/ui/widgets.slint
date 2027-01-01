@@ -13,6 +13,7 @@ import { Tr } from "tr.slint";
 // screen readers.
 export component ToolButton inherits Rectangle {
     in property <string> icon;
+    in property <length> icon-size: 20px;
     in property <string> label;
     in property <bool> enabled: true;
     // The key of the button's command, as the system writes it; empty for none.
@@ -54,6 +55,8 @@ export component ToolButton inherits Rectangle {
         background: touch.pressed ? Theme.pressed : Theme.raised;
     }
     Icon {
+        width: root.icon-size;
+        height: root.icon-size;
         name: root.icon;
         color: root.enabled && !root.busy ? Theme.text : Theme.disabled;
     }

@@ -1,0 +1,334 @@
+//! What the user did to labels and tags while the app runs, to be undone and done again.
+//!
+//! Each time is one [`Step`], however many items it was. Ctrl+Z undoes the last thing that was done, be it
+//! such a step, one of the collections or a job of the engine: the steps of both have numbers of one count
+//! ([`Step::stamp`]), and the numbers that the engine gives its records tell which of a step and a job came
+//! later ([`HistoryOrder`]). None of it goes to the file.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use rf_core::VPath;
+use rf_jobs::HistoryOrder;
+
+use super::{Change, Changed, Disk, Sticker, Stickers, Targets, below_root, next_serial};
+use crate::pane::next_generation;
+use crate::path_key::way_key;
+use crate::state::Moved;
+
+/// What a step was about, for its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said {
+    Label,
+    Tags,
+}
+
+/// What an item wore before something was done, and after it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Was {
+    pub(super) path: VPath,
+    pub(super) dir: bool,
+    pub(super) before: Sticker,
+    pub(super) after: Sticker,
+}
+
+/// What was done to items at one time.
+#[derive(Clone, Debug)]
+pub struct Step {
+    /// Another number for each step of the labels, the tags and the collections, and again when it is undone
+    /// or done again: the larger one came later.
+    pub stamp: u64,
+    /// What the engine's history was then.
+    pub order: HistoryOrder,
+    pub what: Said,
+    /// When it was done, be it again. A job that had ended by then did not move what it was done to.
+    at: SystemTime,
+    items: Arc<Vec<Was>>,
+}
+
+/// What undoing a step, or doing it again, did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Turned {
+    pub what: Said,
+    /// The items that wear something else now. The others were changed since, and stay as they are.
+    pub paths: Vec<VPath>,
+}
+
+/// See the module's documentation.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Past {
+    done: Vec<Step>,
+    /// The steps that were undone, the last one at the end.
+    undone: Vec<Step>,
+    /// The stamp of the last step that was new.
+    newest: u64,
+    /// The disks that went since the first of them, in their order.
+    away: Vec<Away>,
+}
+
+/// A disk that was at a root and is not there any more.
+#[derive(Clone, Debug)]
+struct Away {
+    /// What the root is found by.
+    root: String,
+    id: Option<String>,
+    /// As that of a step.
+    stamp: u64,
+}
+
+/// The most steps that can be undone.
+const MOST_STEPS: usize = 30;
+/// The most items that all steps together have, but for the last one.
+const MOST_IN_ALL: usize = 100_000;
+
+impl Past {
+    /// How many items its steps have.
+    pub(super) fn items(&self) -> usize {
+        self.steps().map(|step| step.items.len()).sum()
+    }
+
+    fn steps(&self) -> impl Iterator<Item = &Step> + Clone {
+        self.done.iter().chain(&self.undone)
+    }
+
+    /// Where the items of its steps are.
+    pub(super) fn places(&self) -> impl Iterator<Item = &VPath> + Clone {
+        self.steps()
+            .flat_map(|step| step.items.iter().map(|item| &item.path))
+    }
+
+    /// The items are where `moved` says, by a job whose end was `heard` of then. What is in an archive comes
+    /// back from there with the undo of that, before its own turn comes. What an earlier run of the job did was
+    /// done before any of the steps.
+    pub(super) fn follow(&mut self, moved: &Moved, heard: Option<SystemTime>) {
+        if moved.is_empty() {
+            return;
+        }
+        let steps = self.done.iter_mut().chain(&mut self.undone);
+        for step in steps.filter(|step| heard.is_none_or(|heard| step.at < heard)) {
+            let has_moved = |item: &Was| moved.now_by_this_run(&item.path).is_some();
+            if step.items.iter().any(has_moved) {
+                for item in Arc::make_mut(&mut step.items) {
+                    if let Some(now) = moved.now_by_this_run(&item.path) {
+                        item.path = now.clone();
+                    }
+                }
+            }
+        }
+    }
+
+    /// The disk `id`, or one of which nobody knows what it was, is not at the root with the key `root` any
+    /// more.
+    pub(super) fn went(&mut self, root: &str, id: Option<&str>) {
+        if self.done.is_empty() && self.undone.is_empty() {
+            self.away.clear();
+            return;
+        }
+        self.away.push(Away {
+            root: root.to_owned(),
+            id: id.map(str::to_owned),
+            stamp: next_generation(),
+        });
+    }
+
+    fn note(&mut self, step: Step) {
+        self.undone.clear();
+        self.newest = step.stamp;
+        self.done.push(step);
+        self.trim();
+    }
+
+    /// The oldest steps go when there are too many, or when they have too many items.
+    fn trim(&mut self) {
+        let mut held = 0;
+        let within = self.done.iter().rev().take(MOST_STEPS).take_while(|step| {
+            held += step.items.len();
+            held <= MOST_IN_ALL
+        });
+        let kept = within.count().max(1);
+        let over = self.done.len().saturating_sub(kept);
+        self.done.drain(..over);
+    }
+}
+
+impl Stickers {
+    /// [`Stickers::change`] as the user does it, which is a step that can be undone: about `what`, when the
+    /// engine's history was as `order` says. Its [`Step::stamp`] comes with the answer, unless nothing was
+    /// changed. What is done in parts is one step when each part but the first names that of the one before in
+    /// `more_of`.
+    pub fn change_in_step(
+        &mut self,
+        targets: &[Targets],
+        change: &Change,
+        what: Said,
+        order: HistoryOrder,
+        more_of: Option<u64>,
+    ) -> (Changed, Option<u64>) {
+        let mut items = Vec::new();
+        let changed = self.change_and_note(targets, change, &mut items);
+        let last = self.past.done.last_mut();
+        if let Some(step) = last.filter(|step| Some(step.stamp) == more_of) {
+            Arc::make_mut(&mut step.items).append(&mut items);
+            self.past.trim();
+            return (changed, more_of);
+        }
+        if items.is_empty() {
+            return (changed, more_of);
+        }
+        let stamp = next_generation();
+        self.past.note(Step {
+            stamp,
+            order,
+            what,
+            at: self.now(),
+            items: Arc::new(items),
+        });
+        (changed, Some(stamp))
+    }
+
+    /// The step that an undo undoes when the engine's history is as `order` says; `None` when a job came
+    /// later, or when there is no step.
+    pub(crate) fn step_to_undo(&self, order: HistoryOrder) -> Option<&Step> {
+        let step = self.past.done.last()?;
+        let last = order.undo.is_none_or(|job| job < step.order.next);
+        last.then_some(step)
+    }
+
+    /// The step that a redo does again; `None` when a job was undone after it, or a new one was done.
+    pub(crate) fn step_to_redo(&self, order: HistoryOrder) -> Option<&Step> {
+        let step = self.past.undone.last()?;
+        let last = order.redo.is_none_or(|job| job < step.order.next);
+        (last && order.jobs == step.order.jobs).then_some(step)
+    }
+
+    /// Undoes the last step, or does the one `again` that was undone last, when the engine's history is as
+    /// `order` says. Places that wear something else by now than the step left stay as they are. `None` when
+    /// it is not the turn of a step.
+    pub(crate) fn turn(&mut self, again: bool, order: HistoryOrder) -> Option<Turned> {
+        let step = if again {
+            self.step_to_redo(order)?;
+            self.past.undone.pop()
+        } else {
+            self.step_to_undo(order)?;
+            self.past.done.pop()
+        };
+        let mut step = step?;
+        let items = self.turn_items(&step, again);
+        let turned = Turned {
+            what: step.what,
+            paths: items.iter().map(|item| item.path.clone()).collect(),
+        };
+        if items.is_empty() {
+            // What can be undone next is something else all the same.
+            self.serial = next_serial();
+            return Some(turned);
+        }
+        step.items = Arc::new(items);
+        (step.order, step.stamp) = (order, next_generation());
+        step.at = self.now();
+        let list = if again {
+            &mut self.past.done
+        } else {
+            &mut self.past.undone
+        };
+        list.push(step);
+        self.changed();
+        Some(turned)
+    }
+
+    /// The stamp of the last step that was new. What was undone before it is not done again.
+    pub(crate) fn newest_step(&self) -> u64 {
+        self.past.newest
+    }
+
+    /// How many items the step has that [`Stickers::turn`] would turn.
+    pub(crate) fn items_to_turn(&self, again: bool) -> usize {
+        let list = if again {
+            &self.past.undone
+        } else {
+            &self.past.done
+        };
+        list.last().map_or(0, |step| step.items.len())
+    }
+
+    /// Gives the items of `step` what they wore before it, or `again` what they wore after it; those that it
+    /// did that to.
+    fn turn_items(&mut self, step: &Step, again: bool) -> Vec<Was> {
+        let mut turned: Vec<Was> = Vec::new();
+        let now = self.now();
+        let of_one_folder = |a: &Was, b: &Was| folder_of(a) == folder_of(b);
+        for items in step.items.chunk_by(of_one_folder) {
+            let (Some(path), Some(folder)) = (folder_of(&items[0]), items[0].path.parent()) else {
+                continue;
+            };
+            let Some(new) = Disk::below(&folder) else {
+                continue;
+            };
+            let key = way_key(path);
+            let place = self.place_by(&key);
+            let disk = place.as_ref().map(|place| &self.disks[place.disk]);
+            let id = disk.and_then(|disk| disk.id.as_deref());
+            if !self.past.is_still_there(step.stamp, &key, id) {
+                continue;
+            }
+            let known = disk.zip(place.as_ref());
+            let known = known.and_then(|(disk, place)| disk.folders.get(&place.way));
+            let nothing = Sticker::default();
+            let mut fresh = Vec::new();
+            // Two of them may be of one place by now: a file took that of another, and has left it again.
+            let mut done = HashSet::new();
+            for item in items {
+                let (expected, next) = if again {
+                    (&item.before, &item.after)
+                } else {
+                    (&item.after, &item.before)
+                };
+                let Some(name) = item.path.file_name() else {
+                    continue;
+                };
+                let wears = known.and_then(|folder| folder.items.get(name));
+                let wears = wears.map_or(&nothing, |item| &item.sticker);
+                if wears != expected || wears == next || !done.insert(name) {
+                    continue;
+                }
+                self.used.take(wears);
+                self.used.add(next);
+                fresh.push((name, item.dir, next.clone()));
+                turned.push(item.clone());
+            }
+            if fresh.is_empty() {
+                continue;
+            }
+            let at = place.map_or(self.disks.len(), |place| place.disk);
+            if at == self.disks.len() {
+                self.disks.push(new);
+            }
+            let disk = &mut self.disks[at];
+            disk.put(path, fresh, now);
+            if disk.unasked_in(&key).is_some() {
+                self.unasked.insert(key.into());
+            }
+        }
+        turned
+    }
+}
+
+/// The folder that `item` is in.
+fn folder_of(item: &Was) -> Option<&Path> {
+    item.path.as_local()?.parent()
+}
+
+impl Past {
+    /// Whether the folder with the key `folder`, which is on the disk `id` now, is the one that it was at the
+    /// step `stamp`: no other disk was there in between, or the one of then is there again.
+    fn is_still_there(&self, stamp: u64, folder: &str, id: Option<&str>) -> bool {
+        let mut since = self.away.iter().filter(|away| away.stamp > stamp);
+        let first = since.find(|away| below_root(folder, &away.root).is_some());
+        first.is_none_or(|away| away.id.is_some() && away.id.as_deref() == id)
+    }
+}
+
+#[cfg(test)]
+mod tests;

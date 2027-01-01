@@ -41,7 +41,7 @@ pub fn is_local(path: &Path) -> bool {
 /// Whether a file system of this `kind`, mounted from `source`, is on a disk of this machine, or in its
 /// memory: by what Linux calls them (`/proc/self/mountinfo`).
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
-fn is_of_this_machine(kind: &str, source: &str) -> bool {
+pub(crate) fn is_of_this_machine(kind: &str, source: &str) -> bool {
     /// Of a server, of the machine this one runs in, or of a program.
     const OTHERS: [&str; 11] = [
         "9p", "afs", "autofs", "ceph", "cifs", "fuse", "nfs", "nfs4", "smb3", "vboxsf", "virtiofs",

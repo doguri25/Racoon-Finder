@@ -362,17 +362,6 @@ impl AppState {
             && tab.all().iter().any(|row| is_gone(row))
     }
 
-    /// The change of a collection that Ctrl+Z undoes now, by its number: the last thing done, when no job
-    /// that can be undone came after it.
-    pub(super) fn step_to_undo(&self) -> Option<u64> {
-        self.collections.step_to_undo(self.history.order)
-    }
-
-    /// The change of a collection that Ctrl+Y does again now.
-    pub(super) fn step_to_redo(&self) -> Option<u64> {
-        self.collections.step_to_redo(self.history.order)
-    }
-
     /// Undoes the last change of a collection, or does it `again`: the items that were taken out are in
     /// it again, each at its place, and selected in the pane that shows it; those that were put in leave
     /// it.
