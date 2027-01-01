@@ -28,7 +28,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_NOTIFY_ENUM_DIR, ERROR_OPERATION_ABORTED, HANDLE,
+    CloseHandle, ERROR_NOTIFY_ENUM_DIR, ERROR_OPERATION_ABORTED, HANDLE, WAIT_OBJECT_0,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE,
@@ -37,7 +37,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, ReadDirectoryChangesW,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-use windows::Win32::System::Threading::CreateEventW;
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 use windows::core::PCWSTR;
 
 use super::records::{pair_renames, parse_notify_records};
@@ -60,7 +60,26 @@ const FILTER: FILE_NOTIFY_CHANGE = FILE_NOTIFY_CHANGE(
 );
 
 /// The watches of this program, those that are over among them until the next one starts.
-static WATCHES: Mutex<Vec<Weak<Watch>>> = Mutex::new(Vec::new());
+static WATCHES: Mutex<Vec<Weak<dyn Holds>>> = Mutex::new(Vec::new());
+
+/// What keeps a folder open to watch it, and can close it.
+pub(crate) trait Holds: fmt::Debug + Send + Sync {
+    /// By its long path.
+    fn folder(&self) -> &Path;
+
+    /// Closes the folder until [`Holds::take_up`]; `false` for a watch that is over.
+    fn let_go(&self) -> bool;
+
+    /// Opens the folder again once every rename that it was closed for is done.
+    fn take_up(&self);
+}
+
+/// From now on `watch` lets go of its folder for what [`let_go_below`] and [`let_go_of`] are for.
+pub(crate) fn know(watch: Weak<dyn Holds>) {
+    let mut watches = lock(&WATCHES);
+    watches.retain(|watch| watch.strong_count() > 0);
+    watches.push(watch);
+}
 
 /// A watch, which ends when this is dropped.
 #[derive(Debug)]
@@ -104,10 +123,8 @@ pub(super) fn start(dir: &Path, handler: DirEventHandler) -> io::Result<Watcher>
     // It is known before its folder is open, and locked until it watches: a rename that the folder is
     // in the way of waits for that, and closes it then.
     let mut state = lock(&watch.state);
-    let mut watches = lock(&WATCHES);
-    watches.retain(|watch| watch.strong_count() > 0);
-    watches.push(Arc::downgrade(&watch));
-    drop(watches);
+    let known: Weak<Watch> = Arc::downgrade(&watch);
+    know(known);
     let (armed, first) = mpsc::sync_channel(1);
     let running = Running::start(open(dir)?, handler, Start::Tells(armed))?;
     // A thread that ended without a word (a panic) watches nothing.
@@ -124,7 +141,7 @@ pub(super) fn start(dir: &Path, handler: DirEventHandler) -> io::Result<Watcher>
 }
 
 /// Opens the folder `dir` to watch it.
-fn open(dir: &Path) -> io::Result<File> {
+pub(crate) fn open(dir: &Path) -> io::Result<File> {
     // Backup semantics let a folder open; full sharing keeps other programs from being blocked
     // by the watch, deleting the folder included. Overlapped calls return once they watch.
     OpenOptions::new()
@@ -141,9 +158,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The watches that let go of their folders. Dropping this takes them up again: one whose folder is
 /// where it was tells [`DirEvent::Overflow`], for what it has missed, and the others
-/// [`DirEvent::Ended`].
+/// [`DirEvent::Ended`]. A watch over a tree is over, and stays so.
 #[derive(Debug)]
-pub(crate) struct LetGo(Vec<Arc<Watch>>);
+pub(crate) struct LetGo(Vec<Arc<dyn Holds>>);
 
 /// Closes the folders below `dir` that this program watches, not `dir` itself: that one can be open
 /// while it gets another name. Blocks until that is done, 10 ms or more for each.
@@ -157,8 +174,8 @@ pub(crate) fn let_go_of(dir: &Path) -> LetGo {
 }
 
 fn let_go_where(is_meant: impl Fn(&Path) -> bool) -> LetGo {
-    let watches: Vec<Arc<Watch>> = lock(&WATCHES).iter().filter_map(Weak::upgrade).collect();
-    let meant = watches.into_iter().filter(|watch| is_meant(&watch.folder));
+    let watches: Vec<Arc<dyn Holds>> = lock(&WATCHES).iter().filter_map(Weak::upgrade).collect();
+    let meant = watches.into_iter().filter(|watch| is_meant(watch.folder()));
     LetGo(meant.filter(|watch| watch.let_go()).collect())
 }
 
@@ -194,8 +211,11 @@ impl Drop for LetGo {
     }
 }
 
-impl Watch {
-    /// Closes the folder until [`Watch::take_up`]; `false` for a watch that is over.
+impl Holds for Watch {
+    fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     fn let_go(&self) -> bool {
         let mut state = lock(&self.state);
         *state = match std::mem::replace(&mut *state, State::Over) {
@@ -209,7 +229,6 @@ impl Watch {
         matches!(*state, State::LetGo(..))
     }
 
-    /// Opens the folder again once every rename that it was closed for is done.
     fn take_up(&self) {
         let mut state = lock(&self.state);
         *state = match std::mem::replace(&mut *state, State::Over) {
@@ -329,7 +348,7 @@ fn run(
     let mut how = Some(how);
     while !stop.load(Ordering::SeqCst) {
         let mut overlapped = OVERLAPPED {
-            hEvent: done.0,
+            hEvent: done.handle(),
             ..OVERLAPPED::default()
         };
         // SAFETY: `handle` belongs to `folder`, which is open for the call and was opened for
@@ -407,15 +426,39 @@ fn run(
     Some(handler)
 }
 
-/// A manual-reset event that a pending call signals when it completes, closed when dropped.
-struct Event(HANDLE);
+/// A manual-reset event that a pending call signals when it completes, or that says to stop; closed when
+/// dropped.
+#[derive(Debug)]
+pub(crate) struct Event(HANDLE);
+
+// SAFETY: the handle of an event is the process's, for any of its threads to use, at the same time too.
+unsafe impl Send for Event {}
+// SAFETY: as above.
+unsafe impl Sync for Event {}
 
 impl Event {
-    fn new() -> io::Result<Event> {
+    pub(crate) fn new() -> io::Result<Event> {
         // SAFETY: no security attributes and no name: a new unnamed event of this process,
         // manual-reset and not signalled. The call resets it each time a call starts.
         let handle = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }?;
         Ok(Event(handle))
+    }
+
+    /// Open as long as the event is there.
+    pub(crate) fn handle(&self) -> HANDLE {
+        self.0
+    }
+
+    pub(crate) fn set(&self) {
+        // SAFETY: the handle is this event's own, open until it is dropped.
+        let _ = unsafe { SetEvent(self.0) };
+    }
+
+    /// Whether it is set, or is before the `time` is over.
+    pub(crate) fn is_set_within(&self, time: Duration) -> bool {
+        let time = u32::try_from(time.as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: as above.
+        unsafe { WaitForSingleObject(self.0, time) == WAIT_OBJECT_0 }
     }
 }
 

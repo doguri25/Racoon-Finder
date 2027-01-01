@@ -28,6 +28,11 @@ pub const REPOSITORY: &str = "doguri25/Racoon-Finder";
 /// files during an update. Session-local: no `Global\` or `Local\` prefix.
 pub const RUNNING_MUTEX: &str = "io.github.doguri25.RaccoonFinder.running";
 
+/// What the names of all the app's secrets begin with in the system's secure store: [`BUNDLE_ID`] and
+/// a dot. The clean removal finds them by it, so none is stored under another name. Those of the AI
+/// keys go on with `ai.`, those of the servers with `remote.`.
+pub const SECRET_PREFIX: &str = "io.github.doguri25.RaccoonFinder.";
+
 /// Custom URL scheme registered by the app (PRD MACX-02).
 pub const URL_SCHEME: &str = "raccoonfinder";
 
@@ -86,6 +91,12 @@ mod tests {
         assert!(!RUNNING_MUTEX.contains('\\'));
         assert!(RUNNING_MUTEX.starts_with(BUNDLE_ID));
         assert!(RUNNING_MUTEX.len() > BUNDLE_ID.len());
+    }
+
+    /// With the dot, another program whose id only begins with the app's keeps its secrets.
+    #[test]
+    fn the_secrets_are_named_after_the_bundle_id_and_a_dot() {
+        assert_eq!(SECRET_PREFIX, format!("{BUNDLE_ID}."));
     }
 
     /// The earlier names are the current ones as they were spelled: each pair differs, and they

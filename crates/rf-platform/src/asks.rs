@@ -7,6 +7,10 @@
 //! there is read for the first time, and nobody who only looks at the folder above expects that. An app
 //! with Full Disk Access is not asked about.
 
+#[cfg(any(test, target_os = "macos"))]
+use std::ffi::OsStr;
+#[cfg(any(test, target_os = "macos"))]
+use std::path::Component;
 use std::path::{Path, PathBuf};
 
 /// Whether the system would ask the user before this app reads `folder` (macOS, without Full Disk
@@ -24,6 +28,22 @@ pub fn asks_before_reading(folder: &Path) -> bool {
 /// None where [`asks_before_reading`] is `false`.
 pub fn asked_about(folder: &Path) -> Vec<PathBuf> {
     imp::asked_about(folder)
+}
+
+/// Whether what searches the whole computer by itself may read `folder`. What macOS asks about there is to
+/// be the desktop, the documents, the downloads and iCloud Drive at most, which the user is told of before;
+/// for all else it asks about, the app needs Full Disk Access, which `full_access` says that it has
+/// ([`has_full_disk_access`]). It goes by the names in the path, and reads nothing. `true` on the other
+/// systems.
+pub fn may_be_searched(folder: &Path, full_access: bool) -> bool {
+    imp::may_be_searched(folder, full_access)
+}
+
+/// Whether this app has Full Disk Access (macOS); `true` on the other systems, where nobody asks.
+///
+/// It reads a folder of the user's: not for the UI thread, and once for many folders.
+pub fn has_full_disk_access() -> bool {
+    imp::has_full_disk_access()
 }
 
 #[cfg(target_os = "macos")]
@@ -47,8 +67,12 @@ mod imp {
         asked
     }
 
+    pub(super) fn may_be_searched(folder: &Path, full_access: bool) -> bool {
+        super::may_be_searched_by_name(folder, full_access, &HOMES)
+    }
+
     /// macOS keeps the user's trash from every app without Full Disk Access, and asks nobody about it.
-    fn has_full_disk_access() -> bool {
+    pub(super) fn has_full_disk_access() -> bool {
         let trash = HOMES.first().map(|home| home.join(".Trash"));
         trash.is_some_and(|trash| std::fs::read_dir(trash).is_ok())
     }
@@ -60,6 +84,14 @@ mod imp {
 
     pub(super) fn asked_about(_folder: &Path) -> Vec<PathBuf> {
         Vec::new()
+    }
+
+    pub(super) fn may_be_searched(_folder: &Path, _full_access: bool) -> bool {
+        true
+    }
+
+    pub(super) fn has_full_disk_access() -> bool {
+        true
     }
 }
 
@@ -89,32 +121,34 @@ const CLOUDS: &[&str] = &["Library", "CloudStorage"];
 #[cfg(any(test, target_os = "macos"))]
 const LIBRARIES: [&str; 3] = ["photoslibrary", "musiclibrary", "tvlibrary"];
 
+/// The names in `path`, without the other place that the volume of `/Users` has.
+#[cfg(any(test, target_os = "macos"))]
+fn names(path: &Path) -> Vec<&OsStr> {
+    const DATA: &[&str] = &["System", "Volumes", "Data"];
+
+    let parts = path.components();
+    let names = parts.filter_map(|part| match part {
+        Component::Normal(name) => Some(name),
+        _ => None,
+    });
+    let names: Vec<&OsStr> = names.collect();
+    below(&names, DATA).map_or_else(|| names.clone(), <[_]>::to_vec)
+}
+
+/// What of `path` is below `top`. The disk of a Mac tells no case apart, unless it was made to.
+#[cfg(any(test, target_os = "macos"))]
+fn below<'a, 'n>(path: &'a [&'n OsStr], top: &[impl AsRef<OsStr>]) -> Option<&'a [&'n OsStr]> {
+    let (first, rest) = path.split_at_checked(top.len())?;
+    let mut pairs = first.iter().zip(top);
+    pairs
+        .all(|(name, top)| name.eq_ignore_ascii_case(top))
+        .then_some(rest)
+}
+
 /// What macOS asks the user whose own folder is each of `homes` about before `folder` is read, the nearest
 /// first.
 #[cfg(any(test, target_os = "macos"))]
 fn asked_about_by_name(folder: &Path, homes: &[PathBuf]) -> Vec<PathBuf> {
-    use std::ffi::OsStr;
-    use std::path::Component;
-
-    /// The volume that `/Users` is of has a place of its own too.
-    const DATA: &[&str] = &["System", "Volumes", "Data"];
-
-    fn names(path: &Path) -> Vec<&OsStr> {
-        let parts = path.components();
-        let names = parts.filter_map(|part| match part {
-            Component::Normal(name) => Some(name),
-            _ => None,
-        });
-        names.collect()
-    }
-    // The disk of a Mac tells no case apart, unless it was made to.
-    fn below<'a>(path: &'a [&'a OsStr], top: &[impl AsRef<OsStr>]) -> Option<&'a [&'a OsStr]> {
-        let (first, rest) = path.split_at_checked(top.len())?;
-        let mut pairs = first.iter().zip(top);
-        pairs
-            .all(|(name, top)| name.eq_ignore_ascii_case(top))
-            .then_some(rest)
-    }
     let is = |path: &[&OsStr], top: &[&str]| below(path, top).is_some_and(<[_]>::is_empty);
     let is_one_in =
         |path: &[&OsStr], top: &[&str]| below(path, top).is_some_and(|in_it| in_it.len() == 1);
@@ -126,11 +160,10 @@ fn asked_about_by_name(folder: &Path, homes: &[PathBuf]) -> Vec<PathBuf> {
     let homes: Vec<_> = homes.iter().map(|home| names(home)).collect();
     let is_asked_about = |folder: &&Path| {
         let folder = names(folder);
-        let folder = below(&folder, DATA).unwrap_or(&folder);
         folder.last().is_some_and(|name| is_library(name))
-            || is_one_in(folder, &["Volumes"])
+            || is_one_in(&folder, &["Volumes"])
             || homes.iter().any(|home| {
-                below(folder, home).is_some_and(|folder| {
+                below(&folder, home).is_some_and(|folder| {
                     is_one_in(folder, CLOUDS) || ASKED_ABOUT.iter().any(|asked| is(folder, asked))
                 })
             })
@@ -139,16 +172,42 @@ fn asked_about_by_name(folder: &Path, homes: &[PathBuf]) -> Vec<PathBuf> {
     asked.map(Path::to_path_buf).collect()
 }
 
+/// [`may_be_searched`] for the user whose own folder is each of `homes`.
+#[cfg(any(test, target_os = "macos"))]
+fn may_be_searched_by_name(folder: &Path, full_access: bool, homes: &[PathBuf]) -> bool {
+    /// What the user is told of before a search begins, in their own folder.
+    const ANNOUNCED: [&[&str]; 4] = [
+        &["Desktop"],
+        &["Documents"],
+        &["Downloads"],
+        &["Library", "Mobile Documents"],
+    ];
+
+    let homes_names: Vec<_> = homes.iter().map(|home| names(home)).collect();
+    let is_announced = |asked: &PathBuf| {
+        let asked = names(asked);
+        let mut in_homes = homes_names.iter().filter_map(|home| below(&asked, home));
+        in_homes.any(|folder| {
+            let mut announced = ANNOUNCED.iter().filter_map(|names| below(folder, names));
+            announced.any(<[_]>::is_empty)
+        })
+    };
+    full_access || asked_about_by_name(folder, homes).iter().all(is_announced)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const HOME: &str = "/Users/me";
 
+    /// The user's folder is a link to another disk.
+    fn homes() -> [PathBuf; 2] {
+        [HOME, "/Volumes/Big/me"].map(PathBuf::from)
+    }
+
     fn asked_by_name(folder: &str) -> Vec<PathBuf> {
-        // The user's folder is a link to another disk.
-        let homes = [HOME, "/Volumes/Big/me"].map(PathBuf::from);
-        asked_about_by_name(Path::new(folder), &homes)
+        asked_about_by_name(Path::new(folder), &homes())
     }
 
     fn asked(folder: &str) -> bool {
@@ -236,6 +295,53 @@ mod tests {
             let about: Vec<_> = about.iter().map(Path::new).collect();
             assert_eq!(asked_by_name(folder), about, "{folder}");
         }
+    }
+
+    #[test]
+    fn only_the_four_announced_folders_are_asked_about() {
+        let may =
+            |folder: &str, full: bool| may_be_searched_by_name(Path::new(folder), full, &homes());
+        for folder in [
+            "/Users/me",
+            "/Users/me/work",
+            "/Users/me/Library",
+            "/Users/me/Desktop",
+            "/Users/me/Documents/work/2026",
+            "/users/Me/downloads",
+            "/Users/me/Library/Mobile Documents",
+            "/Users/me/Library/Mobile Documents/com~apple~CloudDocs/a",
+            "/System/Volumes/Data/Users/me/Documents/a",
+            "/Applications",
+            "/Users/me/Library/CloudStorage",
+        ] {
+            assert!(may(folder, false), "{folder}");
+            assert!(may(folder, true), "{folder}");
+        }
+        for folder in [
+            "/Users/me/Library/CloudStorage/Dropbox",
+            "/Users/me/Library/CloudStorage/GoogleDrive-me/My Drive",
+            "/Users/me/Library/Containers/com.example.app",
+            "/Users/me/Library/Calendars",
+            "/Users/me/Music/Music",
+            "/Users/me/Movies/TV/Media",
+            "/Users/me/Pictures/Photos Library.photoslibrary",
+            // Who reads the documents has not been told of the photos in them.
+            "/Users/me/Documents/Trip.photoslibrary/originals",
+            "/Volumes/STICK",
+            "/Volumes/STICK/a",
+            // The documents are on a disk that is asked about too.
+            "/Volumes/Big/me/Documents",
+        ] {
+            assert!(!may(folder, false), "{folder}");
+            assert!(may(folder, true), "{folder}");
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn no_other_system_keeps_anything_from_a_search() {
+        assert!(may_be_searched(Path::new("/Volumes/STICK"), false));
+        assert!(has_full_disk_access());
     }
 
     #[cfg(not(target_os = "macos"))]

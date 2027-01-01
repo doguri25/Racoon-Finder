@@ -15,6 +15,8 @@ workspace = true
 bitflags = "2.13.2"
 serde = "1.0.229"
 thiserror = "2.0.21"
+# Wipes the memory of a `Secret` when it goes.
+zeroize = "1.9.2"
 
 [dev-dependencies]
 proptest = "1.11.0"

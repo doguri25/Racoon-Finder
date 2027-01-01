@@ -73,6 +73,12 @@ jobs:
         # A clipboard owner that hangs cannot take the job's time.
         timeout-minutes: 5
         run: cargo test -p rf-platform --test clipboard --locked -- --ignored --test-threads=1
+      # Credential Manager and the keychain of the runner, in a place that the test makes and empties.
+      - name: secrets in the system's store
+        if: runner.os != 'Linux'
+        # A keychain that asks has nobody to answer, and would take the job's time.
+        timeout-minutes: 5
+        run: "cargo test -p rf-platform --lib --locked -- --ignored secrets::"
       # The settings portal, the daemon of the power profiles and UDisks2, played by the tests on a bus
       # of their own.
       - name: what a Linux desktop says over D-Bus

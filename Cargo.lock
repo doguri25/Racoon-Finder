@@ -5116,6 +5116,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "583300ad934cba24ff5292aee751ecc070f7ca6b39a574cc21b7b5e588e06a0b"
 dependencies = [
  "dispatch2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-security",
@@ -6653,6 +6654,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rf-backup"
+version = "0.14.1"
+dependencies = [
+ "proptest",
+ "rf-platform",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "zip",
+]
+
+[[package]]
 name = "rf-convert"
 version = "0.14.1"
 dependencies = [
@@ -6698,6 +6712,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
@@ -6759,6 +6774,7 @@ version = "0.14.1"
 dependencies = [
  "block2 0.6.2",
  "dirs 7.0.0",
+ "dispatch2",
  "libc",
  "notify",
  "notify-rust",
@@ -6768,11 +6784,13 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-media",
+ "objc2-core-services",
  "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-image-io",
  "objc2-pdf-kit",
  "objc2-quick-look-thumbnailing",
+ "objc2-security",
  "objc2-uniform-type-identifiers 0.3.2",
  "objc2-user-notifications 0.3.2",
  "proptest",
@@ -6786,6 +6804,7 @@ dependencies = [
  "windows-core",
  "x11rb",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]

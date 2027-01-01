@@ -21,7 +21,11 @@ mod records;
 mod windows;
 
 #[cfg(windows)]
-pub(crate) use self::windows::{LetGo, let_go_below, let_go_of};
+pub(crate) use self::records::parse_notify_records;
+#[cfg(windows)]
+pub(crate) use self::windows::{
+    Event, Holds, LetGo, know, let_go_below, let_go_of, open as open_to_watch,
+};
 #[cfg(windows)]
 use self::windows::{Watcher as Backend, start};
 

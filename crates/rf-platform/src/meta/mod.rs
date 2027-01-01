@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use rf_core::{Attributes, Error, Result, VPath};
+use rf_core::{Attributes, Error, Result, VPath, identity};
 
 use crate::fileid::file_identity;
 
@@ -110,9 +110,28 @@ pub fn origin_mark(path: &VPath) -> Option<Vec<u8>> {
     imp::origin_mark(&path.to_extended_length()?).filter(|mark| !mark.is_empty())
 }
 
-/// Puts `mark`, which [`origin_mark`] gave of the file it came in, on the item at `path`, which is
-/// no link. A folder gets it on macOS alone, where an app is one. A file system that has no place
-/// for it, as FAT, keeps none, and that is no error.
+/// The mark of a file that came from the internet now, as a browser puts it on one it saved, for
+/// [`put_origin_mark`]. `None` where the system has none.
+///
+/// - Windows: the zone alone (3, the internet). Where the file is from is not written down.
+/// - macOS: the flags of a download, the time, and this app. The event that browsers note in a
+///   database of the system's is left out, and so is the address: the system asks without it.
+pub fn internet_mark() -> Option<Vec<u8>> {
+    if cfg!(windows) {
+        return Some(b"[ZoneTransfer]\r\nZoneId=3\r\n".to_vec());
+    }
+    if cfg!(target_os = "macos") {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let seconds = now.map_or(0, |now| now.as_secs());
+        let mark = format!("0081;{seconds:08x};{};", identity::DISPLAY_NAME);
+        return Some(mark.into_bytes());
+    }
+    None
+}
+
+/// Puts `mark`, which [`origin_mark`] gave of the file it came in or [`internet_mark`] made, on the
+/// item at `path`, which is no link. A folder gets it on macOS alone, where an app is one. A file
+/// system that has no place for it, as FAT, keeps none, and that is no error.
 pub fn put_origin_mark(path: &VPath, mark: &[u8]) -> Result<()> {
     let Some(local) = path.to_extended_length() else {
         return Err(Error::Unsupported(format!(

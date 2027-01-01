@@ -93,8 +93,8 @@ impl BaseDirs {
 /// The folders the app owns. Every file the app writes goes into one of them.
 ///
 /// - Settings TOML: [`config_dir`](Self::config_dir).
-/// - Ledger, job journal, metadata DB, index snapshots: [`data_dir`](Self::data_dir).
-/// - Thumbnails and other rebuildable data: [`cache_dir`](Self::cache_dir).
+/// - Ledger, job journal, metadata DB: [`data_dir`](Self::data_dir).
+/// - Thumbnails, index snapshots and other rebuildable data: [`cache_dir`](Self::cache_dir).
 /// - Logs: [`log_dir`](Self::log_dir).
 /// - Temporary files, named with `identity::TEMP_PREFIX`: [`temp_dir`](Self::temp_dir).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -315,7 +315,7 @@ impl AppPaths {
     }
 
     /// Settings roam with the user profile. The data folder holds per-machine state
-    /// (ledger, file IDs, index), so it stays in the local profile.
+    /// (ledger, file IDs), so it stays in the local profile.
     fn windows(app_data: &Path, local_app_data: &Path, temp: PathBuf, names: Names) -> Self {
         let roaming = app_data.join(names.data_dir);
         let local = local_app_data.join(names.data_dir);
@@ -386,12 +386,12 @@ impl AppPaths {
         &self.config
     }
 
-    /// Ledger, job journal, metadata DB and index snapshots.
+    /// Ledger, job journal and metadata DB.
     pub fn data_dir(&self) -> &Path {
         &self.data
     }
 
-    /// Thumbnails and other data that can be rebuilt.
+    /// Thumbnails, index snapshots and other data that can be rebuilt.
     pub fn cache_dir(&self) -> &Path {
         &self.cache
     }

@@ -12,6 +12,7 @@ fn identity_values() {
         identity::RUNNING_MUTEX,
         "io.github.doguri25.RaccoonFinder.running"
     );
+    assert_eq!(identity::SECRET_PREFIX, "io.github.doguri25.RaccoonFinder.");
     // PRD Q1 settled the app's spelling; the repository kept its name.
     assert_eq!(identity::REPOSITORY, "doguri25/Racoon-Finder");
     assert_eq!(identity::URL_SCHEME, "raccoonfinder");

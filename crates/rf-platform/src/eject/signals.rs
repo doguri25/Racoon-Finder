@@ -32,12 +32,12 @@ const REMOVABLE: u32 = 4;
 
 /// What a disk says of itself (`STORAGE_DEVICE_DESCRIPTOR`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Described {
+pub(crate) struct Described {
     /// Its media can be taken out of it, as the system sees it: a card reader, and most sticks.
-    pub(super) removable: bool,
-    pub(super) bus: u32,
+    pub(crate) removable: bool,
+    pub(crate) bus: u32,
     /// What its maker calls it; empty when it does not say.
-    pub(super) product: String,
+    pub(crate) product: String,
 }
 
 /// Reads the bytes of a `STORAGE_DEVICE_DESCRIPTOR`, with the texts behind it. `None` when they are too
@@ -71,7 +71,7 @@ pub(super) fn described(answer: &[u8]) -> Option<Described> {
 /// Whether the user takes away what a drive letter of this `kind` (`GetDriveTypeW`) is on: a stick, an
 /// external disk, a card, a disc (whoever asks has found one in the drive) or a mounted image. `None`
 /// for a disk that says nothing of itself.
-pub(super) fn is_taken_away(kind: u32, disk: Option<&Described>) -> bool {
+pub(crate) fn is_taken_away(kind: u32, disk: Option<&Described>) -> bool {
     match kind {
         DRIVE_REMOTE => false,
         DRIVE_REMOVABLE | DRIVE_CDROM => true,
@@ -84,7 +84,7 @@ pub(super) fn is_taken_away(kind: u32, disk: Option<&Described>) -> bool {
 
 /// Whether the disk is nothing that the user could take away once it is gone: an image, whose drive
 /// Windows plays itself.
-pub(super) fn is_image(disk: &Described) -> bool {
+pub(crate) fn is_image(disk: &Described) -> bool {
     [BUS_VIRTUAL, BUS_FILE_BACKED].contains(&disk.bus)
 }
 
@@ -136,7 +136,7 @@ pub(super) fn way(
 }
 
 /// A disk of Windows: the kind of its device, and its number among those (`STORAGE_DEVICE_NUMBER`).
-pub(super) type Number = (u32, u32);
+pub(crate) type Number = (u32, u32);
 
 /// All the disks that go when `own` is taken out in this `way`, in the order of their numbers, where
 /// `others` are in the device that is ejected for it: all in one box go with it. Whichever of them it

@@ -22,7 +22,7 @@ use rf_core::VPath;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-mod signals;
+pub(crate) mod signals;
 #[cfg(windows)]
 mod windows;
 
@@ -36,6 +36,8 @@ use self::windows as imp;
 /// The disk of the volume at `local`, when that is on something the user takes away.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) use self::imp::ejects;
+#[cfg(windows)]
+pub(crate) use self::windows::what_it_says;
 
 /// What the user can do with a disk that has gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

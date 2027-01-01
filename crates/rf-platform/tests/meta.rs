@@ -3,8 +3,8 @@ use std::time::{Duration, SystemTime};
 
 use rf_core::{Attributes, ErrorKind, Scheme, VPath};
 use rf_platform::{
-    copy_extras, entry_attributes, origin_mark, put_mode, put_origin_mark, restore_from_trash,
-    set_attributes, set_times,
+    copy_extras, entry_attributes, internet_mark, origin_mark, put_mode, put_origin_mark,
+    restore_from_trash, set_attributes, set_times,
 };
 
 const T1: u64 = 1_000_000_000;
@@ -452,6 +452,31 @@ fn a_mark_of_the_web_is_put_as_it_was_read() {
     let folder = VPath::local(t.path()).unwrap();
     put_origin_mark(&folder, mark).unwrap();
     assert_eq!(origin_mark(&folder).is_some(), cfg!(target_os = "macos"));
+}
+
+#[test]
+fn the_mark_of_the_internet_is_read_back() {
+    let (_t, file) = tmp_file("from.docx", b"x");
+    let mark = internet_mark();
+    assert_eq!(mark.is_some(), cfg!(any(windows, target_os = "macos")));
+    let Some(mark) = mark else {
+        return;
+    };
+    put_origin_mark(&file, &mark).unwrap();
+    assert_eq!(origin_mark(&file), Some(mark.clone()));
+    assert_eq!(std::fs::read(file.as_local().unwrap()).unwrap(), b"x");
+    let text = String::from_utf8(mark).unwrap();
+    if cfg!(windows) {
+        assert_eq!(text, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    } else {
+        // The flags, the time, who got the file, and an event that this has none of.
+        let parts: Vec<&str> = text.split(';').collect();
+        assert_eq!(parts.len(), 4, "{text}");
+        assert_eq!(parts[0], "0081");
+        assert!(u64::from_str_radix(parts[1], 16).is_ok(), "{text}");
+        assert_eq!(parts[2], rf_core::identity::DISPLAY_NAME);
+        assert_eq!(parts[3], "");
+    }
 }
 
 #[test]

@@ -59,6 +59,21 @@ pub(crate) fn ejects(root: &Path) -> Option<DiskId> {
     going(root).map(|going| DiskId::new(name_of(&going.disks)))
 }
 
+/// The kind of the drive with the top folder `root` (`GetDriveTypeW`), the number of the disk that it is on,
+/// and what that says of itself. A server is asked nothing.
+pub(crate) fn what_it_says(root: &Path) -> (u32, Option<Number>, Option<Described>) {
+    let _quiet = Quiet::new();
+    let kind = kind_of(root);
+    let volume = if kind == DRIVE_REMOTE {
+        None
+    } else {
+        volume_of(root).ok()
+    };
+    let number = volume.as_deref().and_then(number_of);
+    let disk = volume.and_then(|volume| description(&volume).ok());
+    (kind, number, disk)
+}
+
 /// What goes when the disk of a volume is taken out.
 struct Going {
     /// The device of that volume.
