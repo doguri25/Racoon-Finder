@@ -5,6 +5,7 @@ use unicode_normalization::char::is_combining_mark;
 use super::LONGEST;
 use crate::class::MOST_PUPILS;
 use crate::key::{is_hangul, key, shown, unmarked};
+use crate::letters::{LIKE_A_DOT, LIKE_A_HYPHEN};
 use crate::words::WORDS;
 
 /// How many digits beside a name are one of a phone, a birthday or a school number, and no mark of it.
@@ -473,7 +474,7 @@ fn is_between_digits(c: char) -> bool {
                 | '\u{2500}'
                 | '\u{30FB}'
                 | '\u{30FC}'
-                | '\u{3161}'
-                | '\u{318D}'
+                | LIKE_A_HYPHEN
+                | LIKE_A_DOT
     )
 }

@@ -1012,7 +1012,9 @@ mod tests {
     ///   whole in any script.
     /// - What is in the files that are converted: a workbook whose cell is formatted as a Korean day
     ///   shows it so whatever language the app is in, and a font is asked for a letter.
-    const FIXTURES: [(&str, &[&str]); 3] = [
+    /// - Letters that are typed for a hyphen or a dot in the lists that teachers paste: signs by what they
+    ///   stand for.
+    const FIXTURES: [(&str, &[&str]); 4] = [
         (
             "crates/rf-vfs/src/testkit.rs",
             &["UNICODE_NAMES", "check_long_paths"],
@@ -1022,6 +1024,10 @@ mod tests {
             &["KOREAN_DAYS", "KOREAN_DAY", "KOREAN_HALVES"],
         ),
         ("crates/rf-convert/src/document/fonts.rs", &["HANGUL"]),
+        (
+            "crates/rf-roster/src/letters.rs",
+            &["LIKE_A_HYPHEN", "LIKE_A_DOT", "PART_LIKE_A_DOT"],
+        ),
     ];
 
     /// Whether `c` is Hangul: a syllable or a jamo.

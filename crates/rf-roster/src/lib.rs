@@ -18,6 +18,7 @@ mod class;
 pub mod file;
 mod fold;
 mod key;
+mod letters;
 pub mod mask;
 pub mod matching;
 mod names;

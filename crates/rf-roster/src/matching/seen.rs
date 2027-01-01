@@ -5,6 +5,7 @@ use unicode_normalization::char::is_combining_mark;
 
 use super::marks::{MARKS, Word};
 use crate::key::{is_syllable, tidy};
+use crate::letters::{LIKE_A_DOT, LIKE_A_HYPHEN, PART_LIKE_A_DOT};
 
 /// The most letters of an ending (`crdownload`).
 const LONGEST_ENDING: usize = 10;
@@ -41,9 +42,9 @@ fn folded(c: char) -> char {
         _ if c.is_ascii() => c.to_ascii_lowercase(),
         _ if is_syllable(c) => c,
         // The middle dot of Korean keyboards is a letter by its number.
-        '\u{318D}' | '\u{119E}' | '\u{30FB}' | '\u{2022}' | '\u{2027}' | '\u{2219}'
+        LIKE_A_DOT | PART_LIKE_A_DOT | '\u{30FB}' | '\u{2022}' | '\u{2027}' | '\u{2219}'
         | '\u{22C5}' | '\u{3001}' | '\u{FF65}' => '\u{B7}',
-        '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{2043}' | '\u{3161}' => '-',
+        '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{2043}' | LIKE_A_HYPHEN => '-',
         '\u{0111}' | '\u{0110}' => 'd',
         '\u{0142}' | '\u{0141}' => 'l',
         '\u{00F8}' | '\u{00D8}' => 'o',

@@ -12,6 +12,7 @@ use std::ops::Range;
 use unicode_normalization::char::{compose, decompose_canonical};
 
 use crate::key::{is_syllable, is_unseen, narrow};
+use crate::letters::{LIKE_A_DOT, LIKE_A_HYPHEN};
 
 /// After how many letters it is asked again whether anybody still waits.
 pub(crate) const STEP: usize = 1 << 14;
@@ -335,12 +336,12 @@ fn plain(c: char) -> char {
         | '\u{2500}'
         | '\u{2501}'
         | '\u{30FC}'
-        | '\u{3161}'
+        | LIKE_A_HYPHEN
         | '\u{FE58}'
         | '\u{FE63}'
         | '\u{FF70}' => '-',
         '\u{B7}' | '\u{2022}' | '\u{2024}' | '\u{2027}' | '\u{2219}' | '\u{22C5}' | '\u{30FB}'
-        | '\u{318D}' | '\u{FF65}' => '\u{B7}',
+        | LIKE_A_DOT | '\u{FF65}' => '\u{B7}',
         '\u{223C}' | '\u{2053}' | '\u{301C}' | '\u{2DC}' => '~',
         '\u{2018}' | '\u{2019}' | '\u{2BC}' | '`' => '\'',
         c => {
