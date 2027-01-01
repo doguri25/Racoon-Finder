@@ -1,0 +1,28 @@
+# What may be joined to the front of a name: `15번김하늘`, `원아김하늘`. After any other letter a name is a
+# part of another word.
+번
+반
+어린이
+원아
+아동
+친구
+반장
+부반장
+회장
+부회장
+우리
+
+# These may too, and they say that a name comes: even one that is a word as well (`정의`) is one then, and so
+# is one that is spread out, when something stands between them. `학생이 안` is no name.
+[name]
+이름
+성명
+성함
+학생명
+학생
+작성자
+글쓴이
+지은이
+신청자
+제출자
+발표자

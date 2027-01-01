@@ -1,0 +1,47 @@
+# What is counted with a number right before it: `학생3명` is no token, and neither is `카드1장`.
+[count]
+명
+여명
+여
+개
+장
+번째
+건
+곳
+회
+차
+점
+권
+학년
+인당
+인은
+인이
+인을
+인의
+인과
+인도
+인만
+인에게
+인으로
+인까지
+
+# These are counts as well, and may be said of what a token stands for just as well: `학생1인 것`,
+# `전화번호1번으로`, `학생1쪽에서`.
+[either]
+인
+번
+쪽
+
+# What may be between such a word and its particle, which makes each of them a count: `3명씩`.
+[more]
+씩
+당
+쯤
+째
+중
+가량
+정도
+남짓
+이상
+이하
+미만

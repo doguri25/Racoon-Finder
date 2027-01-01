@@ -1,0 +1,99 @@
+# What no list of a class needs, and so is never taken over.
+
+# Words that make a column private wherever they are in what stands over it. None that is a name of people
+# too, or that is in one (김주민, 이은행, Ismail): such a word is in [all], and here as a part of longer ones.
+[in]
+연락처
+연락망
+전화
+휴대폰
+휴대전화
+핸드폰
+폰번호
+보호자
+학부모
+부모
+아버지
+어머니
+부성명
+모성명
+주소
+거주지
+우편번호
+생일
+생년월일
+출생
+주민등록
+주민번호
+외국인등록
+여권
+메일
+email
+계좌
+은행명
+은행이름
+거래은행
+예금주
+계정
+아이디
+비밀번호
+비번
+암호
+password
+phone
+mobile
+address
+birth
+parent
+
+# Words that do so when they are all of it.
+[all]
+부
+모
+부모님
+은행
+mail
+hp
+tel
+id
+pw
+
+# Two words side by side that end like these are the start of an address.
+[wide]
+시
+도
+군
+구
+
+[narrow]
+군
+구
+동
+읍
+면
+리
+로
+길
+가
+
+# What a road ends with. With the number of a house behind it, it is an address: "다라로 12-3".
+[road]
+로
+길
+
+# What stands behind the numbers of a house with flats and of a flat: "101동 1202호".
+[house]
+동
+
+[flat]
+호
+
+# What stands behind the parts of a day: "2018년 3월 5일".
+[day]
+년
+월
+일
+
+# What ends a word with a date in it that is a birthday: "18.3.5.생", "3월 5일생".
+[born]
+생

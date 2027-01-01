@@ -1,0 +1,91 @@
+# What an address is made of. How roads end (`로`, `길`) and what stands behind a house and a flat (`동`,
+# `호`) is in `private.txt`.
+
+# How the name of a place ends that stands before a road or a lot. Without one of them a word with a
+# number is no address: `새로 12`.
+[place]
+시
+군
+구
+
+# Everyday words that end like a town: `다시 …로 6`.
+[no-place]
+다시
+역시
+잠시
+혹시
+즉시
+반드시
+또다시
+일시
+임시
+수시
+동시
+당시
+표시
+제시
+지시
+명시
+게시
+실시
+전시
+접시
+도시
+친구
+연구
+요구
+기구
+도구
+탐구
+입구
+출구
+가구
+인구
+축구
+농구
+야구
+배구
+피구
+장군
+
+# The larger and smaller ones, which alone say too little: `누르면`, `정도`.
+[more]
+도
+읍
+면
+동
+리
+
+# Whose name may have the number of the lot behind it: `마바동 123-4`.
+[lot]
+동
+리
+가
+
+# What may stand between the name and the number.
+[under]
+지하
+산
+
+# With one of these behind it a number is still a part of the name of a road: `마바로12번길 3`.
+[branch]
+번길
+번안길
+번가길
+
+# What may be joined to the number of a house, besides what may be joined to a name. Anything else counts
+# something: `…시 앞으로 3명`.
+[lot-behind]
+번지
+
+[behind]
+에서
+
+# What ends like a road and is none.
+[no-road]
+으로
+므로
+
+# A floor is a part of an address, and no flat.
+[floor]
+층

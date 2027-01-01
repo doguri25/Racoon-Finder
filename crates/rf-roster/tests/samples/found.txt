@@ -1,0 +1,206 @@
+[broken-lines.txt]
+  Name Sure 김하/늘
+  Resident Sure 991231-/3000002
+  Mobile Sure 010-0000-/1234
+  Email Sure haneul@/example.com
+  Address Sure 가나시 다라구/마바로 12, 101동 101호
+  Resident Sure 9 9 1 2 3 1 - 3 0 0 0 0 0 2
++ Name Ask 이 바 다
++ Name Ask 최/솔
+
+[budget.cells.txt]
+
+[card-of-a-pupil.cells.txt]
+  Name Sure 김하늘
+  Birth Sure 2018. 3. 5.
+  Address Sure 가나아파트 101동 1202호
+  Mobile Sure 01000001234
+  Mobile Sure 1000005678
+
+[counselling-parents.txt]
+  Sensitive Ask 상담
+  Name Sure 최솔
+  Sensitive Ask 상담
+  Sensitive Ask 천식
+  Sensitive Ask 입원
+  Mobile Sure 010-0000-2222
+  Mobile Sure 010-0000-3333
+  Phone Sure 031-000-9876
++ SchoolNumber Sure 3-2-3
++ GivenName Ask 솔
+
+[counselling.txt]
+  Sensitive Ask 상담
+  Name Sure 김하늘
+  Mobile Sure 010-0000-1234
+  Sensitive Ask 한부모
+  Sensitive Ask 교육급여
+  Sensitive Ask 우울
++ GivenName Ask 하늘
++ GivenName Ask 하늘
++ GivenName Ask 민수
++ GivenName Ask 바다
+
+[health-record.cells.txt]
+  Sensitive Ask 병명
+  Sensitive Ask 복용
+  List(3) Sure
+  Name Sure 남궁하늘
+  Sensitive Ask 천식
+  Mobile Sure 010-0000-4444
+  Name Sure 김민수
+  Sensitive Ask 알레르기
+  Mobile Sure 010-0000-5555
+  Name Sure 정의
++ SchoolNumber Sure 7
++ SchoolNumber Sure 9
++ SchoolNumber Sure 12
+
+[inventory.cells.txt]
+  Resident Bare 8801062000000
+  Resident Bare 8801062000017
+
+[lesson-plan.txt]
+  Name Ask 정의
+  Name Ask 이수
+  Name Ask 이수
+  Name Ask 정의
+
+[letter-after-school.txt]
+  Name Sure 이바다
+  Birth Sure 2018년 3월 5일
+  Address Sure 가나시 다라구 마바로 12, 101동 101호 (마바동, 가나아파트)
+  Mobile Sure 010-0000-2345
+  Account Sure 000-00-0000-000
+  Name Sure 이바다
++ SchoolNumber Sure 3학년 2반 2번
+
+[letter-health.txt]
+  Phone Office 031)000-1236
+  Email Office school@example.go.kr
+
+[letter-lunch.txt]
+  Name Sure 김 하 늘
+  Sensitive Ask 알레르기
+  Mobile Sure 010 - 0000 - 1234
+  Mobile Sure 010.0000.5678
++ SchoolNumber Sure 3학년 2반 15번
+
+[letter-safety.txt]
+  Phone Office 031-000-4321
++ GivenName Ask 하늘
++ GivenName Ask 바다
+
+[letter-trip.txt]
+  Address Office 가나시 다라구 마바로 12
+  Phone Office 031-000-1234
+  Address Office 가나시 다라구 마바로 34
+  Phone Office (031)000-1234
+  Phone Office (031)000-1235
+
+[list-class.cells.txt]
+  List(8) Sure
+  Name Sure 한별
+  Name Sure 이바다
+  Name Sure 최솔
+  Name Sure 남궁하늘
+  Name Sure 김민수
+  Name Sure 이수
+  Name Sure 정의
+  Name Sure 김 하늘
++ SchoolNumber Sure 1
++ SchoolNumber Sure 2
++ SchoolNumber Sure 3
++ SchoolNumber Sure 7
++ SchoolNumber Sure 9
++ SchoolNumber Sure 11
++ SchoolNumber Sure 12
++ SchoolNumber Sure 15
+
+[list-contacts.cells.txt]
+  List(4) Sure
+  Name Sure 한별
+  Birth Sure 180305
+  Mobile Sure 1000001001
+  Mobile Sure 1000002001
+  Address Sure 가나시 다라구 마바로 12 101동 101호
+  Name Sure 이바다
+  Birth Sure 2018-11-30
+  Mobile Sure 010-0000-1002
+  Phone Sure 310002002
+  Address Sure 가나시 다라구 마바동 123-4
+  Name Sure 최솔
+  Birth Sure 43164
+  Mobile Sure 10-0000-2003
+  Address Sure 가나아파트 102동 1호
+  Name Sure 김하늘
+  Birth Sure 2018. 7. 1.
+  Mobile Sure +82 10-0000-2004
+  Address Sure 마바로 7
++ SchoolNumber Sure 1
++ SchoolNumber Sure 2
++ SchoolNumber Sure 3
++ SchoolNumber Sure 15
+
+[list-hidden.cells.txt]
+  List(3) Sure
+  Name Sure 김하늘
+  Resident Sure 991231-3000002
+  Mobile Ask 1000003001
+  Name Sure 이바다
+  Resident Sure 991231-4000003
+  Mobile Ask 1000003002
+  Name Sure 최솔
+  Resident Ask 9912313000003
+  Mobile Ask 1000003003
+
+[list-scores.cells.txt]
+  Sensitive Ask 내신등급
+  List(4) Sure
+  Name Sure 한별
+  Name Sure 이바다
+  Name Sure 최솔
+  Name Sure 김하늘
++ SchoolNumber Sure 30201
++ SchoolNumber Sure 30202
++ SchoolNumber Sure 30203
++ SchoolNumber Sure 30215
+
+[official-contract.txt]
+  Resident Bare 110111-3000003
+  Name Sure 이바다
+  Address Office 가나시 다라구 마바로 56, 3층
+  Account Sure 000000-00-000000
+  Resident Bare 8801062000000
+  Mobile Sure 010-0000-7777
+
+[official-notice.txt]
+  Address Office 가나시 다라구 마바로 34
+  Phone Office (031)000-1234
+  Phone Office (031)000-1235
+  Email Office haneul@korea.kr
+
+[official-request.txt]
+  Email Office office@example.go.kr
+  Phone Office 02-000-1235
+  ResidentMasked Ask 991231-3******
+  Mobile Bare 010-1234-5678
+  Phone Office 02-000-1234
+
+[trip-abroad.txt]
+  List(3) Sure
+  Name Sure 김민수
+  Passport Sure M00000000
+  Name Sure 남궁하늘
+  Passport Sure M000A0000
+  Name Sure 한별
+  Foreigner Sure 991231-7000005
+  Licence Sure 11-00-000000-00
+  Card Sure 4111-1111-1111-1111
+  Mobile Sure +82 10-0000-8888
++ SchoolNumber Sure 1
++ SchoolNumber Sure 3학년 2반 9번
++ SchoolNumber Sure 2
++ SchoolNumber Sure 3학년 2반 7번
++ SchoolNumber Sure 3
++ SchoolNumber Sure 3학년 2반 1번

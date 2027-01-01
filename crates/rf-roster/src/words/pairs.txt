@@ -1,0 +1,33 @@
+# Particles that have one form behind a consonant and another behind a vowel, in this order. Nothing may
+# follow them, or they are the beginning of another word: `은행`.
+[pair]
+은 는
+이 가
+을 를
+아 야
+
+# One of [behind] may follow these.
+[long]
+과 와
+이랑 랑
+
+# The same, and ㄹ counts as a vowel: `교실로`.
+[way]
+으로 로
+
+[behind]
+는
+은
+도
+만
+의
+서
+써
+부터
+서는
+서도
+서의
+써는
+부터는
+부터도
+부터의

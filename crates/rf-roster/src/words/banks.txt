@@ -1,0 +1,35 @@
+# Names of banks. Two of them (`우리`, `하나`) are everyday words, and so are some that are places: these
+# count only with the word for a bank behind them.
+국민은행
+국민
+kb국민은행
+kb국민
+농협은행
+농협
+nh농협
+신한은행
+신한
+우리은행
+하나은행
+keb하나은행
+기업은행
+ibk기업은행
+카카오뱅크
+토스뱅크
+케이뱅크
+새마을금고
+신협
+우체국
+수협은행
+수협
+대구은행
+im뱅크
+부산은행
+광주은행
+전북은행
+경남은행
+제주은행
+sc제일은행
+sc제일
+씨티은행
+한국씨티은행

@@ -1,0 +1,22 @@
+# Notes that say a pupil is no longer in the class. A note is compared without spaces and signs.
+
+[left]
+전출
+자퇴
+퇴학
+제적
+
+# Words that hold one of those and say something else: where a new pupil came from, or what is still to
+# come. They are taken out of the note first.
+[but]
+전출교
+전출학교
+전출지
+전출입
+전출예정
+전출희망
+전출아님
+전출취소
+자퇴예정
+자퇴숙려
+자퇴희망

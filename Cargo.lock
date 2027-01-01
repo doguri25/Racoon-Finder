@@ -6879,6 +6879,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rf-roster"
+version = "0.14.1"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "rf-search"
 version = "0.14.1"
 dependencies = [

@@ -1,0 +1,26 @@
+# Files that a system or a program left in the folder. They are no work of a pupil and are told to nobody,
+# so only what can be nothing else is here. Small letters, without spaces.
+
+# The whole name.
+[whole]
+thumbs.db
+ehthumbs.db
+ehthumbs_vista.db
+desktop.ini
+.ds_store
+.localized
+.directory
+__macosx
+$recycle.bin
+
+# How the name starts: the other half of a file from a Mac, and the lock of a document that is open.
+[start]
+._
+~$
+.~lock.
+~wrl
+~wrd
+
+# A whole name with a line end behind it: the icon of a folder on a Mac.
+[line-end]
+icon
