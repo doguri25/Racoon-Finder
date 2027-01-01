@@ -18,7 +18,10 @@ use rf_preview::{PictureKind, pdf};
 
 pub use self::style::{Style, style, use_style};
 use crate::collections::collection_at;
+use crate::gathered::{Gathered, gathered_at, wears_at};
 use crate::i18n::{t, t_static};
+use crate::stickers::past::Said;
+use crate::stickers::{Stickers, Wears};
 
 /// A byte count for the size column and the status line: `"{n} 바이트"` below 1 KB (in the
 /// language of the run, `i18n`, as the units are), else the
@@ -164,13 +167,17 @@ pub fn short_path(path: &str, max: usize) -> String {
 
 /// The name of a folder in a tab or the path row: its own name (the archive's for its inside), or
 /// for a root the path without its last separator (`/`, `C:`, `\\server\share`); a place of the shell by its
-/// name (`휴지통`, `내 PC`), never its `shell://` address; and a collection by its name.
+/// name (`휴지통`, `내 PC`), never its `shell://` address; a collection by its name; and the list of a label
+/// or a tag by what that is called, a label as the app calls it ([`place_label`] knows the user's name of it).
 pub fn folder_label(path: &VPath) -> String {
     if let Some(place) = shell_place_at(path) {
         return crate::words::shell_place(place).to_owned();
     }
-    if let Some(name) = collection_at(path) {
-        return name.to_owned();
+    match gathered_at(path) {
+        Some(Gathered::Collection(name)) => return name,
+        Some(Gathered::Wears(Wears::Label(label))) => return crate::words::label_name(label, None),
+        Some(Gathered::Wears(Wears::Tag(tag))) => return tag.text().to_owned(),
+        None => {}
     }
     if let Some(name) = path.shown_name() {
         return name.to_string_lossy().into_owned();
@@ -184,6 +191,14 @@ pub fn folder_label(path: &VPath) -> String {
     }
 }
 
+/// [`folder_label`], with the name that a label has in `all`.
+pub fn place_label(path: &VPath, all: &Stickers) -> String {
+    wears_at(path).map_or_else(
+        || folder_label(path),
+        |what| crate::words::worn_name(&what, all),
+    )
+}
+
 /// The place of the shell `path` is (`shell://trash`, `shell://computer`) itself, not an item
 /// of it; `None` for any other path.
 pub fn shell_place_at(path: &VPath) -> Option<rf_vfs::ShellPlace> {
@@ -192,15 +207,32 @@ pub fn shell_place_at(path: &VPath) -> Option<rf_vfs::ShellPlace> {
 
 /// The text of the path field for `path`, as the user reads and types it: the path itself, and
 /// a place of the shell by its name (`휴지통`, `내 PC`) or a collection by its own after what they are
-/// called (`모음\사진`), which the field takes back.
+/// called (`모음\사진`), as the list of a label or a tag is (`라벨\빨강`, `태그\여행`), which the field takes
+/// back. A label has the name that the app gives it; [`place_text`] knows the user's.
 pub fn location_text(path: &VPath) -> String {
     if let Some(place) = shell_place_at(path) {
         crate::words::shell_place(place).to_owned()
     } else if let Some(name) = collection_at(path) {
         format!("{}{MAIN_SEPARATOR}{name}", crate::words::collections())
+    } else if let Some(what) = wears_at(path) {
+        in_worn_place(&what, &folder_label(path))
     } else {
         path.to_string()
     }
+}
+
+/// [`location_text`], with the name that a label has in `all`.
+pub fn place_text(path: &VPath, all: &Stickers) -> String {
+    wears_at(path).map_or_else(
+        || location_text(path),
+        |what| in_worn_place(&what, &crate::words::worn_name(&what, all)),
+    )
+}
+
+/// The path field's text of the list of `what`, which is called `name`.
+fn in_worn_place(what: &Wears, name: &str) -> String {
+    let place = crate::words::worn_place(Said::of(what));
+    format!("{place}{MAIN_SEPARATOR}{name}")
 }
 
 /// The extension of `entry` as the rows show it, in the 확장자 column and for 같은 확장자 선택:

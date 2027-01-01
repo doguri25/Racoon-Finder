@@ -27,7 +27,8 @@ fn scheme_names_roundtrip() {
             "remote",
             "shell",
             "collection",
-            "search"
+            "search",
+            "sticker"
         ]
     );
     for &s in Scheme::ALL {

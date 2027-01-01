@@ -60,7 +60,7 @@ impl AppState {
     pub(super) fn toggle_flat_view(&mut self, side: usize) -> Vec<Effect> {
         if let Some(refused) = self
             .blocked_here(side, Blocked::FlatView)
-            .or_else(|| self.blocked_in_collection(side, Blocked::FlatView))
+            .or_else(|| self.blocked_in_gathered(side, Blocked::FlatView))
         {
             return refused;
         }

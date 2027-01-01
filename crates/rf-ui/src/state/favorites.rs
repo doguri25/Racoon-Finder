@@ -34,12 +34,14 @@ use rf_platform::dnd::DragMods;
 
 use super::drop_rule;
 use super::{AppState, CollectionAsk, Effect, Hover, Moved, load};
-use crate::collections::collection_at;
 use crate::dialogs::{Modal, NameDialog};
 use crate::format::folder_label;
+use crate::gathered::{Gathered, gathered_at, wearing_path, wears_at};
 use crate::pick::Validity;
-use crate::places::{Place, PlaceKind, recent_slot};
+use crate::places::{Place, PlaceKind, recent_slot, worn_slot};
 use crate::settings::{Favorite, Settings};
+use crate::stickers::Wears;
+use crate::stickers::past::Said;
 use crate::words::{self, Blocked};
 
 /// How many folders the group of recent folders keeps.
@@ -58,13 +60,16 @@ pub enum Unkept {
     Link,
 }
 
-/// Where the keyboard cursor is in the group of recent folders.
+/// Where the keyboard cursor is among the rows of the sidebar that are none of its tree: in the group of
+/// recent folders, or on the head of the labels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecentAt {
     /// On the head "최근 폴더", which folds the group.
     Head,
     /// On the folder `n` of the group.
     Item(usize),
+    /// On the head "라벨과 태그", which folds the labels and tags.
+    Worn,
 }
 
 /// What [`AppState`] keeps of the favorites and the recent folders.
@@ -91,9 +96,12 @@ pub(super) struct Kept {
     pub(super) look: Look,
     /// The group is folded to its head.
     pub(super) folded: bool,
+    /// So are the labels and tags.
+    pub(super) worn_folded: bool,
     /// The folder each pane showed when [`AppState::note_visits`] looked last.
     pub(super) visited: [Option<VPath>; 2],
-    /// The keyboard cursor, while it is in the group (and then on no row of the tree).
+    /// The keyboard cursor, while it is in the group or on the head of the labels (and then on no row of
+    /// the tree).
     pub(super) cursor: Option<RecentAt>,
     /// The tabs that left a folder that was gone while a job ran (module `follow`).
     pub(super) left: Vec<super::follow::Left>,
@@ -181,6 +189,7 @@ impl AppState {
             self.set_favorites(settings.favorites.clone(), settings.favorites_emptied);
         effects.extend(self.set_recent_folders(settings.recent_visits()));
         self.set_recent_folded(settings.recent_folded);
+        effects.extend(self.set_worn_folded(settings.labels_folded));
         effects
     }
 
@@ -204,6 +213,7 @@ impl AppState {
         }
         effects.extend(self.take_recent_folders(settings.recent_visits()));
         self.set_recent_folded(settings.recent_folded);
+        effects.extend(self.set_worn_folded(settings.labels_folded));
         effects
     }
 
@@ -254,6 +264,7 @@ impl AppState {
         settings.favorites_emptied = self.kept.edited && settings.favorites.is_empty();
         settings.set_recent_visits(&self.kept.recent);
         settings.recent_folded = self.kept.folded;
+        settings.labels_folded = self.kept.worn_folded;
     }
 
     /// The places the list of favorites shows: the user's, or the system's until the first
@@ -332,7 +343,8 @@ impl AppState {
         found.cloned().collect()
     }
 
-    /// The places of the sidebar with `found` after the favorites and the collections.
+    /// The places of the sidebar with `found` after the favorites, the collections and, unless they are
+    /// folded away, the labels and tags.
     pub(super) fn places_with(&self, found: Vec<Place>) -> Vec<Place> {
         let collections = self.collections().iter().map(|one| Place {
             label: one.name().to_owned(),
@@ -341,22 +353,41 @@ impl AppState {
             space: None,
             ejects: None,
         });
+        let worn = if self.kept.worn_folded {
+            Vec::new()
+        } else {
+            self.worn_places()
+        };
+        let worn = worn.into_iter().map(|(what, label)| Place {
+            label,
+            path: wearing_path(&what),
+            kind: match what {
+                Wears::Label(label) => PlaceKind::Label(label),
+                Wears::Tag(_) => PlaceKind::Tag,
+            },
+            space: None,
+            ejects: None,
+        });
         self.shown_favorites()
             .into_iter()
             .chain(collections)
+            .chain(worn)
             .chain(found)
             .collect()
     }
 
-    /// The sidebar lists the collections there are now. The folders that are open in its trees stay
-    /// open, and the cursor of the keys stays on its row, or on the one that came in its place.
-    pub(super) fn place_collections(&mut self) -> Vec<Effect> {
-        // The places are still to be found: they come with the collections.
+    /// The sidebar lists the collections, the labels and the tags there are now. The folders that are open in
+    /// its trees stay open, and the cursor of the keys stays on its row, or on the one that came in its place.
+    pub(super) fn place_lists(&mut self) -> Vec<Effect> {
+        if self.kept.cursor == Some(RecentAt::Worn) && !self.has_worn() {
+            self.kept.cursor = None;
+        }
+        // The places are still to be found: they come with the lists.
         if self.places.is_empty() {
             return Vec::new();
         }
         let new = self.places_with(self.found_places());
-        let root = |place: &Place| (place.path.clone(), place.kind);
+        let root = |place: &Place| (place.path.clone(), place.kind, place.label.clone());
         if new.iter().map(root).eq(self.places.iter().map(root)) {
             return Vec::new();
         }
@@ -403,8 +434,14 @@ impl AppState {
                 Blocked::Favorite,
             ))];
         }
-        if collection_at(folder).is_some() {
-            let text = words::collection_blocked(Blocked::Favorite);
+        let blocked = match gathered_at(folder) {
+            Some(Gathered::Collection(_)) => Some(words::collection_blocked(Blocked::Favorite)),
+            Some(Gathered::Wears(what)) => {
+                Some(words::worn_blocked(Said::of(&what), Blocked::Favorite))
+            }
+            None => None,
+        };
+        if let Some(text) = blocked {
             return vec![Effect::Notice(text)];
         }
         let list = self.shown_as_list();
@@ -873,7 +910,54 @@ impl AppState {
         Vec::new()
     }
 
-    /// Where the keyboard cursor is in the group of recent folders, while it is.
+    /// The labels and tags are folded to their head.
+    pub fn worn_folded(&self) -> bool {
+        self.kept.worn_folded
+    }
+
+    /// Whether the sidebar has the head of the labels and tags: something has one.
+    pub fn has_worn(&self) -> bool {
+        self.stickers.used().items() > 0
+    }
+
+    pub fn set_worn_folded(&mut self, folded: bool) -> Vec<Effect> {
+        if self.kept.worn_folded == folded {
+            return Vec::new();
+        }
+        self.kept.worn_folded = folded;
+        let cursor = self.tree_cursor_row();
+        if folded && cursor.is_some_and(|row| self.is_worn_row(self.tree_keys, row)) {
+            self.tree_cursor = None;
+            self.kept.cursor = Some(RecentAt::Worn);
+        }
+        self.place_lists()
+    }
+
+    /// Folds the labels and tags to their head, or opens them again.
+    pub fn toggle_worn_fold(&mut self) -> Vec<Effect> {
+        self.set_worn_folded(!self.kept.worn_folded)
+    }
+
+    /// Whether row `row` of tree `tree` lists what has one label or one tag.
+    pub(super) fn is_worn_row(&self, tree: usize, row: usize) -> bool {
+        self.worn_of_row(tree, row).is_some()
+    }
+
+    /// The label or the tag whose list row `row` of tree `tree` is.
+    pub(super) fn worn_of_row(&self, tree: usize, row: usize) -> Option<Wears> {
+        let node = self.trees.get(tree)?;
+        wears_at(&node.node(node.node_at(row)?)?.path)
+    }
+
+    /// Where the head of the labels and tags shows among the rows of the tree with the keys (see
+    /// [`worn_slot`]); `None` while nothing has any.
+    pub(super) fn worn_slot(&self) -> Option<usize> {
+        self.has_worn()
+            .then(|| worn_slot(&self.trees[self.tree_keys].rows(), &self.places))
+    }
+
+    /// Where the keyboard cursor is in the group of recent folders or on the head of the labels, while it
+    /// is.
     pub fn recent_cursor(&self) -> Option<RecentAt> {
         self.kept.cursor
     }

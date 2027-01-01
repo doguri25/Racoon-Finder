@@ -134,6 +134,7 @@ mod usage;
 mod view;
 pub mod view_menu;
 pub mod viewer;
+mod wearing;
 pub mod windows;
 mod worn;
 
@@ -192,6 +193,10 @@ pub use view::{
     MAX_FOLDER_URI, MAX_FOLDER_VIEWS, MAX_THUMB_SIZE, MIN_COLUMN_WIDTH, MIN_THUMB_SIZE, Paging,
     ShownColumn, StoredView, THUMB_STEPS, TILE_WIDTH, UnknownParts, ViewMode, ViewStore,
     grid_shape, target, thumb_request_side,
+};
+use wearing::ask_originals;
+pub use wearing::{
+    Everywhere, Gave, InList, Originals, SIDEBAR_TAGS, ToAll, ToGive, ToOriginals, Told,
 };
 pub use worn::{WornChip, WornLine, WornMenu};
 
@@ -351,6 +356,12 @@ pub enum Effect {
     /// Find out on a worker thread which of these paths can be put in a collection, then call
     /// [`AppState::collected`].
     Collect(Collecting),
+    /// Look on a worker thread which of these items are there to get a label or a tag, then call
+    /// [`AppState::looked_to_give`].
+    LookToGive(ToGive),
+    /// Ask on a worker thread which of these items of the list of a label or a tag are on the disks that they
+    /// have it on, then call [`AppState::originals_asked`].
+    AskOriginals(Originals),
     /// This window changed the collections ([`AppState::collections`]), or gave one another name:
     /// save them, and hand them to the other windows ([`AppState::set_collections`]).
     CollectionsChanged(Option<Renamed>),
@@ -552,6 +563,8 @@ pub enum ToastAction {
     /// Undo the change of a collection that has this number, if it is still the last thing done: the
     /// items that were taken out go back in, and those that were put in go out.
     Step(u64),
+    /// Undo the change of labels or tags that has this stamp, if it is still the last thing done.
+    Stickers(u64),
 }
 
 /// What the photo viewer, the text viewer and the PDF viewer do and how they show things.
@@ -715,6 +728,9 @@ pub struct AppState {
     /// The moves drops made, by job, with how many items each carries: the end of one offers to
     /// undo it (DND-07).
     dragged_moves: HashMap<JobId, usize>,
+    /// The originals of a label's list that go to the trash, and how many that were chosen with them stay, as
+    /// their disks are not there: the end of the job tells of those (module `wearing`).
+    trash_leaves: Option<(Vec<VPath>, usize)>,
     /// The drag of another app over the window, while the system tells of one (module
     /// `outside`).
     outside: Option<outside::Outside>,
@@ -872,6 +888,7 @@ impl AppState {
             asked_convert: None,
             drag_submits: Vec::new(),
             dragged_moves: HashMap::new(),
+            trash_leaves: None,
             outside: None,
             beside_drag: None,
             subfolders: None,
@@ -1032,13 +1049,14 @@ impl AppState {
         // A list of the shell (휴지통, 내 PC) does some commands its own way, and refuses those
         // its capabilities leave out, saying why; so does the inside of an archive; a list of what
         // is below a folder refuses to make items, which would be in no folder the user can tell; and
-        // a collection, which is no folder, does the same, and takes items out for Delete.
+        // a collection, which is no folder, does the same, and takes items out for Delete, as the list of a
+        // label takes that off.
         let refused = self
             .privacy_way(side, &command)
             .or_else(|| self.shell_refusal(side, &command))
             .or_else(|| self.archive_refusal(side, &command))
             .or_else(|| self.deep_refusal(side, &command))
-            .or_else(|| self.collection_refusal(side, &command));
+            .or_else(|| self.gathered_refusal(side, &command));
         let effects = refused.unwrap_or_else(|| self.command(side, command, mods, paging, now));
         Some(effects)
     }
@@ -1215,7 +1233,8 @@ impl AppState {
 
     /// Opens row `row` of pane `side` (Enter or a double click): a folder shows in the tab, or
     /// in a new tab beside a pinned one (and in the other pane with navigation sync), a file
-    /// opens in its app (an archive as a folder), and a link is followed first.
+    /// opens in its app (an archive as a folder), and a link is followed first. In the list of a label the
+    /// item's disk is asked before any of that.
     pub fn open_row(&mut self, side: usize, row: usize) -> Vec<Effect> {
         self.activate(side);
         if let Some(place) = self.shell_place_of(side) {
@@ -1225,10 +1244,20 @@ impl AppState {
         if let Some(missing) = missing.and_then(|entry| entry.missing) {
             return vec![Effect::Notice(words::original_missing(missing).to_owned())];
         }
-        let viewed = self.opens_in_viewer(side, row);
-        let tab = self.tab_mut(side);
-        match tab.open_target(row) {
-            Some(OpenAction::Navigate(folder)) => {
+        if self.opens_in_viewer(side, row) {
+            return self.show_photos(side);
+        }
+        let index = self.panes[side].active();
+        let tab = self.tab(side);
+        let Some(how) = tab.open_target(row) else {
+            return Vec::new();
+        };
+        if let Some(what) = self.wears_of(side) {
+            let paths = vec![how.path().clone()];
+            return ask_originals(what, paths, ToOriginals::Open { tab: tab.id(), how });
+        }
+        match how {
+            OpenAction::Navigate(folder) => {
                 // A folder from a list of what is below another may be many folders down, and one from
                 // a collection anywhere: no one move of the other pane follows it there.
                 let deep = tab.gathers();
@@ -1241,16 +1270,11 @@ impl AppState {
                 }
                 effects
             }
-            Some(OpenAction::OpenFile(_)) if viewed => self.show_photos(side),
-            Some(OpenAction::OpenFile(file)) => {
-                let index = self.panes[side].active();
-                self.open_file(side, index, file)
-            }
-            Some(OpenAction::Follow(link)) => vec![Effect::Follow {
+            OpenAction::OpenFile(file) => self.open_file(side, index, file),
+            OpenAction::Follow(link) => vec![Effect::Follow {
                 generation: tab.generation(),
                 link,
             }],
-            None => Vec::new(),
         }
     }
 
@@ -1369,7 +1393,8 @@ impl AppState {
     /// items), when a picker is open. The well-known folders are the favorites the sidebar lists
     /// until the user edits the list; after that the user's own come in their place. The same
     /// places found again keep the trees as they are, with their new spaces. A tab that shows
-    /// 내 PC lists the drives again. The places take their names in the language of the moment
+    /// 내 PC lists the drives again, and when they are others now, so does one that shows a collection or the
+    /// list of a label. The places take their names in the language of the moment
     /// as they come: a worker may have found them before it changed (I18N-01).
     pub fn set_places(&mut self, places: &[Place]) -> Vec<Effect> {
         let places: Vec<Place> = places
@@ -1391,6 +1416,7 @@ impl AppState {
         // the user opened them; other places start them again.
         let root = |place: &Place| (place.label.clone(), place.path.clone(), place.kind);
         let same = new.iter().map(root).eq(self.places.iter().map(root));
+        let drives_changed = !same && !self.places.is_empty();
         self.places = new;
         let mut effects = if same {
             Vec::new()
@@ -1398,6 +1424,10 @@ impl AppState {
             self.reroot_places()
         };
         effects.extend(self.relist_shell(rf_vfs::ShellPlace::Computer));
+        // An item of a list of many places may be there now whose disk was not, or the other way round.
+        if drives_changed {
+            effects.extend(self.relist_gathered());
+        }
         effects
     }
 
@@ -1413,6 +1443,13 @@ impl AppState {
     pub fn reword(&mut self) -> Vec<Effect> {
         for place in self.places.iter_mut().chain(&mut self.kept.known) {
             place.relabel();
+        }
+        for (what, name) in self.worn_places() {
+            let path = crate::gathered::wearing_path(&what);
+            let place = self.places.iter_mut().find(|place| place.path == path);
+            if let Some(place) = place {
+                place.label = name;
+            }
         }
         let roots = pick::tree_roots(&self.places);
         for tree in &mut self.trees {
@@ -1846,6 +1883,7 @@ impl AppState {
             | LoadEvent::Inside { .. }
             | LoadEvent::Locked { .. }
             | LoadEvent::Disk { .. }
+            | LoadEvent::Wearing { .. }
             | LoadEvent::Met { .. }
             | LoadEvent::Names { .. } => Vec::new(),
         };

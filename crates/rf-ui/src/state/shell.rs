@@ -47,7 +47,8 @@ use super::archive::ArchiveWays;
 use super::deep::common_folder;
 use super::links::{LinkFacts, link_facts};
 use super::{AppState, Effect, RIGHT};
-use crate::collections::collection_at;
+use crate::gathered::is_gathered;
+use crate::keys::Command;
 use crate::words::{self, Blocked, ShellAction};
 
 /// What a worker is to ask of the system (`crate::open::shell`).
@@ -120,6 +121,10 @@ pub enum MenuShown {
     /// 반대 패널에 열기, 이름 바꾸기, 모음 지우기…; what it chooses goes to
     /// [`AppState::side_row_command`].
     Collection { row: usize },
+    /// The menu of the label or the tag at row `row` of the tree with the keys (the menu key on it): 열기,
+    /// 반대 패널에 열기, 이름 바꾸기, 모두에서 떼기…; what it chooses goes to
+    /// [`AppState::side_row_command`].
+    Worn { row: usize },
     /// The menu of 휴지통 at row `row` of the tree with the keys (the menu key on it): 열기, 반대
     /// 패널에 열기, 휴지통 비우기…; what it chooses goes to [`AppState::side_row_command`].
     Trash { row: usize },
@@ -574,7 +579,10 @@ impl AppState {
             (AppVerb::Paste, false) => self.paste(side, false),
             (AppVerb::Rename, true) => self.rename(side),
             (AppVerb::Delete { permanent: false }, true) => self.trash(side),
-            (AppVerb::Delete { permanent: true }, true) => self.delete_permanently(side),
+            // Where the key deletes nothing for good, neither does the menu.
+            (AppVerb::Delete { permanent: true }, true) => self
+                .gathered_refusal(side, &Command::DeletePermanently)
+                .unwrap_or_else(|| self.delete_permanently(side)),
             (AppVerb::Cut, true) => self.put_on_clipboard(side, true),
             (AppVerb::Copy, true) => self.put_on_clipboard(side, false),
             // A folder's own menu has none of the items' commands: none of them acts on the
@@ -785,7 +793,7 @@ impl AppState {
     pub fn folder_terminal(&mut self) -> Vec<Effect> {
         if let Some(refused) = self
             .blocked_here(self.active, Blocked::Terminal)
-            .or_else(|| self.blocked_in_collection(self.active, Blocked::Terminal))
+            .or_else(|| self.blocked_in_gathered(self.active, Blocked::Terminal))
         {
             return refused;
         }
@@ -811,14 +819,14 @@ impl AppState {
         self.in_system_files(folder)
     }
 
-    /// `folder` of the active pane in the system's own file manager. The trash, 내 PC and a
-    /// collection are no folders: a notice says so.
+    /// `folder` of the active pane in the system's own file manager. The trash, 내 PC, a
+    /// collection and the list of a label are no folders: a notice says so.
     fn in_system_files(&mut self, folder: VPath) -> Vec<Effect> {
         if let Some(refused) = self.blocked_here(self.active, Blocked::SystemFiles) {
             return refused;
         }
-        if collection_at(&folder).is_some()
-            && let Some(refused) = self.blocked_in_collection(self.active, Blocked::SystemFiles)
+        if is_gathered(&folder)
+            && let Some(refused) = self.blocked_in_gathered(self.active, Blocked::SystemFiles)
         {
             return refused;
         }

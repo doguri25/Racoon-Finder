@@ -61,3 +61,97 @@ tag-too-many = An item can have at most { $most } tags
 # What a screen reader says for a field. $name: the label's color.
 label-field = Name of the { $name } label
 label-name-too-long = The name of a label can have at most { $most } characters
+
+## The list of a label or a tag: all items that have it, whatever folder they are in. $kind: label or tag. $name: what it is called. $count: how many items.
+
+# The head in the sidebar.
+place-stickers = Labels and Tags
+worn-empty = No item has this { $kind ->
+        [tag] tag. Drop files or folders here, or use Label and Tags in their menu
+       *[label] label. Drop files or folders here, or use Label and Tags in their menu
+    }
+# After a drop or a paste into the list, or a drop on its row in the sidebar.
+worn-given = Added the { $kind ->
+        [tag] tag
+       *[label] label
+    } “{ $name }” to { $count ->
+        [one] 1 item
+       *[other] { $count } items
+    }
+worn-has-them = All of them already have the { $kind ->
+        [tag] tag
+       *[label] label
+    } “{ $name }”
+# When some of them can't have it. $left: how many.
+worn-left-out = { $count ->
+        [0] No other item got the { $kind ->
+            [tag] tag
+           *[label] label
+        } “{ $name }”: { $left } missing or not a file or folder on a disk
+       *[other] Added the { $kind ->
+            [tag] tag
+           *[label] label
+        } “{ $name }” to { $count ->
+            [one] 1 item
+           *[other] { $count } items
+        }. Skipped { $left } that are missing or can't have it
+    }
+worn-taken-off = Removed the { $kind ->
+        [tag] tag
+       *[label] label
+    } “{ $name }” from { $count ->
+        [one] 1 item. The original stays where it is
+       *[other] { $count } items. The originals stay where they are
+    }
+# When the original of one of them is missing.
+worn-taken-off-gone = Removed the { $kind ->
+        [tag] tag
+       *[label] label
+    } “{ $name }” from { $count ->
+        [one] 1 item
+       *[other] { $count } items
+    }
+# It was to come off, or to be called otherwise, and no item has it.
+worn-by-none = No item has the { $kind ->
+        [tag] tag
+       *[label] label
+    } “{ $name }”
+worn-nothing-gone = No item of this list is missing
+originals-left = { $count ->
+        [one] 1 item was left where it is: its drive or server isn't connected
+       *[other] { $count } items were left where they are: their drives or servers aren't connected
+    }
+
+## What can't be done in such a list (the rest is shell-blocked in trash.ftl)
+
+worn-deletes-nothing = The list of a { $kind ->
+        [tag] tag
+       *[label] label
+    } doesn't delete originals permanently. Delete them in the folder they are in
+worn-moves-nothing = Items can't be moved into the list of a { $kind ->
+        [tag] tag. Paste to give them the tag
+       *[label] label. Paste to give them the label
+    } and leave the originals where they are
+
+## The windows that rename a tag, and take a label or a tag off all items
+
+tag-rename-title = Rename Tag
+tags-merge-title = Merge Tags
+# $to: the tag there is already. $count: how many items have it.
+tags-merge = { $count ->
+        [one] 1 item already has
+       *[other] { $count } items already have
+    } the tag “{ $to }”. Merge “{ $from }” into it?
+tags-merge-button = Merge
+worn-take-off-title = Remove { $kind ->
+        [tag] Tag
+       *[label] Label
+    } from All Items
+worn-take-off = Remove the { $kind ->
+        [tag] tag
+       *[label] label
+    } “{ $name }” from { $count ->
+        [one] 1 item? The original stays where it is
+       *[other] { $count } items? The originals stay where they are
+    }
+worn-take-off-button = Remove

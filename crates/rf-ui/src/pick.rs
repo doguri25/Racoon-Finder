@@ -23,12 +23,13 @@ use std::ffi::OsString;
 use rf_core::{ErrorKind, VPath};
 use rf_jobs::{ConflictPolicy, LinkKind, SymlinkMode, TransferMode, TransferOptions, TransferSpec};
 
-use crate::collections::collection_at;
 use crate::format::{folder_label, short_path};
+use crate::gathered::is_gathered;
 use crate::i18n::Spoken;
 use crate::jobs::SharedReport;
 use crate::pane::next_generation;
 use crate::places::Place;
+use crate::stickers::past::Said;
 use crate::words;
 
 /// How many recent targets the picker offers and the app keeps.
@@ -166,6 +167,10 @@ pub enum Validity {
     /// The 휴지통 of the sidebar, under rows of a collection: Delete takes such a row out and leaves the
     /// original, so a drop there does not say which of the two is meant.
     FromCollection,
+    /// A label or a tag that all the items have already.
+    Worn(Said),
+    /// The 휴지통 of the sidebar, under rows of the list of a label or a tag, as for those of a collection.
+    FromWearing,
     /// The location is read-only: a warning, the job may still fail.
     NotWritable,
     /// The files need more room than is free there: a warning. With folders among the items
@@ -406,8 +411,8 @@ fn grouped(
         .filter_map(|(head, folders)| {
             let items: Vec<Target> = folders
                 .into_iter()
-                // A collection is no folder: nothing goes into it from here.
-                .filter(|(_, path)| collection_at(path).is_none() && seen.insert(path.clone()))
+                // A list of items of many places is no folder: nothing goes into it from here.
+                .filter(|(_, path)| !is_gathered(path) && seen.insert(path.clone()))
                 .map(|(label, path)| Target {
                     note: short_path(&path.to_string(), NOTE_CHARS),
                     validity: validate(req, &path, None),

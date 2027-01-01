@@ -1,3 +1,4 @@
+use std::slice;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -11,14 +12,15 @@ use slint::Model as _;
 use super::super::super::testkit::Bench;
 use super::super::{FILE, file};
 use super::*;
+use crate::gathered::wearing_path;
 use crate::jobs::{History, JobEffect, Started};
 use crate::keys::{Command, Mods};
-use crate::state::{AppState, Effect, LEFT, Paging, StickerAsk};
+use crate::state::{AppState, Effect, InList, LEFT, Paging, StickerAsk, ToAll, ToGive, Told};
 use crate::stickers::disks::DiskSeen;
 use crate::stickers::file::Loaded;
 use crate::stickers::meet::Met;
-use crate::stickers::tests::{at, give, items, label_at, tag, whole};
-use crate::stickers::{Change, Label, MOST_TAGS, Proof, Targets};
+use crate::stickers::tests::{add, at, give, items, label_at, tag, whole};
+use crate::stickers::{self, Change, Label, MOST_TAGS, Proof, Targets};
 use crate::windows::with_window;
 use crate::words::JobWork;
 
@@ -897,5 +899,152 @@ fn what_has_no_room_is_told() {
     c.update(|state| state.click_row(LEFT, 0, false, false));
     ask(c, StickerAsk::Tag(tag("one more")));
     assert!(tells() > 0, "it is told");
+    bench.finish();
+}
+
+/// A tag that very many items have gets another name by a worker. The windows that list it, and their
+/// sidebars, have the new name in the same step as the items, and the old one again with one undo.
+#[test]
+fn a_tag_that_many_have_is_renamed_by_a_worker_and_its_list_goes_along() {
+    static HANDED: Handed = Mutex::new(Vec::new());
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let bench = bench(&dir);
+    let c = bench.controller();
+    c.stickers
+        .back
+        .set(|_, work| HANDED.lock().expect("no test panicked").push(work));
+    let many = MUCH_TO_TURN + 1;
+    let old = Wears::Tag(tag("old"));
+    let new = Wears::Tag(tag("new"));
+    c.stickers.change(move |all| {
+        let names: Vec<String> = (0..many).map(|number| number.to_string()).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        all.change(&items("a", &names), &add(&["old"]))
+    });
+    c.share_stickers();
+    let list = || {
+        let state = c.state.borrow();
+        let tab = state.as_ref().expect("a state").panes()[LEFT].active_tab();
+        tab.location().clone()
+    };
+    let listed = || {
+        let state = c.state.borrow();
+        let worn = state.as_ref().expect("a state").worn_places();
+        worn.into_iter().map(|(what, _)| what).collect::<Vec<_>>()
+    };
+    c.update(|state| state.go_to(wearing_path(&old)));
+    assert_eq!((list(), listed()), (wearing_path(&old), vec![old.clone()]));
+
+    let order = HistoryOrder::default();
+    let todo = ToAll::Rename {
+        from: tag("old"),
+        to: tag("new"),
+    };
+    c.change_everywhere(Everywhere { todo, order });
+    assert_eq!(list(), wearing_path(&old), "the window goes on meanwhile");
+    take_until(c, &HANDED, || list() == wearing_path(&new));
+    assert_eq!(listed(), slice::from_ref(&new));
+    assert_eq!(c.stickers.all().count(&new), many);
+
+    c.update(AppState::undo);
+    take_until(c, &HANDED, || list() == wearing_path(&old));
+    assert_eq!(listed(), [old]);
+    assert_eq!(c.undoes(), None);
+    bench.finish();
+}
+
+/// To take a label off the rows of a disk that is not there, all items that have it are gone through: when they
+/// are very many, a worker does that, be it for one row.
+#[test]
+fn a_label_that_many_have_comes_off_what_is_away_by_a_worker() {
+    static HANDED: Handed = Mutex::new(Vec::new());
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let bench = bench(&dir);
+    let c = bench.controller();
+    c.stickers
+        .back
+        .set(|_, work| HANDED.lock().expect("no test panicked").push(work));
+    // One more than that, as the first of them goes alone.
+    let away = MUCH_TO_TURN + 2;
+    c.stickers.change(move |all| {
+        let disk = |id: &str| DiskSeen::new(Some(id.to_owned()), at("e"), true);
+        all.disk_seen(&disk("one"));
+        let names: Vec<String> = (0..away).map(|number| number.to_string()).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        all.change(&items("e", &names), &give(Label::Red));
+        all.change(&items("e", &["blue"]), &give(Label::Blue));
+        // A worker has looked at them, and then another stick came to the place.
+        let met = names.iter().chain(&["blue"]).map(|name| Met::Renewed {
+            path: at("e").join(name).expect("a name"),
+            proof: Proof::default(),
+            as_of: None,
+        });
+        all.meet_them(met.collect());
+        all.disk_seen(&disk("two"));
+    });
+    c.share_stickers();
+    let take_off = |label: Label, most: usize| {
+        let (all, what) = (c.stickers.all(), Wears::Label(label));
+        let rows = all.wearers(&what).into_iter().take(most);
+        let away = rows.map(|wearer| all.away_name(&wearer)).collect();
+        let change = Change {
+            label: LabelChange::TakeOff,
+            ..Change::default()
+        };
+        let told = Told {
+            what,
+            off: true,
+            gone: true,
+            left_out: 0,
+        };
+        c.give_stickers(Giving {
+            targets: Arc::default(),
+            change,
+            what: Said::Label,
+            order: HistoryOrder::default(),
+            at: Some(InList { told, away }),
+        });
+    };
+    // A few take no time.
+    take_off(Label::Blue, 1);
+    assert_eq!(count(c, Label::Blue), 0);
+    assert!(!c.stickers.working.get());
+
+    for (rows, left) in [(1, away - 1), (away, 0)] {
+        let before = count(c, Label::Red);
+        take_off(Label::Red, rows);
+        assert!(c.stickers.working.get(), "{rows} rows");
+        assert_eq!(count(c, Label::Red), before, "the window goes on meanwhile");
+        take_until(c, &HANDED, || c.stickers.turns.borrow().is_empty());
+        assert_eq!(count(c, Label::Red), left);
+    }
+    bench.finish();
+}
+
+/// What a worker found to be there gets the label of the list that it was dropped on, where it is.
+#[test]
+fn what_is_dropped_on_a_label_gets_it_where_it_is() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "a").expect("a file");
+    let bench = bench(&dir);
+    let c = bench.controller();
+    c.stickers.back.set(|_, work| drop(work));
+    let [there, gone] =
+        [file, dir.path().join("gone.txt")].map(|path| VPath::local(path).expect("a local path"));
+    let asked = ToGive {
+        what: Wears::Label(Label::Red),
+        paths: vec![there.clone(), gone.clone()],
+        left_out: 0,
+    };
+    // As the worker does.
+    let (items, lost) = c.loader.items_to_keep(&asked.paths, stickers::MOST_ITEMS);
+    assert_eq!((items.len(), lost), (1, 1));
+    c.update(|state| state.looked_to_give(asked, items, lost));
+
+    let all = c.stickers.all();
+    let label = |path| all.at(path).and_then(|sticker| sticker.label);
+    assert_eq!((label(&there), label(&gone)), (Some(Label::Red), None));
+    assert_eq!(c.undoes(), Some(Said::Label));
     bench.finish();
 }

@@ -138,7 +138,8 @@ impl VPath {
                 | Scheme::Remote
                 | Scheme::Shell
                 | Scheme::Collection
-                | Scheme::Search),
+                | Scheme::Search
+                | Scheme::Sticker),
             ) => {
                 let Some(rest) = rest.strip_prefix("//") else {
                     return Err(PathError::Unsupported(format!(

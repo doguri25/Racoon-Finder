@@ -10,6 +10,7 @@ use rf_core::VPath;
 use rf_platform::{DiskId, DiskSpace, KnownFolder, RootKind};
 use rf_vfs::ShellPlace;
 
+use crate::stickers::Label;
 use crate::tree::TreeRowData;
 use crate::words;
 
@@ -25,6 +26,10 @@ pub enum PlaceKind {
     /// A collection (FIND-07), under "모음", which shows while there is one. It is a list, as the
     /// places of the shell are.
     Collection,
+    /// All that has one label, under "라벨과 태그", which shows while something has one. It is a list too.
+    Label(Label),
+    /// All that has one tag, after the labels.
+    Tag,
     /// A drive or mounted volume, under "드라이브".
     Drive,
     /// A place of the shell (NAV-16): 내 PC, first under "드라이브", or 휴지통, after the drives.
@@ -36,6 +41,11 @@ impl PlaceKind {
     /// Whether the place is listed under "즐겨찾기": a well-known folder or one the user keeps.
     pub fn is_favorite(self) -> bool {
         matches!(self, PlaceKind::Favorite(_) | PlaceKind::Kept)
+    }
+
+    /// Whether it lists what has one label or one tag.
+    pub fn is_worn(self) -> bool {
+        matches!(self, PlaceKind::Label(_) | PlaceKind::Tag)
     }
 
     /// Whether the system has it, not the user's own lists: 내 PC, a drive or 휴지통.
@@ -71,6 +81,19 @@ pub fn recent_slot(rows: &[TreeRowData], places: &[Place]) -> usize {
         .unwrap_or(rows.len())
 }
 
+/// The position among the `rows` of the sidebar's folder tree, whose roots are `places`, where the head
+/// "라벨과 태그" shows: right before the first label or tag, or where that would be while they are folded away,
+/// before the first place that the system has. It comes after the group of recent folders where both are to
+/// show at one place.
+pub fn worn_slot(rows: &[TreeRowData], places: &[Place]) -> usize {
+    rows.iter()
+        .position(|row| {
+            let place = row.root.and_then(|root| places.get(root));
+            place.is_some_and(|place| place.kind.is_worn() || place.kind.is_found())
+        })
+        .unwrap_or(rows.len())
+}
+
 /// One row of the sidebar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
@@ -99,7 +122,8 @@ impl Place {
                     self.label = drive_label(&kind);
                 }
             }
-            PlaceKind::Kept | PlaceKind::Collection => {}
+            // What a label is called is known where the names are that the user gave.
+            PlaceKind::Kept | PlaceKind::Collection | PlaceKind::Label(_) | PlaceKind::Tag => {}
         }
     }
 }

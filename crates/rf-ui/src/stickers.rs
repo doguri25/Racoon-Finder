@@ -13,7 +13,8 @@
 //! the app itself does with files its stickers follow by the reports of its jobs ([`follow`]). What the user
 //! did to the labels and tags can be undone ([`past`]).
 //!
-//! Which places got theirs with the files that came there is kept for the lists ([`came`]).
+//! Which places got theirs with the files that came there is kept for the lists ([`came`]), and a list of all
+//! that wears one of them is made of it ([`wearers`]).
 //!
 //! [`Stickers`] is plain data: nothing here asks a disk, which a worker does. A clone shares all that is not
 //! changed after it ([`Stickers::serial`]), so that a worker can have one of its own.
@@ -43,6 +44,7 @@ pub mod meet;
 pub mod past;
 #[cfg(test)]
 pub mod tests;
+pub(crate) mod wearers;
 
 use came::Came;
 use folders::Folders;
@@ -145,7 +147,7 @@ impl Tag {
 
     /// The tag of the file that is written as `text`, however long it is: what was kept once is not
     /// dropped for a rule of today. `None` when nothing is left of it.
-    fn read(text: &str) -> Option<Tag> {
+    pub(crate) fn read(text: &str) -> Option<Tag> {
         let text = without_controls(text);
         let text = text
             .trim_start_matches(|c: char| c == '#' || c.is_whitespace())
@@ -461,6 +463,13 @@ impl Used {
     fn spelled(&self, tag: &Tag) -> Tag {
         let known = self.tags.get_key_value(tag);
         known.map_or(tag, |(known, _)| known).clone()
+    }
+
+    /// The tag is written as `tag` from now on, when it is used.
+    fn spell(&mut self, tag: &Tag) {
+        if let Some(count) = self.tags.remove(tag) {
+            self.tags.insert(tag.clone(), count);
+        }
     }
 
     fn add(&mut self, sticker: &Sticker) {
@@ -997,6 +1006,7 @@ impl Stickers {
                     dir: *dir,
                     before: before.clone(),
                     after: after.clone(),
+                    apart: None,
                 });
             }
             fresh.push((name.as_os_str(), *dir, after));

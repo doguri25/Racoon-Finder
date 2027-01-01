@@ -7,21 +7,19 @@
 //! along with the files of a job: the window asks for it ([`Effect::Stickers`], [`Effect::TurnStickers`]), and
 //! hears how it went ([`AppState::stickers_given`], [`AppState::stickers_turned`]).
 
-use std::collections::HashMap;
-use std::collections::hash_map::Entry as Slot;
 use std::ffi::OsString;
-use std::path::Path;
 use std::sync::Arc;
 
-use rf_core::{Entry, EntryKind, VPath};
+use rf_core::{Entry, EntryKind};
 use rf_jobs::HistoryOrder;
 
 use super::tag_form::{TagForm, most_used};
+use super::wearing::{Everywhere, InList, by_folder};
 use super::{AppState, Effect};
 use crate::dialogs::Modal;
 use crate::keys::Command;
 use crate::stickers::past::{Said, Turned};
-use crate::stickers::{Change, Changed, Label, LabelChange, Stickers, Tag, Targets, Wears};
+use crate::stickers::{Change, Label, LabelChange, Stickers, Tag, Targets, Wears};
 use crate::words::{self, Blocked};
 
 /// How many of the tags that are used most 라벨과 태그 ▸ has.
@@ -72,6 +70,8 @@ impl StickerAsk {
 pub enum StickerWork {
     /// Then call [`AppState::stickers_given`].
     Give(Giving),
+    /// So it is once this is done to all items that wear something.
+    Everywhere(Everywhere),
     /// These labels get these names; `None` for that of the color.
     Name(Vec<(Label, Option<String>)>),
 }
@@ -85,6 +85,8 @@ pub struct Giving {
     pub what: Said,
     /// The engine's history as it was asked for.
     pub order: HistoryOrder,
+    /// It was asked for in the list of a label or a tag, or by a drop or a paste there.
+    pub at: Option<InList>,
 }
 
 /// What 라벨과 태그 ▸ of a pane offers.
@@ -115,8 +117,10 @@ impl AppState {
     }
 
     /// They are `stickers` from now on, in all windows.
-    pub fn set_stickers(&mut self, stickers: Arc<Stickers>) {
+    /// The sidebar lists the labels and tags that are used now.
+    pub fn set_stickers(&mut self, stickers: Arc<Stickers>) -> Vec<Effect> {
         self.stickers = stickers;
+        self.place_lists()
     }
 
     /// Whether something that the user wants done to them is not done yet, in any window: it waits for its
@@ -157,6 +161,11 @@ impl AppState {
             ToTurn::Stickers(what, _) => Some(what),
             ToTurn::Collection(_) | ToTurn::Job => None,
         }
+    }
+
+    /// Whether an undo undoes the change of labels or tags with the number `stamp` now.
+    pub(super) fn undoes_stickers(&self, stamp: u64) -> bool {
+        matches!(self.to_undo(), Some(ToTurn::Stickers(_, next)) if next == stamp)
     }
 
     /// Asks that the last change of labels and tags, which has the number `stamp`, is undone, or the one that
@@ -304,39 +313,9 @@ impl AppState {
                 .into_iter()
                 .collect());
         }
-        let mut targets: Vec<Targets> = Vec::new();
-        let mut places: HashMap<VPath, usize> = HashMap::new();
-        for row in rows {
-            let Some(path) = tab.path_of(row) else {
-                continue;
-            };
-            let Some((folder, name)) = path.parent().zip(path.as_local().and_then(Path::file_name))
-            else {
-                continue;
-            };
-            let at = match places.entry(folder) {
-                Slot::Occupied(slot) => *slot.get(),
-                Slot::Vacant(slot) => {
-                    let folder = slot.key().clone();
-                    targets.push(Targets {
-                        folder,
-                        names: Vec::new(),
-                    });
-                    *slot.insert(targets.len() - 1)
-                }
-            };
-            targets[at].names.push((name.to_owned(), is_dir(row)));
-        }
-        Ok(targets)
-    }
-
-    /// What this window asked for was done as `changed` says. The rows show it; a notice tells only of what
-    /// there was no room for.
-    pub fn stickers_given(&self, what: Said, changed: Changed) -> Vec<Effect> {
-        if self.quitting || changed.over == 0 {
-            return Vec::new();
-        }
-        vec![Effect::Notice(words::stickers_over(what, changed.over))]
+        Ok(by_folder(
+            rows.filter_map(|row| Some((tab.path_of(row)?, is_dir(row)))),
+        ))
     }
 
     /// What this window asked for was undone, or done `again`, as `turned` says: a notice tells.
@@ -344,7 +323,7 @@ impl AppState {
         if self.quitting {
             return Vec::new();
         }
-        let text = words::stickers_turned(turned.what, turned.paths.len(), again);
+        let text = words::stickers_turned(turned.what, turned.items(), again);
         vec![Effect::Notice(text)]
     }
 }

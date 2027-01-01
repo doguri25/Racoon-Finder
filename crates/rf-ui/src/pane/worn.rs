@@ -1,7 +1,7 @@
 //! What the rows of a list wear, which is the labels and tags of [`crate::stickers`], and the filter by it.
 //!
 //! The list of one folder has the folder's own map, which all share: to give it to a tab costs nothing. A list
-//! of many folders (what is below one, a collection) has a [`Table`] of those that something in them is known
+//! of many folders (what is below one, a collection, all that wears one label) has a [`Table`] of those that something in them is known
 //! of, and so has one of a folder where very many items wear something, which are faster to look up there. It
 //! is made here while it is short, and on a worker for very many items ([`Tab::dress`]).
 //!
@@ -16,9 +16,11 @@ use std::fmt;
 use std::sync::Arc;
 
 use rf_core::{Entry, EntryKind, VPath};
+use rf_vfs::Change;
 
 use super::{INLINE_SORT_ROWS, LoadStatus, Row, Tab};
-use crate::collections::{Items, collection_at};
+use crate::collections::Items;
+use crate::gathered::{Gathered, Source, gathered_at};
 use crate::loader::Snapshot;
 use crate::selection::{AT_ONCE, read_ahead};
 use crate::stickers::came::Came;
@@ -29,6 +31,10 @@ use table::Table;
 
 pub(super) mod placed;
 mod table;
+
+/// The most items of folders in which something changed that are looked through on the thread of the window to
+/// tell which rows of a list of all that wears one label go: that takes some milliseconds.
+const MOST_COMPARED: usize = 20_000;
 
 /// What the rows of a list wear, by the names of the rows, and what the labels are called. Two are equal
 /// when the rows show the same with both.
@@ -158,17 +164,21 @@ pub(crate) enum Wearers {
     Below(VPath),
     /// Those of the items of a collection; `None` for one that is no more.
     Of(Option<Arc<Items>>),
+    /// Those of all that wears this.
+    Wearing(Wears),
 }
 
 impl Wearers {
     /// Those of a list of `place`, or of what is below it (`deep`); `kept` are the items of a collection.
-    pub(crate) fn new(place: &VPath, deep: bool, kept: Option<&Arc<Items>>) -> Wearers {
-        if collection_at(place).is_some() {
-            Wearers::Of(kept.cloned())
-        } else if deep {
-            Wearers::Below(place.clone())
-        } else {
-            Wearers::In(place.clone())
+    pub(crate) fn new(place: &VPath, deep: bool, kept: Option<&Source>) -> Wearers {
+        match gathered_at(place) {
+            Some(Gathered::Collection(_)) => Wearers::Of(match kept {
+                Some(Source::Items(items)) => Some(Arc::clone(items)),
+                _ => None,
+            }),
+            Some(Gathered::Wears(what)) => Wearers::Wearing(what),
+            None if deep => Wearers::Below(place.clone()),
+            None => Wearers::In(place.clone()),
         }
     }
 
@@ -189,6 +199,7 @@ impl Wearers {
             },
             Wearers::Below(folder) => many(Table::below(folder, stickers)),
             Wearers::Of(Some(items)) => many(Table::of_items(items, stickers)),
+            Wearers::Wearing(what) => many(Table::of_wearers(what, stickers)),
             Wearers::Of(None) => List::Nothing,
         };
         Worn {
@@ -207,7 +218,8 @@ impl Wearers {
             Wearers::Of(Some(items)) => {
                 stickers.unseen_of(items.list().iter().map(|item| &item.path))
             }
-            Wearers::Of(None) => 0,
+            // Once one is seen, the list is made again.
+            Wearers::Of(None) | Wearers::Wearing(_) => 0,
         }
     }
 
@@ -220,6 +232,7 @@ impl Wearers {
             Wearers::Of(Some(items)) => {
                 items.list().len() > INLINE_SORT_ROWS && !stickers.is_empty()
             }
+            Wearers::Wearing(what) => stickers.count(what) > INLINE_SORT_ROWS,
         }
     }
 }
@@ -365,7 +378,7 @@ impl Tab {
     pub(crate) fn dress(
         &mut self,
         stickers: &Arc<Stickers>,
-        kept: Option<&Arc<Items>>,
+        kept: Option<&Source>,
     ) -> Option<DressRequest> {
         let wearers = Wearers::new(&self.location, self.deep.is_some(), kept);
         let dressed = (stickers.serial(), self.generation);
@@ -392,6 +405,49 @@ impl Tab {
         }
         self.wear(worn);
         None
+    }
+
+    /// The labels and tags that the rows of the list of all that wears one of them were found by, as the
+    /// worker says that lists it.
+    pub(super) fn found_by(&mut self, generation: u64, stickers: &Snapshot) {
+        if self.generation == generation {
+            self.found_by = Some(Arc::clone(&stickers.0));
+        }
+    }
+
+    /// The tab asks for the list of all that wears a label or a tag by `stickers`.
+    pub(crate) fn asks_by(&mut self, stickers: &Stickers) {
+        self.asked_by = stickers.serial();
+    }
+
+    /// Brings the list of all that wears a label or a tag up to what `stickers` say: the rows go whose items
+    /// do not wear it any more. Whether it has to be listed again, as others wear it now, which a worker has
+    /// to look at first.
+    pub(crate) fn follow_wearers(&mut self, stickers: &Arc<Stickers>) -> bool {
+        // What changes while it is being listed counts once the rows are there.
+        if self.status != LoadStatus::Ready {
+            return false;
+        }
+        let Some(what) = self.lists_wearers() else {
+            return false;
+        };
+        let serial = stickers.serial();
+        let Some(before) = self
+            .found_by
+            .take_if(|before| serial != self.asked_by && serial != before.serial())
+        else {
+            return false;
+        };
+        self.found_by = Some(Arc::clone(stickers));
+        let since = stickers.worn_since(&before, &what, MOST_COMPARED);
+        if since.more {
+            return true;
+        }
+        if !since.gone.is_empty() {
+            let gone = since.gone.into_iter().map(Change::Removed);
+            self.apply_changes(self.generation, gone.collect());
+        }
+        false
     }
 
     /// Takes what a worker made for a [`DressRequest`] of the tab. `false`, and no change, for what it no
@@ -789,7 +845,7 @@ mod tests {
         let mut stickers = whole(&to_text(&stickers));
         let places = [at("a/1"), at("a/2")];
         let kept = places.clone().map(|path| Kept { path, dir: false });
-        let kept = Arc::new(Items::from_iter(kept));
+        let kept = Source::Items(Arc::new(Items::from_iter(kept)));
         let (mut tab, request) = Tab::new(
             collection_path("trip"),
             by(SortKey::Label, SortOrder::Ascending),
@@ -1112,7 +1168,7 @@ mod tests {
             SortSpec::default(),
             VisibilityFilter::default(),
         );
-        let kept = Arc::new(kept);
+        let kept = Source::Items(Arc::new(kept));
         assert_eq!(tab.dress(&Arc::new(stickers), Some(&kept)), None);
         let rows = places.each_ref().map(|path| {
             let name = row_name(path);

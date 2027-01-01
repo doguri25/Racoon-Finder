@@ -19,11 +19,12 @@ use rf_vfs::{CancelToken, Vfs};
 
 use super::collected::{Asking, drive_of};
 use super::{LoadEvent, Loader, Shared, emit};
-use crate::collections::{collection_at, row_path};
+use crate::collections::row_path;
+use crate::gathered::is_gathered;
 use crate::pane::Row;
 use crate::stickers::disks::{DiskSeen, Root, Rows};
 use crate::stickers::meet::{Met, meet};
-use crate::stickers::{Proof, Stickers};
+use crate::stickers::{Proof, Stickers, Wears};
 
 /// So many items go to the thread of the windows at once: it has other work in between.
 const AT_ONCE: usize = 2_000;
@@ -47,7 +48,7 @@ impl Eq for Snapshot {}
 pub struct ShownList {
     /// Every event of the look carries it, as those of the list did.
     pub generation: u64,
-    /// The folder, or the collection.
+    /// The folder, or the address of items of many places.
     pub path: VPath,
     /// It is a list of what is below the folder.
     pub deep: bool,
@@ -273,7 +274,7 @@ impl Look {
 }
 
 /// The disk that the folder at `folder` is on, as `stickers` have to know it. Blocks.
-fn disk_of(vfs: &Vfs, folder: &VPath, stickers: &Stickers) -> Option<DiskSeen> {
+pub(super) fn disk_of(vfs: &Vfs, folder: &VPath, stickers: &Stickers) -> Option<DiskSeen> {
     let provider = vfs.provider(folder).ok()?;
     if let Some(mount) = provider.mount(folder) {
         return stickers.seen_at(&mount, folder);
@@ -375,7 +376,7 @@ fn prove(vfs: &Vfs, paths: Vec<VPath>, stickers: &Stickers, done: &dyn Fn(Proved
 }
 
 /// The nearest folder that the item at `path` was in and that is there. Blocks.
-fn folder_there(vfs: &Vfs, path: &VPath) -> Option<VPath> {
+pub(super) fn folder_there(vfs: &Vfs, path: &VPath) -> Option<VPath> {
     let provider = vfs.provider(path).ok()?;
     let mut folder = path.parent()?;
     loop {
@@ -455,6 +456,28 @@ impl Loader {
         all
     }
 
+    /// Of the items at `paths`, which wear `what` by `stickers`, those that are on the disks they have it on.
+    /// Another disk may have the place of one by now, and a file of the same path that is not the one meant.
+    /// Blocks.
+    pub(crate) fn on_their_disks(
+        &self,
+        paths: Vec<VPath>,
+        what: &Wears,
+        stickers: &Snapshot,
+    ) -> Vec<VPath> {
+        let Snapshot(stickers) = stickers;
+        let mut disks: HashMap<VPath, Option<DiskSeen>> = HashMap::new();
+        let mut is_there = |path: &VPath| {
+            let folder = path.parent()?;
+            let disk = disks
+                .entry(folder)
+                .or_insert_with_key(|folder| disk_of(&self.vfs, folder, stickers));
+            Some(stickers.is_worn_on(path, what, disk.as_ref()?))
+        };
+        let there = paths.into_iter();
+        there.filter(|path| is_there(path) == Some(true)).collect()
+    }
+
     /// Looks which of the items at `paths` are not there any more, which a job was to delete, and tells
     /// `done` of them on worker threads; returns at once. `stickers` are as they are since.
     pub(crate) fn find_gone(
@@ -521,7 +544,7 @@ impl Loader {
             let ShownList {
                 path, deep, rows, ..
             } = list;
-            if collection_at(&path).is_some() {
+            if is_gathered(&path) {
                 let places: Vec<VPath> =
                     rows.iter().filter_map(|row| row_path(&row.name)).collect();
                 look.at_items(&places, &stickers);
@@ -544,7 +567,7 @@ fn in_background(work: impl FnOnce() + Send + 'static) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::HashSet;
     use std::path::Path;
     use std::sync::MutexGuard;
@@ -560,6 +583,7 @@ mod tests {
 
     use super::*;
     use crate::collections::{Kept, collection_path, row_name};
+    use crate::gathered::Source;
     use crate::loader::{LoadRequest, LoadTicket};
     use crate::pane::{Aside, DeepRequest};
     use crate::stickers::file::to_text;
@@ -567,36 +591,36 @@ mod tests {
     use crate::stickers::{Label, Targets};
 
     /// How long a test waits for what should come.
-    const WAIT: Duration = Duration::from_secs(20);
+    pub(in crate::loader) const WAIT: Duration = Duration::from_secs(20);
     /// How long a test waits for what should not come.
-    const QUIET: Duration = Duration::from_millis(200);
+    pub(in crate::loader) const QUIET: Duration = Duration::from_millis(200);
 
     /// What the drives of a test have, and what they were asked.
     #[derive(Debug, Default)]
-    struct Asked {
-        folders: HashMap<VPath, Vec<Entry>>,
+    pub(in crate::loader) struct Asked {
+        pub(in crate::loader) folders: HashMap<VPath, Vec<Entry>>,
         /// The top folder of each disk, and the disk.
         mounts: Vec<(VPath, Mount)>,
         /// The disks that do not answer before the test lets them.
-        silent: HashSet<VPath>,
+        pub(in crate::loader) silent: HashSet<VPath>,
         /// The top folders of what has nothing that tells it from others.
         nameless: HashSet<VPath>,
         /// The folders and the items asked about: which disk they are on, and what they are.
-        mount: Vec<VPath>,
-        stat: Vec<VPath>,
+        pub(in crate::loader) mount: Vec<VPath>,
+        pub(in crate::loader) stat: Vec<VPath>,
         /// How many questions wait for a silent disk, and how many did in all.
         waiting: usize,
     }
 
     /// Drives that are made up: no disk is asked anything.
     #[derive(Clone, Debug)]
-    struct Drives {
+    pub(in crate::loader) struct Drives {
         known: Arc<Mutex<Asked>>,
         answer: Arc<Mutex<Receiver<()>>>,
     }
 
     impl Drives {
-        fn new() -> (Drives, Sender<()>) {
+        pub(in crate::loader) fn new() -> (Drives, Sender<()>) {
             let (open, answer) = mpsc::channel();
             let drives = Drives {
                 known: Arc::default(),
@@ -605,12 +629,12 @@ mod tests {
             (drives, open)
         }
 
-        fn known(&self) -> MutexGuard<'_, Asked> {
+        pub(in crate::loader) fn known(&self) -> MutexGuard<'_, Asked> {
             self.known.lock().expect("no test panicked")
         }
 
         /// The disk `id` is mounted at `root`, in place of what was there.
-        fn mount_at(&self, id: &str, root: &VPath) {
+        pub(in crate::loader) fn mount_at(&self, id: &str, root: &VPath) {
             self.put_in(root, Mount::new(root.as_local().expect("local"), id));
         }
 
@@ -619,12 +643,12 @@ mod tests {
             self.known().mounts.push((root.clone(), mount));
         }
 
-        fn unmount(&self, root: &VPath) {
+        pub(in crate::loader) fn unmount(&self, root: &VPath) {
             self.known().mounts.retain(|(at, _)| at != root);
         }
 
         /// The folder at `folder` has the files `files`, each with its number and when it was made.
-        fn fill(&self, folder: &VPath, files: &[(&str, u128, u64)]) {
+        pub(in crate::loader) fn fill(&self, folder: &VPath, files: &[(&str, u128, u64)]) {
             let files = files.iter().map(|(name, number, made)| {
                 let mut entry = Entry::new(*name, EntryKind::File);
                 entry.file_id = Some(FileId(*number));
@@ -635,7 +659,7 @@ mod tests {
             self.known().folders.insert(folder.clone(), files.collect());
         }
 
-        fn loader(&self) -> Loader {
+        pub(in crate::loader) fn loader(&self) -> Loader {
             let mut vfs = Vfs::new();
             vfs.register(Arc::new(self.clone()));
             Loader::new(vfs)
@@ -666,7 +690,7 @@ mod tests {
         }
 
         /// What was asked: the folders whose disk was, and the items.
-        fn asked(&self) -> (Vec<VPath>, Vec<VPath>) {
+        pub(in crate::loader) fn asked(&self) -> (Vec<VPath>, Vec<VPath>) {
             let known = self.known();
             (known.mount.clone(), known.stat.clone())
         }
@@ -789,18 +813,23 @@ mod tests {
         time(1_000_000 + u64::try_from(number).expect("a small number"))
     }
 
-    fn disk(id: &str, root: &str) -> DiskSeen {
+    pub(in crate::loader) fn disk(id: &str, root: &str) -> DiskSeen {
         DiskSeen::new(Some(id.to_owned()), at(root), true)
     }
 
     /// `stickers` in the next run.
-    fn read_again(stickers: &Stickers) -> Snapshot {
+    pub(in crate::loader) fn read_again(stickers: &Stickers) -> Snapshot {
         Snapshot(Arc::new(whole(&to_text(stickers))))
     }
 
     /// What the file has of the files `files`, each red, of a folder with its number and when it was made, on
     /// the disk `id` at `root`.
-    fn kept(id: &str, root: &str, folder: &str, files: &[(&str, u128, u64)]) -> Snapshot {
+    pub(in crate::loader) fn kept(
+        id: &str,
+        root: &str,
+        folder: &str,
+        files: &[(&str, u128, u64)],
+    ) -> Snapshot {
         let mut stickers = Stickers::default();
         stickers.disk_seen(&disk(id, root));
         for (name, number, made) in files {
@@ -820,7 +849,7 @@ mod tests {
     }
 
     /// Who keeps the labels takes what `events` tell.
-    fn taken(stickers: &Snapshot, events: &[LoadEvent]) -> Stickers {
+    pub(in crate::loader) fn taken(stickers: &Snapshot, events: &[LoadEvent]) -> Stickers {
         let mut stickers = Stickers::clone(&stickers.0);
         for event in events {
             match event {
@@ -836,7 +865,7 @@ mod tests {
         stickers
     }
 
-    fn request(path: VPath, stickers: &Snapshot) -> LoadRequest {
+    pub(in crate::loader) fn request(path: VPath, stickers: &Snapshot) -> LoadRequest {
         LoadRequest {
             generation: 7,
             path,
@@ -848,7 +877,10 @@ mod tests {
         }
     }
 
-    fn ask(loader: &Loader, request: LoadRequest) -> (LoadTicket, Receiver<LoadEvent>) {
+    pub(in crate::loader) fn ask(
+        loader: &Loader,
+        request: LoadRequest,
+    ) -> (LoadTicket, Receiver<LoadEvent>) {
         let (tell, told) = mpsc::channel();
         let ticket = loader.request(request, move |event| {
             // The test may have stopped listening.
@@ -858,7 +890,7 @@ mod tests {
     }
 
     /// What comes until `last` does, with it.
-    fn until(
+    pub(in crate::loader) fn until(
         told: &Receiver<LoadEvent>,
         what: &str,
         last: impl Fn(&LoadEvent) -> bool,
@@ -874,7 +906,7 @@ mod tests {
     }
 
     /// What kind each of `events` is.
-    fn kinds(events: &[LoadEvent]) -> Vec<&'static str> {
+    pub(in crate::loader) fn kinds(events: &[LoadEvent]) -> Vec<&'static str> {
         let kinds = events.iter().map(|event| match event {
             LoadEvent::Listed { .. } => "list",
             LoadEvent::Found { .. } => "found",
@@ -1080,7 +1112,7 @@ mod tests {
             dir: false,
         });
         let collection = LoadRequest {
-            kept: Some(Arc::new(places.into_iter().collect())),
+            kept: Some(Source::Items(Arc::new(places.into_iter().collect()))),
             ..request(collection_path("모음"), &stickers)
         };
         let (_ticket, told) = ask(&drives.loader(), collection);
@@ -1261,6 +1293,37 @@ mod tests {
     }
 
     #[test]
+    fn a_file_of_another_disk_is_not_the_one_with_the_label() {
+        let (drives, _open) = Drives::new();
+        drives.mount_at("system", &at(""));
+        drives.mount_at("one", &at("e"));
+        drives.fill(&at("e"), &[]);
+        drives.fill(&at("e/doc"), &[("a.txt", 1, 100), ("b.txt", 2, 200)]);
+        let kept = kept("one", "e", "e/doc", &[("a.txt", 1, 100)]);
+        let with = |seen: DiskSeen| {
+            let mut all = Stickers::clone(&kept.0);
+            all.disk_seen(&seen);
+            Snapshot(Arc::new(all))
+        };
+        let (one, two) = (with(disk("one", "e")), with(disk("two", "e")));
+        let all = [at("e/doc/a.txt"), at("e/doc/b.txt")];
+        let red = Wears::Label(Label::Red);
+        let there = |by: &Snapshot| drives.loader().on_their_disks(all.to_vec(), &red, by);
+        // What has no label is none of the list.
+        assert_eq!(there(&one), all[..1]);
+
+        // Another stick has the place, and a file of that name: the window has not heard of it, or has.
+        drives.mount_at("two", &at("e"));
+        assert_eq!(there(&one), []);
+        assert_eq!(there(&two), []);
+        // There is none, and the folder is one of the disk around it.
+        drives.unmount(&at("e"));
+        assert_eq!(there(&one), []);
+        drives.mount_at("one", &at("e"));
+        assert_eq!(there(&one), all[..1]);
+    }
+
+    #[test]
     fn what_was_to_be_deleted_is_gone_when_its_disk_says_so() {
         let (drives, _open) = Drives::new();
         drives.mount_at("system", &at(""));
@@ -1377,7 +1440,7 @@ mod tests {
                 .collect(),
         );
         let collection = LoadRequest {
-            kept: Some(kept),
+            kept: Some(Source::Items(kept)),
             ..request(collection_path("모음"), &read_again(&given.0))
         };
         let (_ticket, told) = ask(&drives.loader(), collection);
@@ -1415,7 +1478,7 @@ mod tests {
             dir: false,
         });
         let collection = LoadRequest {
-            kept: Some(Arc::new(places.into_iter().collect())),
+            kept: Some(Source::Items(Arc::new(places.into_iter().collect()))),
             ..request(collection_path("모음"), &stickers)
         };
         for request in [deep, collection] {

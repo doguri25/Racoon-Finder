@@ -52,11 +52,13 @@ pub use worn::{DressRequest, Dressed, Worn, WornBy, WornFilter};
 
 use crate::dialogs::total_size;
 use crate::facts::Known;
+use crate::gathered::{renamed_by, renamed_rows};
 use crate::history::{History, Way};
 use crate::light::hue::{Hue, Tally};
 use crate::loader::{LoadEvent, LoadRequest, Snapshot};
 use crate::selection::Selection;
 use crate::state::{FolderView, Moved, ShownColumn};
+use crate::stickers::Stickers;
 use crate::words;
 
 /// How long after a key the next one still adds to the type-to-select prefix (NAV-14).
@@ -215,6 +217,17 @@ pub enum OpenAction {
     Follow(VPath),
 }
 
+impl OpenAction {
+    /// The folder, the file or the link that it opens.
+    pub fn path(&self) -> &VPath {
+        match self {
+            OpenAction::Navigate(path) | OpenAction::OpenFile(path) | OpenAction::Follow(path) => {
+                path
+            }
+        }
+    }
+}
+
 /// Which list of a folder a tab shows, as far as it decides what columns it has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ListKind {
@@ -311,6 +324,10 @@ pub struct Tab {
     sized: u64,
     /// What they wore then, for an order that looks at it.
     placed: Placed,
+    /// By which labels and tags the rows of a list of all that wears one of them were found
+    /// ([`Tab::follow_wearers`]), and the content of the store that it was asked for by.
+    found_by: Option<Arc<Stickers>>,
+    asked_by: u64,
     /// What the rows were given last to wear: which content of the store, and for which listing. A worker
     /// may still make that (`dressing`).
     dressed: Option<(u64, u64)>,
@@ -463,6 +480,8 @@ impl Tab {
             placed: Placed::default(),
             dressed: None,
             dressing: false,
+            found_by: None,
+            asked_by: 0,
             gathering: Gathering::default(),
             sorting: None,
             since_sort: Vec::new(),
@@ -1081,8 +1100,12 @@ impl Tab {
                 if self.sorting.is_some() {
                     self.since_sort.extend(changes.iter().cloned());
                 }
+                let renamed = match self.lists_wearers() {
+                    Some(_) => renamed_by(&self.selection.names(&self.visible), &changes),
+                    None => HashMap::new(),
+                };
                 self.merge(changes);
-                self.refresh_visible();
+                self.refresh_renamed(&renamed);
             }
             // There are no rows to change.
             LoadStatus::Failed(_) => {}
@@ -1379,6 +1402,7 @@ impl Tab {
         self.shown_sort = self.order();
         self.aside = Aside::default();
         self.dressing = false;
+        self.found_by = None;
         self.tagged = Known::default();
         self.ordered = 0;
         self.sized = 0;
@@ -1451,7 +1475,15 @@ impl Tab {
         self.was_listed = true;
         self.aside.sums.relisted(&before, &self.all);
         self.aside.sums.forget_others(&self.all);
-        self.refresh_visible();
+        // A disk may have gone or come back since the rows that show were listed.
+        let renamed = match self.lists_wearers() {
+            Some(_) => {
+                let chosen = self.selection.names(&self.visible);
+                renamed_rows(&chosen, &self.visible, &self.all)
+            }
+            None => HashMap::new(),
+        };
+        self.refresh_renamed(&renamed);
         if self.selection.cursor().is_none() && self.pending_select.is_empty() {
             self.looks_new();
             self.selection.place_cursor(0, &self.visible);
@@ -1468,6 +1500,11 @@ impl Tab {
 
     /// Filters `all` into `visible` again and carries the selection over.
     fn refresh_visible(&mut self) {
+        self.refresh_renamed(&HashMap::new());
+    }
+
+    /// [`Tab::refresh_visible`] once rows of `all` have other names: `renamed` has the new ones by the old ones.
+    fn refresh_renamed(&mut self, renamed: &HashMap<OsString, OsString>) {
         let filter = self.shown_filter();
         let old = std::mem::take(&mut self.visible);
         let mut unfiltered = 0;
@@ -1493,7 +1530,7 @@ impl Tab {
         self.mix.set(None);
         self.gathering.look_again();
         self.looks_new();
-        self.selection.reconcile(&old, &self.visible);
+        self.selection.reconcile_as(&old, &self.visible, renamed);
         self.select_arrived();
     }
 
@@ -1920,6 +1957,7 @@ impl Pane {
             // It is of the archive, not of this tab: the state keeps it. What is known of the disks goes to
             // who keeps the labels and tags.
             LoadEvent::Archive { .. } | LoadEvent::Disk { .. } | LoadEvent::Met { .. } => {}
+            LoadEvent::Wearing { stickers, .. } => target.found_by(generation, &stickers),
             LoadEvent::Rescan { .. } => {
                 return Handled::Reload {
                     tab,

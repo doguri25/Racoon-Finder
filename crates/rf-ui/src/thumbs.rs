@@ -972,7 +972,8 @@ pub fn physical(side: u32, scale: f32) -> u32 {
 
 /// What to ask of the pool for the rows `first..=last` (none when `last < first`) of `entries`, in the folder `folder`, at
 /// `size` pixels: the files among them, ranked by their row. A folder keeps its icon, and a file
-/// that is online only (`Attributes::OFFLINE`) is not downloaded for its picture.
+/// that is online only (`Attributes::OFFLINE`) is not downloaded for its picture. Nothing is asked for an item
+/// that is not there: where it was, another disk may have a file now.
 pub fn visible_wants(
     entries: &[Row],
     folder: &Path,
@@ -989,7 +990,9 @@ pub fn visible_wants(
         .skip(first)
         .take(last.saturating_sub(first).saturating_add(1))
         .filter(|(_, entry)| {
-            entry.kind == EntryKind::File && !entry.attributes.contains(Attributes::OFFLINE)
+            entry.kind == EntryKind::File
+                && entry.missing.is_none()
+                && !entry.attributes.contains(Attributes::OFFLINE)
         })
         .map(|(row, entry)| ThumbWant {
             path: folder.join(&entry.name),
@@ -1766,8 +1769,10 @@ mod tests {
             Entry::new("cloud.png", EntryKind::File),
             Entry::new("b.png", EntryKind::File),
             Entry::new("c.png", EntryKind::File),
+            Entry::new("away.png", EntryKind::File),
         ];
         entries[2].attributes = Attributes::OFFLINE;
+        entries[5].missing = Some(rf_core::Missing::Offline);
         entries[3].size = 7;
         let entries = crate::pane::shared(entries);
         let wants = visible_wants(&entries, Path::new("/x"), 0, 3, 96);

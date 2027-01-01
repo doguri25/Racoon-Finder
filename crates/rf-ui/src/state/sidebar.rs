@@ -17,8 +17,9 @@
 //! the group, → opens a folded one and ← folds it, ↩ on the head folds or opens it and on a
 //! folder shows it. On a favorite's row the menu key (Shift+F10, macOS ⌃↩) opens its menu, F2
 //! (macOS ↩) renames it and Delete takes it out of the list; on a collection's (FIND-07) they do the
-//! same, but that Delete asks first; on any other row the menu key opens the menu of the sidebar's
-//! empty part.
+//! same, but that Delete asks first, and so they do on the row of a tag or a label, which Delete takes off
+//! everywhere; on any other row the menu key opens the menu of the sidebar's empty part. The head "라벨과
+//! 태그" is such a stop of the arrows too, before the labels: → and ← open and fold it, and ↩ does either.
 
 use rf_core::VPath;
 use rf_vfs::ShellPlace;
@@ -27,7 +28,9 @@ use super::favorites::RecentAt;
 use super::{AppState, EJECT_COMMAND, Effect, MenuShown};
 use crate::collections::collection_at;
 use crate::format::shell_place_at;
+use crate::gathered::wears_at;
 use crate::keys::TreeKey;
+use crate::stickers::Wears;
 
 /// A row of the sidebar as it was when its menu opened. The rows may move, or go, while the menu
 /// shows: another window changes the favorites, a disk comes or goes. What is chosen is for this one,
@@ -36,7 +39,7 @@ use crate::keys::TreeKey;
 pub enum SideRow {
     /// The favorite with this place in their list, and its folder.
     Favorite { index: usize, folder: VPath },
-    /// The row of a drive, a folder, a collection or the trash: its path.
+    /// The row of a drive, a folder, a collection, a label, a tag or the trash: its path.
     Place(VPath),
 }
 
@@ -47,16 +50,20 @@ enum Own {
     Favorite(usize),
     /// The collection with this name.
     Collection(String),
+    /// The list of what wears this.
+    Worn(Wears),
 }
 
 impl AppState {
     /// What of the user's the row `row` of the tree with the keys is.
     fn own_of_row(&self, row: usize) -> Option<Own> {
         let favorite = self.favorite_of_row(row).map(Own::Favorite);
-        favorite.or_else(|| {
-            self.collection_of_row(self.tree_keys, row)
-                .map(Own::Collection)
-        })
+        favorite
+            .or_else(|| {
+                self.collection_of_row(self.tree_keys, row)
+                    .map(Own::Collection)
+            })
+            .or_else(|| self.worn_of_row(self.tree_keys, row).map(Own::Worn))
     }
 
     /// An item of the menu of `own`, by its key; nothing for a row that is none of the user's.
@@ -64,6 +71,7 @@ impl AppState {
         match own {
             Some(Own::Favorite(index)) => self.favorite_command(index, command),
             Some(Own::Collection(name)) => self.collection_command(&name, command),
+            Some(Own::Worn(what)) => self.wearing_command(what, command),
             None => Vec::new(),
         }
     }
@@ -87,7 +95,7 @@ impl AppState {
     }
 
     /// An item of the menu that opened for `row` in tree `tree`'s sidebar: a favorite's
-    /// ([`AppState::favorite_command`]), a collection's or the trash's, or of any other row `add-this`
+    /// ([`AppState::favorite_command`]), a collection's, a label's or the trash's, or of any other row `add-this`
     /// (its folder joins the favorites) and `eject`. Nothing when the row is there no more, or has no
     /// such item.
     pub fn side_row_command(&mut self, tree: usize, row: &SideRow, name: &str) -> Vec<Effect> {
@@ -109,6 +117,9 @@ impl AppState {
                 } else if let Some(collection) = collection_at(path) {
                     self.activate_tree_pane(tree);
                     self.collection_command(collection, name)
+                } else if let Some(what) = wears_at(path) {
+                    self.activate_tree_pane(tree);
+                    self.wearing_command(what, name)
                 } else {
                     Vec::new()
                 }
@@ -204,8 +215,14 @@ impl AppState {
             TreeKey::Next => return self.after_tree(),
             _ => {}
         }
-        if let Some(at) = self.kept.cursor.filter(|_| !self.kept.recent.is_empty()) {
-            return self.recent_key(key, at);
+        match self.kept.cursor {
+            Some(RecentAt::Worn) => {
+                if let Some(slot) = self.worn_slot() {
+                    return self.worn_head_key(key, slot);
+                }
+            }
+            Some(at) if !self.kept.recent.is_empty() => return self.recent_key(key, at),
+            _ => {}
         }
         let tree = self.tree_keys;
         let rows = self.trees[tree].rows();
@@ -219,14 +236,16 @@ impl AppState {
         let here = &rows[row];
         let expandable = here.has_children_unknown || here.has_children;
         let open = expandable && here.expanded;
-        // The group of recent folders lies right before this row of the tree.
-        let slot = self.recent_slot();
+        // The group of recent folders, and the head of the labels, lie right before these rows of the tree.
+        let (slot, worn) = (self.recent_slot(), self.worn_slot());
         let own = self.own_of_row(row);
         let mut effects = Vec::new();
         let to = match key {
+            TreeKey::Up if worn == Some(row) => return self.cursor_in_recent(RecentAt::Worn),
             TreeKey::Up if slot == Some(row) => return self.enter_recent(false),
-            TreeKey::Down if slot.is_some_and(|slot| slot > 0 && row == slot - 1) => {
-                return self.enter_recent(true);
+            TreeKey::Down if slot == Some(row + 1) => return self.enter_recent(true),
+            TreeKey::Down if worn == Some(row + 1) => {
+                return self.cursor_in_recent(RecentAt::Worn);
             }
             TreeKey::Up => row.saturating_sub(1),
             TreeKey::Down => (row + 1).min(rows.len() - 1),
@@ -245,6 +264,9 @@ impl AppState {
                 effects = self.with_tree(tree, |shown| shown.toggle(id).into_iter().collect());
                 row
             }
+            TreeKey::Collapse if matches!(own, Some(Own::Worn(_))) => {
+                return self.cursor_in_recent(RecentAt::Worn);
+            }
             TreeKey::Collapse => self.trees[tree]
                 .node(here.id)
                 .and_then(|node| node.parent)
@@ -261,6 +283,7 @@ impl AppState {
                 let shown = match own {
                     Some(Own::Favorite(index)) => MenuShown::Favorite { index },
                     Some(Own::Collection(_)) => MenuShown::Collection { row },
+                    Some(Own::Worn(_)) => MenuShown::Worn { row },
                     None if self.is_trash_row(tree, row) => MenuShown::Trash { row },
                     None => MenuShown::FavoritesBlank,
                 };
@@ -321,6 +344,10 @@ impl AppState {
             }
             (TreeKey::Up, RecentAt::Item(i)) => self.cursor_in_recent(RecentAt::Item(i - 1)),
             (TreeKey::Up, RecentAt::Head) if slot > 0 => self.cursor_on_row(slot - 1),
+            // The head of the labels may be right below the group.
+            (TreeKey::Down, at) if at == end && self.worn_slot() == Some(slot) => {
+                self.cursor_in_recent(RecentAt::Worn)
+            }
             (TreeKey::Down, RecentAt::Head) if !self.kept.folded => {
                 self.cursor_in_recent(RecentAt::Item(0))
             }
@@ -349,6 +376,31 @@ impl AppState {
             }
             (TreeKey::Open | TreeKey::OpenOrRename, RecentAt::Item(i)) => self.open_recent(tree, i),
             (TreeKey::Menu, _) => vec![Effect::ShowMenu(MenuShown::FavoritesBlank)],
+            _ => Vec::new(),
+        }
+    }
+
+    /// A key while the cursor is on the head of the labels and tags, which lies before row `slot` of the
+    /// tree.
+    fn worn_head_key(&mut self, key: TreeKey, slot: usize) -> Vec<Effect> {
+        let rows = self.trees[self.tree_keys].rows().len();
+        let folded = self.kept.worn_folded;
+        match key {
+            TreeKey::Up if self.recent_slot() == Some(slot) => self.enter_recent(false),
+            TreeKey::Up if slot > 0 => self.cursor_on_row(slot - 1),
+            TreeKey::Down if slot < rows => self.cursor_on_row(slot),
+            TreeKey::Expand if !folded => self.cursor_on_row(slot),
+            TreeKey::Expand | TreeKey::Collapse | TreeKey::Open | TreeKey::OpenOrRename => {
+                let fold = match key {
+                    TreeKey::Expand => false,
+                    TreeKey::Collapse => true,
+                    _ => !folded,
+                };
+                let mut effects = self.set_worn_folded(fold);
+                effects.extend(self.cursor_in_recent(RecentAt::Worn));
+                effects
+            }
+            TreeKey::Menu => vec![Effect::ShowMenu(MenuShown::FavoritesBlank)],
             _ => Vec::new(),
         }
     }

@@ -6,7 +6,7 @@
 //! later ([`HistoryOrder`]). None of it goes to the file.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -14,7 +14,9 @@ use rf_core::VPath;
 use rf_jobs::HistoryOrder;
 
 use super::given::carried;
-use super::{Change, Changed, Disk, Sticker, Stickers, Targets, below_root, next_serial};
+use super::{
+    Change, Changed, Disk, Folder, Proof, Sticker, Stickers, Tag, Targets, below_root, next_serial,
+};
 use crate::pane::next_generation;
 use crate::path_key::way_key;
 use crate::state::Moved;
@@ -33,6 +35,21 @@ pub(super) struct Was {
     pub(super) dir: bool,
     pub(super) before: Sticker,
     pub(super) after: Sticker,
+    /// Where it is when its disk was not there, or another had its place, and what told it from others then:
+    /// its path is that of something else now.
+    pub(super) apart: Option<(Arc<Apart>, Proof)>,
+}
+
+/// A folder of a disk that is not there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Apart {
+    pub(super) id: Option<String>,
+    pub(super) root: VPath,
+    pub(super) root_key: String,
+    pub(super) keeps_ids: bool,
+    pub(super) lost: bool,
+    /// The way to it from there.
+    pub(super) way: PathBuf,
 }
 
 /// What was done to items at one time.
@@ -47,6 +64,8 @@ pub struct Step {
     /// When it was done, be it again. A job that had ended by then did not move what it was done to.
     at: SystemTime,
     items: Arc<Vec<Was>>,
+    /// The tag that got another name, and that name.
+    renamed: Option<(Tag, Tag)>,
 }
 
 /// What undoing a step, or doing it again, did.
@@ -55,6 +74,17 @@ pub struct Turned {
     pub what: Said,
     /// The items that wear something else now. The others were changed since, and stay as they are.
     pub paths: Vec<VPath>,
+    /// How many more there are on disks that are not there.
+    pub apart: usize,
+    /// The tag that has another name again, and that name.
+    pub renamed: Option<(Tag, Tag)>,
+}
+
+impl Turned {
+    /// How many items wear something else now.
+    pub fn items(&self) -> usize {
+        self.paths.len() + self.apart
+    }
 }
 
 /// What a job has brought to a place that the user did something to while it was on its way.
@@ -107,8 +137,10 @@ impl Past {
 
     /// Where the items of its steps are.
     pub(super) fn places(&self) -> impl Iterator<Item = &VPath> + Clone {
-        self.steps()
-            .flat_map(|step| step.items.iter().map(|item| &item.path))
+        let items = self.steps().flat_map(|step| step.items.iter());
+        items
+            .filter(|item| item.apart.is_none())
+            .map(|item| &item.path)
     }
 
     /// The items are where `moved` says, by a job whose end was `heard` of then. What is in an archive comes
@@ -120,11 +152,15 @@ impl Past {
         }
         let steps = self.done.iter_mut().chain(&mut self.undone);
         for step in steps.filter(|step| heard.is_none_or(|heard| step.at < heard)) {
-            let has_moved = |item: &Was| moved.now_by_this_run(&item.path).is_some();
-            if step.items.iter().any(has_moved) {
+            // No job does anything to what is on a disk that is not there.
+            let now = |item: &Was| {
+                let now = moved.now_by_this_run(&item.path);
+                now.filter(|_| item.apart.is_none()).cloned()
+            };
+            if step.items.iter().any(|item| now(item).is_some()) {
                 for item in Arc::make_mut(&mut step.items) {
-                    if let Some(now) = moved.now_by_this_run(&item.path) {
-                        item.path = now.clone();
+                    if let Some(now) = now(item) {
+                        item.path = now;
                     }
                 }
             }
@@ -151,6 +187,9 @@ impl Past {
         let steps = self.done.iter_mut().chain(self.undone.iter_mut().rev());
         for step in steps.filter(|step| step.at >= first) {
             let mut carry = |item: &Was| {
+                if item.apart.is_some() {
+                    return None;
+                }
                 let one = brought.get_mut(&way_key(item.path.as_local()?))?;
                 if step.at < one.since || goes(&item.path, step.at) {
                     return None;
@@ -221,14 +260,28 @@ impl Stickers {
     ) -> (Changed, Option<u64>) {
         let mut items = Vec::new();
         let changed = self.change_and_note(targets, change, &mut items);
+        let stamp = self.note(items, what, order, more_of, None);
+        (changed, stamp)
+    }
+
+    /// What was done to `items` is a step, or more of the one with the stamp `more_of`: the stamp of it.
+    /// `renamed` is a tag that got another name with it.
+    pub(super) fn note(
+        &mut self,
+        mut items: Vec<Was>,
+        what: Said,
+        order: HistoryOrder,
+        more_of: Option<u64>,
+        renamed: Option<(Tag, Tag)>,
+    ) -> Option<u64> {
         let last = self.past.done.last_mut();
         if let Some(step) = last.filter(|step| Some(step.stamp) == more_of) {
             Arc::make_mut(&mut step.items).append(&mut items);
             self.past.trim();
-            return (changed, more_of);
+            return more_of;
         }
         if items.is_empty() {
-            return (changed, more_of);
+            return more_of;
         }
         let stamp = next_generation();
         self.past.note(Step {
@@ -237,8 +290,9 @@ impl Stickers {
             what,
             at: self.now(),
             items: Arc::new(items),
+            renamed,
         });
-        (changed, Some(stamp))
+        Some(stamp)
     }
 
     /// The step that an undo undoes when the engine's history is as `order` says; `None` when a job came
@@ -269,9 +323,19 @@ impl Stickers {
         };
         let mut step = step?;
         let items = self.turn_items(&step, again);
+        if let Some((from, to)) = &step.renamed {
+            self.used.spell(if again { to } else { from });
+        }
+        let there = items.iter().filter(|item| item.apart.is_none());
+        let paths: Vec<VPath> = there.map(|item| item.path.clone()).collect();
         let turned = Turned {
             what: step.what,
-            paths: items.iter().map(|item| item.path.clone()).collect(),
+            apart: items.len() - paths.len(),
+            paths,
+            renamed: step.renamed.clone().map(|(from, to)| {
+                // From the name it had to the one it has.
+                if again { (from, to) } else { (to, from) }
+            }),
         };
         if items.is_empty() {
             // What can be undone next is something else all the same.
@@ -311,8 +375,13 @@ impl Stickers {
     fn turn_items(&mut self, step: &Step, again: bool) -> Vec<Was> {
         let mut turned: Vec<Was> = Vec::new();
         let now = self.now();
-        let of_one_folder = |a: &Was, b: &Was| folder_of(a) == folder_of(b);
+        let apart = |item: &Was| item.apart.as_ref().map(|(apart, _)| Arc::as_ptr(apart));
+        let of_one_folder = |a: &Was, b: &Was| folder_of(a) == folder_of(b) && apart(a) == apart(b);
         for items in step.items.chunk_by(of_one_folder) {
+            if let Some((apart, _)) = &items[0].apart {
+                turned.extend(self.turn_apart(items, apart, again));
+                continue;
+            }
             let (Some(path), Some(folder)) = (folder_of(&items[0]), items[0].path.parent()) else {
                 continue;
             };
@@ -343,7 +412,7 @@ impl Stickers {
                 };
                 let wears = known.and_then(|folder| folder.items.get(name));
                 let wears = wears.map_or(&nothing, |item| &item.sticker);
-                if wears != expected || wears == next || !done.insert(name) {
+                if wears != expected || wears.is_as(next) || !done.insert(name) {
                     continue;
                 }
                 self.used.take(wears);
@@ -363,6 +432,64 @@ impl Stickers {
             if disk.unasked_in(&key).is_some() {
                 self.unasked.insert(key.into());
             }
+        }
+        turned
+    }
+
+    /// [`Stickers::turn_items`] for `items` of the folder `apart`, whose disk was not there: it may be by now,
+    /// under another root too.
+    fn turn_apart(&mut self, items: &[Was], apart: &Apart, again: bool) -> Vec<Was> {
+        let way = way_key(&apart.way);
+        let is_it = |disk: &Disk| disk.id == apart.id && disk.lost == apart.lost;
+        let own = |disk: &Disk| is_it(disk) && disk.root_key == apart.root_key;
+        let has_it =
+            |disk: &Disk| is_it(disk) && disk.id.is_some() && disk.folders.get(&way).is_some();
+        let at = self.disks.iter().position(own);
+        let at = at.or_else(|| self.disks.iter().position(has_it));
+        let Some(at) = at.or_else(|| {
+            // With nothing left that wears anything on it, it was forgotten.
+            let mut disk = Disk::new(apart.id.clone(), apart.root.as_local()?)?;
+            (disk.keeps_ids, disk.lost) = (apart.keeps_ids, apart.lost);
+            self.disks.push(disk);
+            Some(self.disks.len() - 1)
+        }) else {
+            return Vec::new();
+        };
+        let now = self.now();
+        let folder = self.disks[at].folders.or_insert_with(&way, || Folder {
+            way: apart.way.clone(),
+            ..Folder::default()
+        });
+        let mut turned = Vec::new();
+        for item in items {
+            let (expected, next) = if again {
+                (&item.before, &item.after)
+            } else {
+                (&item.after, &item.before)
+            };
+            let Some(name) = item.path.file_name() else {
+                continue;
+            };
+            let nothing = Sticker::default();
+            let known = folder.items.get(name);
+            let wears = known.map_or(&nothing, |item| &item.sticker);
+            if wears != expected || wears.is_as(next) {
+                continue;
+            }
+            self.used.take(wears);
+            self.used.add(next);
+            folder.put(name, item.dir, next.clone(), now);
+            // Nobody can look at it: it is known by what was known of it.
+            if let Some(known) = folder.items.get_mut(name)
+                && known.proof.is_none()
+            {
+                let proof = item.apart.as_ref().map(|(_, proof)| *proof);
+                Arc::make_mut(known).proof = Some(proof.unwrap_or_default());
+            }
+            turned.push(item.clone());
+        }
+        if folder.is_empty() {
+            self.disks[at].folders.remove(&way);
         }
         turned
     }

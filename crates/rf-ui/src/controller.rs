@@ -106,6 +106,7 @@ use crate::counting::desk::Desk;
 use crate::dialogs::{Modal, NameDialog};
 use crate::files::Files;
 use crate::format::folder_label;
+use crate::gathered::wearing_path;
 use crate::hashing::{self, HASH_CHUNK, HashNews, PROGRESS_GAP};
 use crate::history::Way;
 use crate::icons::{IconShelf, IconSource};
@@ -127,11 +128,13 @@ use crate::settings::{
 };
 use crate::state::long_press::Spot;
 use crate::state::{
-    AppState, ClipboardFailure, CollectionAsk, Column, DropSpot, EJECT_COMMAND, Effect, Ejects,
-    Flight, Hover, JobSeed, LEFT, Layout, LinkFacts, MenuShown, Paging, PathForm, PickedIn, RIGHT,
-    SavedPlace, Screen, ShellWork, SideRow, StickerAsk, Subfolders, TRASH_COMMANDS, TreeMode,
-    Unkept, asked_target, by_trash, dropped_effect, preview_width, start_folders, start_place,
+    AppState, ClipboardFailure, ClipboardWork, CollectionAsk, Column, DropSpot, EJECT_COMMAND,
+    Effect, Ejects, Flight, Hover, JobSeed, LEFT, Layout, LinkFacts, MenuShown, Paging, PathForm,
+    PickedIn, RIGHT, RecentAt, SavedPlace, Screen, ShellWork, SideRow, StickerAsk, Subfolders,
+    TRASH_COMMANDS, TreeMode, Unkept, asked_target, by_trash, dropped_effect, preview_width,
+    start_folders, start_place,
 };
+use crate::stickers::past::Said;
 use crate::ui_bridge::{
     self, PaneModels, PickModels, PreviewModels, PropertiesModels, RecentBlock, RecentFolder,
     RowSlot, SEARCH_NAMES, TreeRows, post,
@@ -1691,7 +1694,7 @@ fn recent_block(state: &AppState, tree: usize) -> RecentBlock {
 fn hover_folder(hover: &Hover) -> String {
     match hover {
         Hover::Takes(offer) => folder_label(&offer.folder),
-        Hover::Collects { name } => name.clone(),
+        Hover::Collects { name } | Hover::Gives { name, .. } => name.clone(),
         Hover::Refused(_)
         | Hover::NoPaths
         | Hover::Keeps { .. }
@@ -1708,6 +1711,7 @@ fn hover_words(hover: &Hover, folder: &str) -> String {
     match hover {
         Hover::Takes(offer) => words::drop_badge(offer.choice, folder),
         Hover::Collects { .. } => words::drop_collects(folder),
+        Hover::Gives { what, .. } => words::drop_gives(Said::of(what), folder),
         Hover::Refused(validity) => words::drop_refused(*validity),
         Hover::NoPaths => words::drop_no_paths().to_owned(),
         Hover::Keeps { .. } => words::drop_keeps().to_owned(),
@@ -3465,8 +3469,8 @@ impl Controller {
     }
 
     /// A click on row `i` of tree `tree`'s list: a folder of the tree shows in the pane the tree
-    /// follows, the head of the group of recent folders folds it or opens it, a recent folder
-    /// shows in that pane (a notice says so when it is gone).
+    /// follows, the head of the group of recent folders or of the labels folds them or opens them, a
+    /// recent folder shows in that pane (a notice says so when it is gone).
     fn tree_clicked(&self, tree: usize, i: i32) {
         let Some(i) = index(i) else {
             return;
@@ -3474,6 +3478,7 @@ impl Controller {
         match self.tree_rows[tree].slot_at(i) {
             RowSlot::Tree(row) => self.update(|state| state.open_tree_row(tree, row)),
             RowSlot::RecentHead => self.update(AppState::toggle_recent_fold),
+            RowSlot::WornHead => self.update(AppState::toggle_worn_fold),
             RowSlot::Recent(n) => self.update(|state| state.open_recent(tree, n)),
         }
     }
@@ -3490,14 +3495,14 @@ impl Controller {
         *self.menu_row.borrow_mut() = self.side_row_at(tree, i);
     }
 
-    /// What row `i` of tree `tree`'s list is now; `None` for the head of the recent folders.
+    /// What row `i` of tree `tree`'s list is now; `None` for the head of a group.
     fn side_row_at(&self, tree: usize, i: i32) -> Option<SideRow> {
         let state = self.state.borrow();
         let state = state.as_ref()?;
         match self.tree_rows[tree].slot_at(index(i)?) {
             RowSlot::Tree(row) => state.side_row(tree, row),
             RowSlot::Recent(n) => state.side_recent(n),
-            RowSlot::RecentHead => None,
+            RowSlot::RecentHead | RowSlot::WornHead => None,
         }
     }
 
@@ -3554,9 +3559,12 @@ impl Controller {
         };
         let action = match &hover {
             Hover::Takes(offer) => ui_bridge::drop_action(offer.choice),
-            // The folders join the favorites, or the items the collection, or new files come beside
-            // them: a copy cursor, a plus, for an addition.
-            Hover::Keeps { .. } | Hover::Collects { .. } | Hover::Converts => DragAction::Copy,
+            // The folders join the favorites, or the items the collection, or the label goes to them, or
+            // new files come beside them: a copy cursor, a plus, for an addition.
+            Hover::Keeps { .. }
+            | Hover::Collects { .. }
+            | Hover::Gives { .. }
+            | Hover::Converts => DragAction::Copy,
             Hover::Refused(_)
             | Hover::NoPaths
             | Hover::NoKeep(_)
@@ -3580,6 +3588,7 @@ impl Controller {
         let rest = match hover {
             Hover::Takes(offer) if takes => Some((spot, offer.folder.clone())),
             Hover::Collects { name } if takes => Some((spot, collection_path(name))),
+            Hover::Gives { what, .. } if takes => Some((spot, wearing_path(what))),
             _ => None,
         };
         self.spring.hover(rest);
@@ -4262,12 +4271,13 @@ impl Controller {
     /// The lines of the menus of the apps and of the visit history, in the words of now: the same
     /// apps and folders, in the same places.
     fn retitle_menu_lines(&self) {
+        let stickers = self.stickers.all();
         let lines: Vec<VisitEntry> = self
             .visit_places
             .borrow()
             .iter()
             .map(|(way, index, place)| VisitEntry {
-                title: ui_bridge::visit_title(place).into(),
+                title: ui_bridge::visit_title(place, &stickers).into(),
                 way: *way,
                 index: *index,
             })
@@ -4636,6 +4646,8 @@ impl Controller {
                 | Effect::CheckFolders(_)
                 | Effect::KeepDropped { .. }
                 | Effect::Collect(_)
+                | Effect::LookToGive(_)
+                | Effect::AskOriginals(_)
                 | Effect::FindExisting { .. }
                 | Effect::InspectTarget { .. }
                 | Effect::FindPlaces
@@ -4662,11 +4674,7 @@ impl Controller {
                 | Effect::StopMeasure
                 | Effect::Hash(_)
                 | Effect::StopHashes => self.to_newest(effect),
-                Effect::Clipboard(work) => {
-                    if !self.clipper.submit(work) {
-                        on_screen.push(Effect::Notice(words::background_failed().to_owned()));
-                    }
-                }
+                Effect::Clipboard(work) => on_screen.extend(self.to_clipper(work)),
                 Effect::Load(_) | Effect::LoadChildren(_) | Effect::ListNames(_) => {
                     self.list(effect);
                 }
@@ -4719,6 +4727,12 @@ impl Controller {
         }
         // Any change may be one the settings keep (a tab, the hidden items, a recent target).
         self.plan_save();
+    }
+
+    /// Hands `work` to the thread of the clipboard; the notice when there is none.
+    fn to_clipper(&self, work: ClipboardWork) -> Option<Effect> {
+        let taken = self.clipper.submit(work);
+        (!taken).then(|| Effect::Notice(words::background_failed().to_owned()))
     }
 
     /// Finds where `link` leads ([`Effect::Follow`]).
@@ -4874,6 +4888,8 @@ impl Controller {
                 index,
             } => keep_dropped(generation, sources, index, id),
             Effect::Collect(asked) => self.collect(asked),
+            Effect::LookToGive(asked) => self.look_to_give(asked),
+            Effect::AskOriginals(asked) => self.ask_originals(asked),
             Effect::FindExisting { generation, path } => self.find_existing(generation, path),
             Effect::InspectTarget {
                 generation,
@@ -5063,9 +5079,7 @@ impl Controller {
             Effect::FocusFilter
             | Effect::FocusTree(_)
             | Effect::FocusPanes
-            | Effect::FocusPanel => {
-                self.give_keys(&effect);
-            }
+            | Effect::FocusPanel => self.give_keys(&effect),
             Effect::ShowViewMenu => self.in_window(MainWindow::invoke_show_view_menu),
             Effect::ScrollTo { side, row } => self.scroll_to(side, row),
             Effect::ScrollSideways { side, right } => {
@@ -5127,6 +5141,8 @@ impl Controller {
             | Effect::CheckFolders(_)
             | Effect::KeepDropped { .. }
             | Effect::Collect(_)
+            | Effect::LookToGive(_)
+            | Effect::AskOriginals(_)
             | Effect::CollectionsChanged(_)
             | Effect::Stickers(_)
             | Effect::TurnStickers { .. }
@@ -5208,7 +5224,7 @@ impl Controller {
                 let row = row.map_or(0, |row| self.tree_rows[tree].display_of(row));
                 window.invoke_show_favorite_menu(tree_number(tree), number(index), number(row));
             }
-            MenuShown::Collection { row } | MenuShown::Trash { row } => {
+            MenuShown::Collection { row } | MenuShown::Worn { row } | MenuShown::Trash { row } => {
                 let state = self.state.borrow();
                 let tree = state.as_ref().map_or(LEFT, AppState::tree_with_keys);
                 drop(state);
@@ -5327,10 +5343,7 @@ impl Controller {
             let mut shown = self.shown.borrow_mut();
             for side in [LEFT, RIGHT] {
                 let pane = &state.panes()[side];
-                self.panes[side].set_show_extensions(state.show_extensions());
-                self.panes[side].set_mark_split_names(state.mark_split_names());
-                self.show_cut(state, side);
-                self.panes[side].set_drives(pane.active_tab().location(), state.places());
+                self.ready_rows(state, side);
                 let mut view = self.panes[side].view_with(
                     pane,
                     side == state.active(),
@@ -5392,6 +5405,7 @@ impl Controller {
             }
             for (tree, rows) in self.tree_rows.iter().enumerate() {
                 rows.set_recent(recent_block(state, tree));
+                rows.set_worn_head(state.has_worn().then(|| state.worn_folded()));
                 rows.set_ejecting(&state.ejecting());
                 rows.sync(&state.trees()[tree], state.places());
             }
@@ -5514,13 +5528,25 @@ impl Controller {
         window.invoke_app_menu_reword();
     }
 
+    /// What the rows of pane `side` show that is of the window, before they are made.
+    fn ready_rows(&self, state: &AppState, side: usize) {
+        let (models, tab) = (&self.panes[side], state.panes()[side].active_tab());
+        models.set_show_extensions(state.show_extensions());
+        models.set_mark_split_names(state.mark_split_names());
+        self.show_cut(state, side);
+        models.set_drives(tab.location(), state.places());
+        models.know_labels(state.stickers());
+    }
+
     /// The place in the list of the tree with the keys of the keyboard cursor, while it lies on
-    /// a row of that tree or in the group of recent folders; -1 for none. Only the tree that
+    /// a row of that tree, in the group of recent folders or on the head of the labels; -1 for none. Only the tree that
     /// has the keys shows it.
     fn sidebar_cursor(&self, state: &AppState) -> i32 {
         let rows = &self.tree_rows[state.tree_with_keys()];
         let display = match (state.tree_cursor_row(), state.recent_cursor()) {
             (Some(row), _) => rows.display_of(row),
+            (None, Some(RecentAt::Worn)) if state.has_worn() => rows.recent_display(RecentAt::Worn),
+            (None, Some(RecentAt::Worn)) => return -1,
             (None, Some(at)) if !state.recent_folders().is_empty() => rows.recent_display(at),
             _ => return -1,
         };
@@ -6544,6 +6570,8 @@ mod tests {
     use super::*;
     use crate::settings;
     use crate::settings::{Density, ThemeChoice};
+    use crate::stickers::tests::{give, items};
+    use crate::stickers::{Label, Stickers};
 
     /// The longest a test waits for the job engine, and its journal's threads, to end
     /// ([`Jobs::close_down_with_grace`]).
@@ -6656,7 +6684,7 @@ mod tests {
         );
         assert!(crate::collections::FILE.path(&config).is_file());
         let labels = crate::stickers::file::load(&data).stickers;
-        let red = crate::stickers::Label::Red;
+        let red = Label::Red;
         assert_eq!(labels.label_name(red), Some("중요"));
         // Without a text to write (taken by an end before), and with a clipboard that never
         // answers two windows' cuts, it waits a moment for the clipboard and ends the engine.
@@ -7373,7 +7401,7 @@ mod tests {
     fn the_keys_open_the_sidebar_s_menus() {
         let d = Dragging::new();
         let c = &d.controller;
-        // 즐겨찾기 one, then the collection 여행, then 휴지통.
+        // 즐겨찾기 one, then the collection 여행, then the label of an item, then 휴지통.
         let [_, bin] = places::shell_places();
         c.set_places(&[
             Place {
@@ -7388,11 +7416,15 @@ mod tests {
         let mut all = Collections::default();
         all.create("여행").expect("a name");
         c.update(|state| state.set_collections(Arc::new(all), None));
+        let mut worn = Stickers::default();
+        worn.change(&items("a", &["x"]), &give(Label::Red));
+        c.update(|state| state.set_stickers(Arc::new(worn)));
         slint::platform::update_timers_and_animations();
         for (menu, name) in [
             (MenuShown::Favorite { index: 0 }, "favorite-menu-name"),
             (MenuShown::Collection { row: 1 }, "collection-menu-name"),
-            (MenuShown::Trash { row: 2 }, "trash-menu-name"),
+            (MenuShown::Worn { row: 2 }, "worn-menu-name"),
+            (MenuShown::Trash { row: 3 }, "trash-menu-name"),
             (MenuShown::FavoritesBlank, "sidebar-menu-name"),
         ] {
             c.show_menu(menu);

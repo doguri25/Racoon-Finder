@@ -96,6 +96,18 @@ fn persisted_form_is_pinned() {
 }
 
 #[test]
+fn what_wears_a_label_is_a_list_that_is_in_no_folder() {
+    for what in ["label:red", "tag:a/b: 50%", "tag:\u{c5ec}\u{d589}"] {
+        let list = VPath::new(Scheme::Sticker, what, &[]).unwrap();
+        assert_eq!(VPath::parse(&list.to_uri()), Ok(list.clone()));
+        assert_eq!(list.authority(), Some(what));
+        assert_eq!((list.parent(), list.file_name()), (None, None));
+    }
+    let red = VPath::new(Scheme::Sticker, "label:red", &[]).unwrap();
+    assert_eq!(red.to_uri(), "sticker://label:red");
+}
+
+#[test]
 fn display_respects_width_and_precision() {
     let root = VPath::new(Scheme::Shell, "thispc", &[]).unwrap();
     assert_eq!(format!("{root:>16}|"), "  shell://thispc|");

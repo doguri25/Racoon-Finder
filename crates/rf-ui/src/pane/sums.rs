@@ -9,8 +9,9 @@
 //! then only when the user has the list made again or chooses an order. It is the same with the bars, which
 //! show how large an item is beside the largest: they come once all are told of.
 //!
-//! Only folders of a disk are counted, each in the folder it is in or in a collection: not those of a list
-//! of what is below a folder, nor those in an archive, the trash or another place.
+//! Only folders of a disk are counted, each in the folder it is in or in a list of items of many places
+//! ([`crate::gathered`]): not those of a list of what is below a folder, nor those in an archive, the trash or
+//! another place.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -880,14 +881,14 @@ impl Tab {
                     break;
                 }
                 let parent = path.parent();
-                let is_row = self.is_collection() || parent.as_ref() == Some(&self.location);
+                let is_row = self.is_gathered() || parent.as_ref() == Some(&self.location);
                 if is_row && let Some(name) = self.name_of(&path) {
                     let mut live = sums.live();
                     if live.of.contains_key(&name) {
                         live.again(&name);
                     }
                 }
-                if is_row && !self.is_collection() {
+                if is_row && !self.is_gathered() {
                     break;
                 }
                 at = parent;
@@ -906,7 +907,7 @@ impl Tab {
             let mut holders = std::iter::successors(Some(path), VPath::parent);
             holders.any(|holder| changed.contains(&holder))
         };
-        if !self.is_collection() {
+        if !self.is_gathered() {
             if is_within(self.location.clone()) {
                 self.changed_below(None);
             }
@@ -1336,21 +1337,52 @@ mod tests {
         let (_, left) = ask(&tab, &desk);
         assert_eq!(left.len(), 4);
 
-        // The rows of a collection are whole paths.
-        let collection = crate::collections::collection_path("one");
-        let (mut tab, request) =
-            Tab::new(collection, SortSpec::default(), VisibilityFilter::default());
-        let rows = ["x", "y"].map(|name| {
-            let name = crate::collections::row_name(&place(name));
-            Entry::new(name, EntryKind::Dir)
-        });
+        // The rows of a list of items of many places are whole paths.
+        for gathered in gathered_lists() {
+            let (mut tab, request) =
+                Tab::new(gathered, SortSpec::default(), VisibilityFilter::default());
+            let rows = ["x", "y"].map(|name| {
+                let name = crate::collections::row_name(&place(name));
+                Entry::new(name, EntryKind::Dir)
+            });
+            lists(&request, &mut tab, rows.to_vec());
+            let (turn, left) = ask(&tab, &desk);
+            assert_eq!(left, ["x", "y"].map(place));
+            assert!(tab.counted(turn, vec![done("x", 1), done("y", 2), Counted::Ended]));
+            tab.changed_below(Some(&[place("x").join("in").expect("a name")]));
+            let (_, left) = ask(&tab, &desk);
+            assert_eq!(left, [place("x")]);
+        }
+    }
+
+    /// The lists of items of many places: a collection, and all that wears a label or a tag.
+    fn gathered_lists() -> [VPath; 3] {
+        use crate::stickers::{Label, Tag, Wears};
+        let tag = Tag::read("trip").expect("a tag");
+        [
+            crate::collections::collection_path("one"),
+            crate::gathered::wearing_path(&Wears::Label(Label::Red)),
+            crate::gathered::wearing_path(&Wears::Tag(tag)),
+        ]
+    }
+
+    /// A folder of a disk that is not there has no address: nothing is asked of it, and what is asked of the
+    /// others ends.
+    #[test]
+    fn a_folder_of_an_absent_disk_is_not_counted() {
+        let [_, label, _] = gathered_lists();
+        let (mut tab, request) = Tab::new(label, SortSpec::default(), VisibilityFilter::default());
+        let away = crate::gathered::away_name("stick", std::path::Path::new("/top/away"));
+        let here = crate::collections::row_name(&place("x"));
+        let rows = [away.clone(), here].map(|name| Entry::new(name, EntryKind::Dir));
         lists(&request, &mut tab, rows.to_vec());
+        let desk = nothing_known();
         let (turn, left) = ask(&tab, &desk);
-        assert_eq!(left, ["x", "y"].map(place));
-        assert!(tab.counted(turn, vec![done("x", 1), done("y", 2), Counted::Ended]));
-        tab.changed_below(Some(&[place("x").join("in").expect("a name")]));
-        let (_, left) = ask(&tab, &desk);
         assert_eq!(left, [place("x")]);
+        assert!(tab.counted(turn, vec![done("x", 1), Counted::Ended]));
+        assert!(tab.to_count(0, 9).is_none());
+        tab.changed_below(None);
+        assert_eq!(ask(&tab, &desk).1, [place("x")]);
     }
 
     /// A job that merges a folder into one that was there changes what is anywhere below that.
@@ -1369,23 +1401,24 @@ mod tests {
         assert_eq!(cell(&tab, "a"), Some(known(1, true)));
         assert_eq!(ask(&tab, &desk).1, ["a", "b"].map(place));
 
-        // A collection has items of many folders.
-        let collection = crate::collections::collection_path("one");
-        let (mut tab, request) =
-            Tab::new(collection, SortSpec::default(), VisibilityFilter::default());
-        let rows = ["x", "y/in"].map(|way| {
-            let way = way.split('/');
-            let item = way.fold(at("top"), |item, name| item.join(name).expect("a name"));
-            Entry::new(crate::collections::row_name(&item), EntryKind::Dir)
-        });
-        lists(&request, &mut tab, rows.to_vec());
-        let (turn, left) = ask(&tab, &desk);
-        let told = left
-            .iter()
-            .map(|one| Counted::Done(one.clone(), sum(1, 1, 0)));
-        assert!(tab.counted(turn, told.chain([Counted::Ended]).collect()));
-        within(&tab, place("y"));
-        assert_eq!(ask(&tab, &desk).1, [left[1].clone()]);
+        // The others have items of many folders.
+        for gathered in gathered_lists() {
+            let (mut tab, request) =
+                Tab::new(gathered, SortSpec::default(), VisibilityFilter::default());
+            let rows = ["x", "y/in"].map(|way| {
+                let way = way.split('/');
+                let item = way.fold(at("top"), |item, name| item.join(name).expect("a name"));
+                Entry::new(crate::collections::row_name(&item), EntryKind::Dir)
+            });
+            lists(&request, &mut tab, rows.to_vec());
+            let (turn, left) = ask(&tab, &desk);
+            let told = left
+                .iter()
+                .map(|one| Counted::Done(one.clone(), sum(1, 1, 0)));
+            assert!(tab.counted(turn, told.chain([Counted::Ended]).collect()));
+            within(&tab, place("y"));
+            assert_eq!(ask(&tab, &desk).1, [left[1].clone()]);
+        }
     }
 
     /// The folder `name` as it was changed last `seconds` after the start of time.

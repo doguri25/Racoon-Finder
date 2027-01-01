@@ -5,7 +5,8 @@
 //! The drives are asked apart, each by threads of its own, so that one that does not answer (a server
 //! that is gone, a disk that spins up) holds up its own items alone. What is not known after
 //! [`PATIENCE`] shows by its name, and is filled in when the answer comes. Nothing watches the items.
-//! What is to go into a collection is looked at in the same way ([`to_keep`]).
+//! What is to go into a collection is looked at in the same way ([`to_keep`]), and so is all that wears a label
+//! or a tag ([`super::wearing`]).
 //!
 //! A question to such a drive cannot be taken back, so its threads stay until it answers, also when the
 //! tab has left. However often a list asks again, no more threads wait for one drive than
@@ -25,11 +26,11 @@ use rf_core::{Entry, EntryKind, ErrorKind, Missing, VPath};
 use rf_vfs::{CancelToken, Change, Vfs};
 
 use super::{LoadEvent, LoadRequest, Worker, emit, is_folder, why_missing};
-use crate::collections::{Items, Kept, MOST_ITEMS, row_name};
+use crate::collections::{Items, Kept, row_name};
 use crate::pane::put_in_order;
 
 /// How long the list waits for its items before it shows those it knows.
-const PATIENCE: Duration = Duration::from_secs(1);
+pub(super) const PATIENCE: Duration = Duration::from_secs(1);
 /// How often what came in since is shown, and how often a tab that left is noticed.
 const TICK: Duration = Duration::from_millis(100);
 /// The most threads that ask one drive: a server answers several questions at once.
@@ -40,7 +41,7 @@ const ITEMS_FOR_ONE: usize = 64;
 const DRIVES: usize = 32;
 
 /// The row of `item` by what is kept of it alone.
-fn row_of(item: &Kept) -> Entry {
+pub(super) fn row_of(item: &Kept) -> Entry {
     let kind = if item.dir {
         EntryKind::Dir
     } else {
@@ -52,7 +53,7 @@ fn row_of(item: &Kept) -> Entry {
 }
 
 /// The row of `item` as it is now. Blocks.
-fn look(vfs: &Vfs, item: &Kept) -> Entry {
+pub(super) fn look(vfs: &Vfs, item: &Kept) -> Entry {
     match vfs
         .provider(&item.path)
         .and_then(|provider| provider.stat(&item.path))
@@ -78,11 +79,17 @@ fn look(vfs: &Vfs, item: &Kept) -> Entry {
     }
 }
 
-/// Which of `paths` can be put in a collection, and how many others cannot. Blocks, but not for a drive
-/// that does not answer: once nothing has come for [`PATIENCE`], what is left goes in as a file.
-pub(super) fn to_keep(vfs: &Vfs, asking: &Asking, paths: &[VPath]) -> (Vec<Kept>, usize) {
-    // What is beyond the room of a collection is not worth a look.
-    let (looked_at, rest) = paths.split_at(paths.len().min(MOST_ITEMS));
+/// Which of `paths` can be put in a collection, or can have a label, and how many others cannot. Blocks, but
+/// not for a drive that does not answer: once nothing has come for [`PATIENCE`], what is left goes in as a
+/// file.
+pub(super) fn to_keep(
+    vfs: &Vfs,
+    asking: &Asking,
+    paths: &[VPath],
+    most: usize,
+) -> (Vec<Kept>, usize) {
+    // For what is beyond the `most` there is no room, and it is not worth a look.
+    let (looked_at, rest) = paths.split_at(paths.len().min(most));
     // A drive has no parent.
     let can = |path: &&VPath| path.as_local().is_some() && path.parent().is_some();
     let file = |path: &VPath| Kept {
@@ -90,8 +97,9 @@ pub(super) fn to_keep(vfs: &Vfs, asking: &Asking, paths: &[VPath]) -> (Vec<Kept>
         dir: false,
     };
     let mut gone = looked_at.iter().filter(|path| !can(path)).count();
-    let items: Arc<Items> = Arc::new(looked_at.iter().filter(can).map(file).collect());
-    let mut found: Vec<Option<Kept>> = items.list().iter().cloned().map(Some).collect();
+    let items: Items = looked_at.iter().filter(can).map(file).collect();
+    let items: Arc<[Kept]> = items.list().into();
+    let mut found: Vec<Option<Kept>> = items.iter().cloned().map(Some).collect();
     let cancel = CancelToken::new();
     let (tell, told) = mpsc::channel();
     let mut questions = Questions {
@@ -99,7 +107,8 @@ pub(super) fn to_keep(vfs: &Vfs, asking: &Asking, paths: &[VPath]) -> (Vec<Kept>
         cancel: &cancel,
         asking,
         items: &items,
-        waiting: by_drive(items.list()),
+        teller: teller(vfs, &items),
+        waiting: by_drive(&items),
         tell: Some(tell),
     };
     let (mut left, mut last) = (found.len(), Instant::now());
@@ -309,13 +318,33 @@ fn by_drive(items: &[Kept]) -> Vec<Asked> {
     drives
 }
 
+/// What tells the row of an item by its place among them: as it is kept when its drive is known to be away
+/// (`true`), else by a look at it, which blocks.
+pub(super) type Teller = Arc<dyn Fn(usize, bool) -> Entry + Send + Sync>;
+
+/// The one for the `items` of a collection.
+fn teller(vfs: &Vfs, items: &Arc<[Kept]>) -> Teller {
+    let (vfs, items) = (vfs.clone(), Arc::clone(items));
+    Arc::new(move |at, is_away| {
+        let item = &items[at];
+        if is_away {
+            let mut entry = row_of(item);
+            entry.missing = Some(Missing::Offline);
+            entry
+        } else {
+            look(&vfs, item)
+        }
+    })
+}
+
 /// The look at every item of a collection, on threads of their own.
 struct Questions<'a> {
     vfs: &'a Vfs,
     /// Nobody waits for the answers any more.
     cancel: &'a CancelToken,
     asking: &'a Asking,
-    items: &'a Arc<Items>,
+    items: &'a Arc<[Kept]>,
+    teller: Teller,
     /// What no thread asks for yet: the drive has as many threads as it may have, of lists that wait
     /// for it still.
     waiting: Vec<Asked>,
@@ -357,6 +386,7 @@ impl Questions<'_> {
         for turn in turns {
             let (vfs, cancel) = (self.vfs.clone(), self.cancel.clone());
             let (items, shared, tell) = (Arc::clone(self.items), Arc::clone(&shared), tell.clone());
+            let teller = Arc::clone(&self.teller);
             let asks = move || {
                 let _turn = turn;
                 let (asked, next, away) = &*shared;
@@ -364,14 +394,8 @@ impl Questions<'_> {
                     if cancel.is_cancelled() {
                         return;
                     }
-                    let item = &items.list()[at];
-                    let entry = if away.get() == Some(&true) {
-                        let mut entry = row_of(item);
-                        entry.missing = Some(Missing::Offline);
-                        entry
-                    } else {
-                        look(&vfs, item)
-                    };
+                    let item = &items[at];
+                    let entry = teller(at, away.get() == Some(&true));
                     // Each question to a server that is gone may take long: two are enough.
                     if asked.removable && entry.missing == Some(Missing::Offline) {
                         away.get_or_init(|| {
@@ -398,24 +422,73 @@ impl Worker {
     /// [`LoadEvent::Changes`] for what is known only later.
     pub(super) fn send_collected(&self, request: &LoadRequest, items: &Arc<Items>) {
         let generation = request.generation;
+        let items: Arc<[Kept]> = items.list().into();
+        let list = |known: Vec<Option<Entry>>| {
+            let known = known.into_iter().zip(items.iter());
+            let mut entries: Vec<Entry> = known
+                .map(|(known, item)| known.unwrap_or_else(|| row_of(item)))
+                .collect();
+            let sort = request.sort;
+            put_in_order(&mut entries, sort, &request.aside_for(sort));
+            emit(
+                &self.shared,
+                LoadEvent::Listed {
+                    generation,
+                    entries,
+                },
+            );
+            let places = items.iter().map(|item| &item.path);
+            self.look(generation).at_items(places, &request.stickers);
+        };
+        let later = |known: Vec<(usize, Entry)>| {
+            let changes = known.into_iter().map(|(_, entry)| Change::Upsert(entry));
+            let changes = changes.collect();
+            emit(
+                &self.shared,
+                LoadEvent::Changes {
+                    generation,
+                    changes,
+                },
+            );
+        };
+        // It has few items: what is not known by then waits for a drive.
+        let is_enough = |start: Instant, _| start.elapsed() >= PATIENCE;
+        let teller = teller(&self.vfs, &items);
+        self.ask_for(&items, teller, &is_enough, &mut { list }, &later);
+    }
+
+    /// Has `teller` tell the rows of `items`, on threads for each drive. `list` gets those that are known once
+    /// all are, or once it `is_enough` by when that began and when the last one came; `later` gets the others
+    /// with their places, as they come. Nobody gets any once the tab has left.
+    pub(super) fn ask_for(
+        &self,
+        items: &Arc<[Kept]>,
+        teller: Teller,
+        is_enough: &dyn Fn(Instant, Instant) -> bool,
+        list: &mut dyn FnMut(Vec<Option<Entry>>),
+        later: &dyn Fn(Vec<(usize, Entry)>),
+    ) {
         let (tell, told) = mpsc::channel();
         let mut questions = Questions {
             vfs: &self.vfs,
             cancel: &self.cancel,
             asking: &self.asking,
             items,
-            waiting: by_drive(items.list()),
+            teller,
+            waiting: by_drive(items),
             tell: Some(tell),
         };
-        let mut left = items.list().len();
+        let mut left = items.len();
         let mut known: Vec<Option<Entry>> = vec![None; left];
         let start = Instant::now();
-        while left > 0 && start.elapsed() < PATIENCE {
+        let mut last = start;
+        while left > 0 && !is_enough(start, last) {
             questions.go_on();
             match told.recv_timeout(TICK) {
                 Ok((at, entry)) => {
                     known[at] = Some(entry);
                     left -= 1;
+                    last = Instant::now();
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -424,22 +497,7 @@ impl Worker {
                 return;
             }
         }
-        let mut entries: Vec<Entry> = known
-            .into_iter()
-            .zip(items.list())
-            .map(|(known, item)| known.unwrap_or_else(|| row_of(item)))
-            .collect();
-        let sort = request.sort;
-        put_in_order(&mut entries, sort, &request.aside_for(sort));
-        emit(
-            &self.shared,
-            LoadEvent::Listed {
-                generation,
-                entries,
-            },
-        );
-        let places = items.list().iter().map(|item| &item.path);
-        self.look(generation).at_items(places, &request.stickers);
+        list(known);
         while left > 0 && !self.cancel.is_cancelled() {
             questions.go_on();
             let first = match told.recv_timeout(TICK) {
@@ -449,19 +507,11 @@ impl Worker {
             };
             // What comes within a moment goes in one piece.
             std::thread::sleep(TICK);
-            let changes: Vec<Change> = std::iter::once(first)
-                .chain(told.try_iter())
-                .map(|(_, entry)| Change::Upsert(entry))
-                .collect();
-            left -= changes.len();
+            let known: Vec<(usize, Entry)> =
+                std::iter::once(first).chain(told.try_iter()).collect();
+            left -= known.len();
             if !self.cancel.is_cancelled() {
-                emit(
-                    &self.shared,
-                    LoadEvent::Changes {
-                        generation,
-                        changes,
-                    },
-                );
+                later(known);
             }
         }
     }
@@ -478,7 +528,8 @@ mod tests {
     };
 
     use super::*;
-    use crate::collections::collection_path;
+    use crate::collections::{MOST_ITEMS, collection_path};
+    use crate::gathered::Source;
     use crate::loader::{LoadTicket, Loader, Snapshot};
     use crate::pane::Aside;
 
@@ -617,7 +668,7 @@ mod tests {
             sort: SortSpec::default(),
             deep: None,
             aside: Aside::default(),
-            kept: Some(Arc::new(items.into_iter().collect())),
+            kept: Some(Source::Items(Arc::new(items.into_iter().collect()))),
             stickers: Snapshot::default(),
         };
         let ticket = loader.request(request, move |event| {
@@ -855,7 +906,7 @@ mod tests {
         let top = root.ancestors().last().expect("a root");
         paths.push(at(top));
         let start = Instant::now();
-        let (items, gone) = loader(disks).items_to_keep(&paths);
+        let (items, gone) = loader(disks).items_to_keep(&paths, MOST_ITEMS);
         assert!(start.elapsed() < WAIT, "it does not wait for the drive");
         let kept: Vec<_> = items.iter().map(|item| (&item.path, item.dir)).collect();
         // Those it has not asked for behind the one that is held go in too.
@@ -872,7 +923,7 @@ mod tests {
         std::fs::write(root.join("file"), "1").expect("written");
         let (disks, _open) = Disks::new(None);
         let paths = ["file", "gone", "folder"].map(|name| at(&root.join(name)));
-        let (items, gone) = loader(disks).items_to_keep(&paths);
+        let (items, gone) = loader(disks).items_to_keep(&paths, MOST_ITEMS);
         let kept: Vec<_> = items.iter().map(|item| (&item.path, item.dir)).collect();
         assert_eq!(kept, [(&paths[0], false), (&paths[2], true)]);
         assert_eq!(gone, 1);

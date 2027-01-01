@@ -44,9 +44,10 @@ use rf_platform::dnd::{DragMods, DropEffect, DroppedItems, Effects};
 use super::clipboard::local_paths;
 use super::drag::{AskedDrop, DropOffer, Hover, allowed_at, ask_menu, asked, dropped_effect};
 use super::drop_rule::DropChoice;
-use super::{AppState, Collecting, DropSource, DropSpot, Effect, NoConvert};
-use crate::collections::{collection_at, collection_path};
+use super::{AppState, Collecting, DropSource, DropSpot, Effect, NoConvert, ToGive};
+use crate::collections::collection_path;
 use crate::dialogs::stem_end;
+use crate::gathered::{is_gathered, wearing_path};
 use crate::pick::{Validity, goes_into_itself};
 use crate::words;
 
@@ -138,6 +139,7 @@ impl AppState {
                 Some(offer.folder.clone())
             }
             Hover::Collects { name } => Some(collection_path(name)),
+            Hover::Gives { what, .. } => Some(wearing_path(what)),
             _ => None,
         };
         if let Some(outside) = self.outside.as_mut() {
@@ -215,20 +217,12 @@ impl AppState {
         }
         let shown = hovered.and_then(|outside| outside.shown);
         let offer = match self.foreign_hover(&sources, spot, mods, allowed) {
-            // A collection moves nothing either: the other app is told that nothing was done.
-            Hover::Collects { name } => {
-                let path = collection_path(&name);
-                if shown.is_some_and(|shown| shown != path) {
-                    return (None, vec![Effect::Notice(words::drop_moved().to_owned())]);
-                }
-                let into = self.shows_new_items(self.drop_side(spot), &path);
-                let effects = self.collect(Collecting {
-                    name,
-                    paths: sources,
-                    left_out,
-                    into,
-                });
-                return (None, effects);
+            // A collection and a label move nothing either: the other app is told that nothing was done.
+            hover @ (Hover::Collects { .. } | Hover::Gives { .. }) => {
+                return (
+                    None,
+                    self.gather_dropped(hover, spot, shown, sources, left_out),
+                );
             }
             Hover::Takes(offer) if shown.as_ref().is_none_or(|shown| *shown == offer.folder) => {
                 offer
@@ -364,6 +358,43 @@ impl AppState {
         Self::keep_verdict(true, sources.len(), index, mods)
     }
 
+    /// `sources` were dropped on `spot`, a list of items of many places, which makes `hover` of them: they go
+    /// into the collection, or get the label. Nothing when the window `shown` another list there.
+    fn gather_dropped(
+        &mut self,
+        hover: Hover,
+        spot: DropSpot,
+        shown: Option<VPath>,
+        paths: Vec<VPath>,
+        left_out: usize,
+    ) -> Vec<Effect> {
+        let list = match &hover {
+            Hover::Collects { name } => collection_path(name),
+            Hover::Gives { what, .. } => wearing_path(what),
+            _ => return Vec::new(),
+        };
+        if shown.is_some_and(|shown| shown != list) {
+            return vec![Effect::Notice(words::drop_moved().to_owned())];
+        }
+        match hover {
+            Hover::Gives { what, .. } => self.look_to_give(ToGive {
+                what,
+                paths,
+                left_out,
+            }),
+            Hover::Collects { name } => {
+                let into = self.shows_new_items(self.drop_side(spot), &list);
+                self.collect(Collecting {
+                    name,
+                    paths,
+                    left_out,
+                    into,
+                })
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// What the place `spot` makes of `sources`, the paths of another app's drag that the app
     /// takes, with the keys `mods` and a drag that `allowed` these.
     fn foreign_hover(
@@ -382,8 +413,8 @@ impl AppState {
         let Some(first) = sources.first() else {
             return Hover::NoPaths;
         };
-        if collection_at(&folder).is_some() {
-            return self.collect_hover(&folder, sources);
+        if is_gathered(&folder) {
+            return self.gather_hover(&folder, sources);
         }
         // The 휴지통 of the sidebar takes this window's rows alone.
         if self.trash_spot(spot) {

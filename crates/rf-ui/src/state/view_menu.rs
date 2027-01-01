@@ -45,6 +45,7 @@ use rf_jobs::Scheduling;
 
 use super::Column;
 use super::archive::encoding_menu;
+use super::list_menus::is_gathered_place;
 use super::menu::MenuItem;
 use super::pane_menus::{FILE_COLUMNS, HeadMenuFacts, SumFacts, SumList, column_items};
 use crate::settings::{
@@ -366,7 +367,7 @@ struct Maker<'a> {
 impl Maker<'_> {
     /// Whether the list has the dates of a folder's items, and what is in their files.
     fn lists_files(&self) -> bool {
-        matches!(self.f.place, 0 | 3)
+        self.f.place == 0 || is_gathered_place(self.f.place)
     }
 
     /// The collections, and a new one, which the pane shows then.
@@ -439,7 +440,7 @@ impl Maker<'_> {
             MenuItem::item("view:focus-size", (self.word)("view-thumb-size"))
                 .enabled_if(f.mode == 6),
             self.done("view:apply-below", "view-apply-to-subfolders")
-                .enabled_if(!f.deep && f.place != 3),
+                .enabled_if(!f.deep && !is_gathered_place(f.place)),
             self.done("view:reset-view", "view-reset-to-default")
                 .enabled_if(f.own_view),
         ]);
@@ -458,7 +459,7 @@ impl Maker<'_> {
     /// label and the tags). What is in the files of a folder is in a sub-menu ([`Self::sort_by_facts`]).
     fn sort_columns(&self) -> Vec<(&'static str, i32)> {
         let (folder, trash) = (self.lists_files(), self.f.place == 1);
-        let gathers = self.f.deep || self.f.place == 3;
+        let gathers = self.f.deep || is_gathered_place(self.f.place);
         [
             Some(("column-name", 0)),
             Some(("column-size", 1)),

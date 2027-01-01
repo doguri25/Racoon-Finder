@@ -11606,6 +11606,87 @@ fn the_sidebar_lists_the_collections_with_their_menu() {
     assert_eq!(calls.take(), ["row 0 2 open-other"]);
 }
 
+/// The labels and tags that are used have a head of their own before the drives, which folds them, and show
+/// their colors. Their menu opens one, renames it, and takes it off all items.
+#[test]
+fn the_sidebar_lists_the_labels_and_tags_with_their_menu() {
+    use slint::platform::PointerEventButton;
+    let (window, calls) = sidebar_window();
+    let (mut state, _places) = favorites_state();
+    let mut all = Stickers::default();
+    for (name, label, tag) in [
+        ("1", Some(Label::Blue), None),
+        ("2", Some(Label::Red), Some("여행")),
+    ] {
+        let targets = Targets {
+            folder: VPath::local(std::env::temp_dir().join("worn")).expect("a local path"),
+            names: vec![(name.into(), false)],
+        };
+        let change = Change {
+            label: label.map_or(LabelChange::Keep, LabelChange::Give),
+            add: tag
+                .map(|text| StickerTag::new(text).expect("a tag"))
+                .into_iter()
+                .collect(),
+            drop: Vec::new(),
+        };
+        all.change(&[targets], &change);
+    }
+    state.set_stickers(Arc::new(all));
+    let rows = Rc::new(TreeRows::default());
+    let show = |state: &AppState| {
+        rows.set_worn_head(state.has_worn().then(|| state.worn_folded()));
+        rows.sync(state.tree(), state.places());
+    };
+    show(&state);
+    window.set_tree(ModelRc::from(Rc::clone(&rows)));
+
+    let at = |label: &str, role| centre_of(&window, label, role).y;
+    let shown =
+        ["문서", "빨강", "파랑", "여행", "디스크"].map(|row| at(row, AccessibleRole::ListItem));
+    assert!(shown.is_sorted(), "{shown:?}");
+    let head = labelled(&window, "라벨과 태그", AccessibleRole::ListItem).remove(0);
+    let head_at = at("라벨과 태그", AccessibleRole::ListItem);
+    assert!(
+        shown[0] < head_at && head_at < shown[1],
+        "{head_at} in {shown:?}"
+    );
+    assert_eq!(head.accessible_expanded(), Some(true));
+    // A label shows its color, and a tag the icon of tags.
+    for (label, squares) in [("빨강", 1), ("파랑", 1), ("여행", 0)] {
+        let row = labelled(&window, label, AccessibleRole::ListItem).remove(0);
+        let found = row.query_descendants().match_type_name("LabelSquare");
+        assert_eq!(found.find_all().len(), squares, "{label}");
+    }
+
+    let keys = window.global::<rf_ui::Shortcuts<'_>>();
+    let row = (0..rows.row_count()).find(|row| rows.row_data(*row).expect("a row").label == "여행");
+    let row = row.expect("the row of the tag");
+    for (item, name) in [
+        (format!("열기  ({})", keys.get_open()), "open"),
+        ("반대 패널에 열기".to_owned(), "open-other"),
+        (format!("이름 바꾸기  ({})", keys.get_rename()), "rename"),
+        (format!("모두에서 떼기…  ({})", keys.get_trash()), "remove"),
+    ] {
+        let press_at = centre_of(&window, "여행", AccessibleRole::ListItem);
+        button_at(&window, press_at, PointerEventButton::Right);
+        assert_eq!(shown_menu(&window).as_deref(), Some("라벨과 태그 메뉴"));
+        choose_item(&window, &item);
+        assert_eq!(calls.take(), [format!("row 0 {row} {name}")], "{item}");
+    }
+
+    // Folded, only the head is left, for the screen readers too.
+    state.toggle_worn_fold();
+    show(&state);
+    assert!(labelled(&window, "빨강", AccessibleRole::ListItem).is_empty());
+    let head = labelled(&window, "라벨과 태그", AccessibleRole::ListItem).remove(0);
+    assert_eq!(head.accessible_expanded(), Some(false));
+    // Without any there is no head.
+    state.set_stickers(Arc::new(Stickers::default()));
+    show(&state);
+    assert!(labelled(&window, "라벨과 태그", AccessibleRole::ListItem).is_empty());
+}
+
 /// The keys open a favorite's menu by its row, at the left of the list, and the menu of the
 /// sidebar's empty part at its top left, as the menus Slint drew from the keys did.
 #[test]

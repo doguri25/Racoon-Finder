@@ -43,7 +43,7 @@ impl AppState {
     pub(super) fn open_search(&mut self, side: usize) -> Vec<Effect> {
         if let Some(refused) = self
             .blocked_here(side, Blocked::Search)
-            .or_else(|| self.blocked_in_collection(side, Blocked::Search))
+            .or_else(|| self.blocked_in_gathered(side, Blocked::Search))
         {
             return refused;
         }

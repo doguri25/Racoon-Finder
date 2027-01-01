@@ -26,10 +26,11 @@ use rf_core::VPath;
 use rf_vfs::{ShellPlace, SortBy, SortKey, SortOrder, SortSpec};
 
 use super::{AppState, Effect};
-use crate::collections::collection_at;
 use crate::counting::desk::Counted;
 use crate::dialogs::{Confirm, Modal};
 use crate::format::folder_label;
+use crate::gathered::{Source, is_gathered, wears_at};
+use crate::loader::Snapshot;
 use crate::pane::Pane;
 use crate::selection::Pick;
 use crate::words;
@@ -630,7 +631,7 @@ impl FolderView {
             Some(ShellPlace::Trash) => FolderView::trash(),
             Some(ShellPlace::Computer) => FolderView::computer(),
             // Its items are in many folders.
-            None if collection_at(folder).is_some() => FolderView::default().below(),
+            None if is_gathered(folder) => FolderView::default().below(),
             None => FolderView::default(),
         }
     }
@@ -943,8 +944,11 @@ impl AppState {
     /// Before that the rows wear the labels and tags as they are now, or a worker makes the table of that
     /// ([`Effect::Dress`]).
     ///
+    /// A list of all that wears a label or a tag is brought up to those as they are now before all that.
+    ///
     /// [`Tab::take_sort_request`]: crate::pane::Tab::take_sort_request
     pub fn settle_views(&mut self, effects: &mut Vec<Effect>) {
+        effects.extend(self.settle_wearers());
         let views = &mut self.views;
         for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
             if tab.view_unsettled() {
@@ -963,17 +967,26 @@ impl AppState {
             }
         }
         for effect in effects.iter_mut() {
-            if let Effect::Load(request) = effect
-                && let Some(collection) = self.collections.at(&request.path)
-            {
-                request.kept = Some(Arc::clone(collection.items()));
+            let Effect::Load(request) = effect else {
+                continue;
+            };
+            if let Some(collection) = self.collections.at(&request.path) {
+                request.kept = Some(Source::Items(Arc::clone(collection.items())));
+            } else if let Some(what) = wears_at(&request.path) {
+                let stickers = Snapshot(Arc::clone(&self.stickers));
+                request.kept = Some(Source::Wearing(stickers, what));
+                let mut tabs = self.panes.iter_mut().flat_map(Pane::tabs_mut);
+                if let Some(tab) = tabs.find(|tab| tab.generation() == request.generation) {
+                    tab.asks_by(&self.stickers);
+                }
             }
         }
         for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
             if !tab.is_dressed(&self.stickers) {
                 let collection = self.collections.at(tab.location());
-                let items = collection.map(crate::collections::Collection::items);
-                effects.extend(tab.dress(&self.stickers, items).map(Effect::Dress));
+                let items = collection.map(|one| Source::Items(Arc::clone(one.items())));
+                let request = tab.dress(&self.stickers, items.as_ref());
+                effects.extend(request.map(Effect::Dress));
             }
             if let Some(request) = tab.take_sort_request() {
                 effects.push(Effect::Sort(request));
@@ -983,6 +996,22 @@ impl AppState {
                 effects.push(Effect::SortFound { generation, sort });
             }
         }
+    }
+
+    /// The lists of all that wears a label or a tag have the rows that they are to have by the labels and tags
+    /// as they are now: what does not wear it any more goes at once, and for what does since, the list is made
+    /// again.
+    fn settle_wearers(&mut self) -> Vec<Effect> {
+        let mut again = Vec::new();
+        for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
+            if tab.follow_wearers(&self.stickers) {
+                again.push(tab.id());
+            }
+        }
+        if again.is_empty() {
+            return Vec::new();
+        }
+        self.relist(|tab| again.contains(&tab.id()))
     }
 
     /// A worker sorted the rows of a tab ([`Effect::Sort`]): the tab that asked takes them, if

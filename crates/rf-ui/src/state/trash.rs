@@ -273,15 +273,15 @@ impl AppState {
         self.relist_shell(ShellPlace::Trash)
     }
 
-    /// The window came to the front: the tabs that show the trash or a collection, which cannot be
-    /// watched, list it again, so that what another app put in the trash or took out, or did to an
-    /// item of the collection, shows.
+    /// The window came to the front: the tabs that show the trash, a collection or the list of a label, which
+    /// cannot be watched, list it again, so that what another app put in the trash or took out, or did to an
+    /// item of the list, shows.
     pub fn window_focused(&mut self) -> Vec<Effect> {
         if self.quitting {
             return Vec::new();
         }
         let mut effects = self.relist_shell(ShellPlace::Trash);
-        effects.extend(self.relist_collections());
+        effects.extend(self.relist_gathered());
         effects.extend(self.look_again_at_document());
         effects
     }

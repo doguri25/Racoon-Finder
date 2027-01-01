@@ -45,9 +45,12 @@ use rf_vfs::{ShellPlace, VisibilityFilter};
 use super::{AppState, Effect, Layout, load};
 use crate::collections::{Collection, collection_at, collection_path};
 use crate::dialogs::Modal;
+use crate::gathered::{wearing_path, wears_at};
 use crate::keys::ListKey;
 use crate::loader::{FolderName, LoadEvent, NameStart, NamesRequest, name_starts_with};
 use crate::pane::{ancestors, next_generation};
+use crate::stickers::past::Said;
+use crate::stickers::{Label, Tag, Wears};
 use crate::words;
 
 /// How many folder names a list of the address bar gets at most; it counts the others.
@@ -855,7 +858,8 @@ impl AppState {
     /// of the completion list's cursor, when its list is for `text` and has one; or else to the
     /// path `text` names once `~` and the variables are expanded ([`read_typed`]), in the tab
     /// the pane shows or in a new one beside a pinned one. The completion list closes. A remote
-    /// address, and text that is no path, give a notice and change nothing.
+    /// address, and text that is no path, give a notice and change nothing; so does the name of a
+    /// collection, a label or a tag that there is not, or that nothing has.
     pub fn enter_path(&mut self, side: usize, text: &str) -> Vec<Effect> {
         self.activate(side);
         let completion = self
@@ -869,7 +873,10 @@ impl AppState {
             None if text.trim().is_empty() => return Vec::new(),
             None => {
                 let environment = &self.environment;
-                read_typed(text, Os::CURRENT, &|name| environment.var(name))
+                self.worn_named(text, Os::CURRENT).map_or_else(
+                    || read_typed(text, Os::CURRENT, &|name| environment.var(name)),
+                    |what| Typed::Folder(wearing_path(&what)),
+                )
             }
         };
         match typed {
@@ -879,10 +886,39 @@ impl AppState {
                     None => vec![Effect::Notice(words::collection_gone().to_owned())],
                 }
             }
-            Typed::Folder(folder) => load(self.navigate_shown(side, folder)),
+            Typed::Folder(folder) => {
+                let none = wears_at(&folder).and_then(|what| self.is_worn_by_none(&what));
+                none.unwrap_or_else(|| load(self.navigate_shown(side, folder)))
+            }
             Typed::Remote => vec![Effect::Notice(words::remote_location().to_owned())],
             Typed::Invalid => vec![Effect::Notice(words::cannot_open(ErrorKind::InvalidPath))],
         }
+    }
+
+    /// The label or the tag whose list `text` gives, as the path field shows it (`라벨\빨강`, `태그/여행`): a
+    /// label by the name that the user gave it, or by the app's, and a tag as it is written. Nothing may have
+    /// it.
+    fn worn_named(&self, text: &str, os: Os) -> Option<Wears> {
+        let (all, name) = text.split_once(|c| is_separator(c, os))?;
+        let (all, name) = (all.trim().to_lowercase(), name.trim());
+        if all == words::worn_place(Said::Tags).to_lowercase() {
+            let tag = Tag::new(name).ok()?;
+            return Some(Wears::Tag(self.stickers.spelled(&tag)));
+        }
+        if all != words::worn_place(Said::Label).to_lowercase() {
+            return None;
+        }
+        let name = name.to_lowercase();
+        let is_called = |label: &Label, own: Option<&str>| {
+            words::label_name(*label, own).to_lowercase() == name
+        };
+        let mut labels = Label::ALL.into_iter();
+        let by_user = labels.find(|label| is_called(label, self.stickers.label_name(*label)));
+        let label = by_user.or_else(|| {
+            let mut labels = Label::ALL.into_iter();
+            labels.find(|label| is_called(label, None))
+        });
+        label.map(Wears::Label)
     }
 
     /// Drops a list of the address bar that what it belongs to has left: the list of
@@ -1033,6 +1069,7 @@ fn take_names(names: &mut Names, cursor: &mut Option<usize>, event: LoadEvent) {
         | LoadEvent::Inside { .. }
         | LoadEvent::Locked { .. }
         | LoadEvent::Disk { .. }
+        | LoadEvent::Wearing { .. }
         | LoadEvent::Met { .. }
         | LoadEvent::Searching { .. } => return,
     };

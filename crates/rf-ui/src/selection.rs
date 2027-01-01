@@ -17,7 +17,7 @@
 //! folders in it. A range and "all" leave the heads out, or what is done to three files would be done
 //! to a whole folder; a click, or a key that goes to it, selects one as any row.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::sync::Arc;
 
@@ -65,6 +65,12 @@ impl<T: Named> Named for Arc<T> {
 
     fn is_folder(&self) -> bool {
         T::is_folder(self)
+    }
+}
+
+impl Named for &OsStr {
+    fn name(&self) -> &OsStr {
+        self
     }
 }
 
@@ -339,14 +345,40 @@ impl Selection {
     /// row the user has not chosen), and an anchor whose row is gone goes to the cursor. An
     /// empty `new` drops both.
     pub fn reconcile(&mut self, old: &[impl Named], new: &[impl Named]) {
+        self.reconcile_as(old, new, &HashMap::new());
+    }
+
+    /// What the selection holds on to in `rows`, by name: the selected rows, and those of the cursor and the
+    /// anchor.
+    pub fn names<'s>(&'s self, rows: &'s [impl Named]) -> HashSet<&'s OsStr> {
+        let ends = [self.cursor, self.anchor].into_iter().flatten();
+        let ends = ends.filter_map(|row| rows.get(row)).map(Named::name);
+        let selected = self.selected.iter().map(OsString::as_os_str);
+        selected.chain(ends).collect()
+    }
+
+    /// [`Selection::reconcile`] for a change that gave rows other names too: `renamed` has the new name of
+    /// each of them by its old one, those that [`Selection::names`] gives, which the selection, the cursor and
+    /// the anchor go along with.
+    pub fn reconcile_as(
+        &mut self,
+        old: &[impl Named],
+        new: &[impl Named],
+        renamed: &HashMap<OsString, OsString>,
+    ) {
         let position_in_new = |index: Option<usize>| {
             let name = old.get(index?)?.name();
+            let name = renamed.get(name).map_or(name, OsString::as_os_str);
             new.iter().position(|row| row.name() == name)
         };
         let cursor_follows = position_in_new(self.cursor);
         let anchor_follows = position_in_new(self.anchor);
 
-        let before = std::mem::take(&mut self.selected);
+        let mut before = std::mem::take(&mut self.selected);
+        if !renamed.is_empty() {
+            let now = |name: OsString| renamed.get(&name).cloned().unwrap_or(name);
+            before = before.into_iter().map(now).collect();
+        }
         if !before.is_empty() {
             for rows in new.chunks(AT_ONCE) {
                 read_ahead(rows);
@@ -535,6 +567,27 @@ mod tests {
         sel.select_all(&new);
         sel.reconcile(&new, &list(&[]));
         assert_eq!(sel, Selection::default());
+    }
+
+    #[test]
+    fn the_selection_goes_along_with_rows_that_have_other_names() {
+        let (old, new) = (list(&["a", "b", "c", "d"]), list(&["b", "x", "c", "d"]));
+        // One of them has the name now that the other had.
+        let names = [("a", "b"), ("b", "x")].map(|(old, new)| (old.into(), new.into()));
+        let names = HashMap::from(names);
+        let mut sel = Selection::default();
+        sel.click(0, &old);
+        sel.toggle(2, &old);
+        sel.toggle(3, &old);
+        sel.toggle(3, &old); // d has the cursor and the anchor
+        assert_eq!(sel.names(&old), ["a", "c", "d"].map(OsStr::new).into());
+        sel.reconcile_as(&old, &new, &names);
+        assert_eq!(sel.indices(&new), [0, 2]);
+
+        sel.click(1, &old);
+        sel.reconcile_as(&old, &new, &names);
+        assert_eq!(sel.indices(&new), [1]);
+        assert_eq!((sel.user_cursor(), sel.anchor()), (Some(1), Some(1)));
     }
 
     #[test]

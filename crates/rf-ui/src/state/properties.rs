@@ -65,7 +65,7 @@ impl AppState {
     pub fn folder_properties(&mut self) -> Vec<Effect> {
         if let Some(refused) = self
             .blocked_here(self.active, Blocked::Properties)
-            .or_else(|| self.blocked_in_collection(self.active, Blocked::Properties))
+            .or_else(|| self.blocked_in_gathered(self.active, Blocked::Properties))
         {
             return refused;
         }

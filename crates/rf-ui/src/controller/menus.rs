@@ -47,7 +47,7 @@ use crate::state::pane_menus::{
 };
 use crate::state::sidebar_menus::{
     FavoriteMenuFacts, collection_menu, favorite_menu, favorites_blank_menu, row_add_menu,
-    trash_menu,
+    trash_menu, worn_menu,
 };
 use crate::state::view_menu::{ViewMenuFacts, view_menu};
 use crate::ui_bridge;
@@ -101,8 +101,8 @@ enum About {
     /// `favorites:TREE`: the menu of the empty part of tree `tree`'s sidebar.
     FavoritesBlank { tree: i32 },
     /// `add-folder:TREE:ROW`: the menu of row `row` of tree `tree`'s list (its place in the list),
-    /// a folder that is no favorite, or a collection, or the trash. Its number is as that of a
-    /// favorite.
+    /// a folder that is no favorite, or a collection, a label, a tag or the trash. Its number is as that
+    /// of a favorite.
     AddFolder { tree: i32, row: i32, of: RowIs },
     /// `batch-kinds`, `batch-variables:AT` and `batch-presets`: a menu of the window that gives many
     /// items new names.
@@ -114,6 +114,8 @@ enum About {
 enum RowIs {
     Trash,
     Collection,
+    /// A label or a tag.
+    Worn,
     /// A folder, or a drive, which can be ejected or not.
     Folder {
         ejects: bool,
@@ -614,6 +616,7 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
         About::AddFolder { of, .. } => match of {
             RowIs::Trash => (word("trash-menu-name"), trash_menu(&word, &key)),
             RowIs::Collection => (word("collection-menu-name"), collection_menu(&word, &key)),
+            RowIs::Worn => (word("worn-menu-name"), worn_menu(&word, &key)),
             RowIs::Folder { ejects } => (
                 word("sidebar-folder-menu-name"),
                 row_add_menu(ejects, &word),
@@ -691,6 +694,8 @@ fn row_is(window: &MainWindow, tree: i32, row: i32) -> RowIs {
         RowIs::Trash
     } else if row.is_collection {
         RowIs::Collection
+    } else if row.worn != 0 {
+        RowIs::Worn
     } else {
         RowIs::Folder { ejects: row.ejects }
     }

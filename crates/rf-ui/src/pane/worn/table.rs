@@ -20,7 +20,7 @@ use crate::collections::{Items, row_name};
 use crate::pane::Row;
 use crate::path_key::way_key;
 use crate::selection::{AT_ONCE, read_ahead};
-use crate::stickers::{Folder, Label, Sticker, Stickers, Tag};
+use crate::stickers::{Folder, Label, Sticker, Stickers, Tag, Wears};
 
 /// What the rows of a list wear, by the whole names of the rows.
 pub(super) struct Table {
@@ -175,6 +175,22 @@ impl Table {
             .filter_map(|(way, folder)| Some((way.into_os_string(), Arc::clone(folder?))))
             .collect();
         table.items = Some(Arc::clone(items));
+        table
+    }
+
+    /// All that wears `what`, for rows that are named by their whole paths, or as those are whose disk is not
+    /// there: the worker that lists them may find that of any.
+    pub(super) fn of_wearers(what: &Wears, stickers: &Stickers) -> Table {
+        let mut maker = Maker::new();
+        let mut wearers = stickers.wearers_with(what);
+        // Of two at one path of two disks the row is that of the one that is there.
+        wearers.sort_by_key(|(wearer, _)| wearer.here);
+        for (wearer, sticker) in wearers {
+            maker.add(&stickers.away_name(&wearer), sticker);
+            maker.add(&row_name(&wearer.kept.path), sticker);
+        }
+        let mut table = maker.table;
+        table.folders = stickers.folders_wearing(what);
         table
     }
 

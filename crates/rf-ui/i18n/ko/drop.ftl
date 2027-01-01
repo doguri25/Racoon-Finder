@@ -8,6 +8,9 @@ drop-badge-ask = 놓을 때 묻기 → { $folder }
 drop-badge-link = 링크 만들기: { $folder }
 # $folder: 모음의 이름. 항목은 제자리에 있고 모음에 담기기만 한다.
 drop-badge-collect = 모음에 담기 → { $folder }
+# $folder: 라벨이나 태그의 이름. 항목은 제자리에 있고 그것이 붙기만 한다.
+drop-badge-label = 라벨 붙이기 → { $folder }
+drop-badge-tag = 태그 달기 → { $folder }
 # 누른 키가 놓기를 막을 때.
 drop-badge-refused = 여기에는 놓을 수 없습니다
 # 도구 모음의 ‘파일 바꾸기’ 위: 무엇으로 바꿀지는 놓은 뒤에 묻는다.
@@ -27,6 +30,10 @@ drop-refused-deep-list = 여기에 놓을 수 없습니다: 하위 폴더까지 
 drop-refused-in-collection = 여기에 놓을 수 없습니다: 항목이 이미 이 모음에 있습니다
 # 모음의 줄을 사이드바의 휴지통 위로 끌 때.
 drop-refused-from-collection = 여기에 놓을 수 없습니다: 항목 메뉴에서 ‘모음에서 빼기’나 ‘원본을 휴지통으로 보내기’를 고르세요
+drop-refused-has-label = 여기에 놓을 수 없습니다: 항목에 이미 이 라벨이 있습니다
+drop-refused-has-tag = 여기에 놓을 수 없습니다: 항목에 이미 이 태그가 있습니다
+# 라벨이나 태그의 목록에서 줄을 사이드바의 휴지통 위로 끌 때.
+drop-refused-from-wearing = 여기에 놓을 수 없습니다: 여러 곳의 항목을 모은 목록입니다. 항목 메뉴에서 ‘원본을 휴지통으로 보내기’를 고르세요
 drop-refused-foreign-to-trash = 여기에 놓을 수 없습니다: 다른 앱에서 끌어 온 항목은 그 앱에서 휴지통으로 보내세요
 
 ## 다른 앱에서 끌어 온 항목

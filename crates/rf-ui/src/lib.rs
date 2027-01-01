@@ -21,6 +21,7 @@ pub mod files;
 #[path = "../../rf-preview/tests/font/make.rs"]
 mod font_files;
 pub mod format;
+pub mod gathered;
 pub mod hashing;
 pub mod history;
 pub mod i18n;

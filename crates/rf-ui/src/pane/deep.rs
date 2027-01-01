@@ -29,9 +29,11 @@ use serde::{Deserialize, Serialize};
 
 use super::{INLINE_SORT_ROWS, LoadStatus, Row, Tab, put_in_order};
 use crate::collections;
+use crate::gathered::{is_gathered, wears_at};
 use crate::loader::LoadRequest;
 use crate::search::Search;
 use crate::state::Column;
+use crate::stickers::Wears;
 
 /// Which rows a flat view has, kept with the settings: `flat_view = "files"`, `"all"` or
 /// `"by-folder"`.
@@ -215,14 +217,14 @@ enum Named {
     Name,
     /// Their way from there: a list of what is below it.
     Way,
-    /// Their whole paths: the list of a collection ([`collections::row_name`]).
+    /// Their whole paths: the list of items of many places ([`collections::row_name`]).
     Path,
 }
 
 impl Named {
     /// How the rows of a list of `folder` are named, or of what is below it (`deep`).
     fn of(folder: &VPath, deep: bool) -> Named {
-        if collections::collection_at(folder).is_some() {
+        if is_gathered(folder) {
             Named::Path
         } else if deep {
             Named::Way
@@ -333,17 +335,29 @@ impl Tab {
         collections::collection_at(&self.location).is_some()
     }
 
+    /// The label or the tag that all items of the tab's list wear, when it is the list of one
+    /// ([`crate::gathered`]).
+    pub fn lists_wearers(&self) -> Option<Wears> {
+        wears_at(&self.location)
+    }
+
+    /// Whether the tab lists items that the user gathered from many places: a collection, or all that wears a
+    /// label or a tag.
+    pub fn is_gathered(&self) -> bool {
+        is_gathered(&self.location)
+    }
+
     /// Whether the tab's rows are items of many folders, each at its own address: a list of what is
-    /// below its folder, or a collection.
+    /// below its folder, or one of items that were gathered.
     pub fn gathers(&self) -> bool {
-        self.deep.is_some() || self.is_collection()
+        self.deep.is_some() || self.is_gathered()
     }
 
     /// The folder of a disk that the names of the rows lead on from: the one the tab shows, or the
-    /// empty path for a collection, whose rows are named by their whole paths. `None` for a place that
-    /// is on no disk.
+    /// empty path for items that were gathered, whose rows are named by their whole paths. `None` for a place
+    /// that is on no disk.
     pub fn disk_folder(&self) -> Option<&Path> {
-        if self.is_collection() {
+        if self.is_gathered() {
             Some(Path::new(""))
         } else {
             self.location.as_local()
@@ -370,9 +384,9 @@ impl Tab {
     }
 
     /// Which hidden items the tab's rows show: those the window shows, those a search asks
-    /// for, and all of a collection, which has only what the user put there.
+    /// for, and all that were gathered, which are only what the user put there or labeled.
     pub(super) fn shown_filter(&self) -> VisibilityFilter {
-        if self.is_collection() {
+        if self.is_gathered() {
             return VisibilityFilter {
                 show_hidden: true,
                 show_system: true,
@@ -481,10 +495,10 @@ impl Tab {
     }
 
     /// The name a row of the tab has for the item at `path`: `None` for one the tab's list does
-    /// not reach (whether it has such a row is another matter; a collection can have any item of a
-    /// disk).
+    /// not reach (whether it has such a row is another matter; a list of items of many places can have any
+    /// item of a disk).
     pub fn name_of(&self, path: &VPath) -> Option<OsString> {
-        if self.is_collection() {
+        if self.is_gathered() {
             return path.as_local().map(|_| collections::row_name(path));
         }
         let mut names = vec![path.file_name()?.to_owned()];

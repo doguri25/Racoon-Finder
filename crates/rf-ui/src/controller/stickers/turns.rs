@@ -1,6 +1,6 @@
 //! What is done to the labels and tags in its turn, one after another: they go with what each job did to
-//! files ([`Stickers::follow_heard`]), to items as the user gives them ([`Stickers::change_in_step`]), and
-//! back with an undo ([`Stickers::turn`]). Most of it takes no time,
+//! files ([`Stickers::follow_heard`]), to items as the user gives them ([`Stickers::change_in_step`]) or to all
+//! that have one ([`Everywhere`]), and back with an undo ([`Stickers::turn`]). Most of it takes no time,
 //! and is done at once. What takes longer, or has to ask a disk first, is done by a worker to a copy, which is
 //! taken when nothing else was done to them meanwhile, and made again otherwise. While it is under way, the
 //! next ones wait, and so does what other workers found out.
@@ -17,11 +17,11 @@ use super::super::{Controller, Posted, with};
 use super::{Held, KeptStickers, Since};
 use crate::loader::{Proved, Snapshot};
 use crate::path_key::way_key;
-use crate::state::{AppState, Giving, StickerWork};
+use crate::state::{AppState, Everywhere, Gave, Giving, StickerWork};
 use crate::stickers::disks::DiskSeen;
 use crate::stickers::follow::Followed;
 use crate::stickers::past::{Said, Turned};
-use crate::stickers::{Changed, LabelChange, Stickers, Targets};
+use crate::stickers::{LabelChange, Stickers, Tag, Targets, Wears};
 use crate::windows::{self, WindowId};
 use crate::words;
 
@@ -47,6 +47,7 @@ pub(super) enum Turn {
     },
     Step(Asked),
     Give(Given),
+    Every(Every),
     /// What a worker found out about the disks, which knew `since` as it was asked.
     Told {
         since: Since,
@@ -84,31 +85,55 @@ pub(super) struct Given {
 }
 
 impl Given {
-    fn items(&self) -> usize {
-        self.asked.targets.iter().map(|one| one.names.len()).sum()
+    fn is_much(&self, all: &Stickers) -> bool {
+        let items = self.asked.targets.iter().map(|one| one.names.len());
+        // The items that are away are found among all that have it.
+        let at = self.asked.at.as_ref().filter(|at| !at.away.is_empty());
+        let gone_through = at.map_or(0, |at| all.count(&at.told.what));
+        items.sum::<usize>() + gone_through > MUCH_TO_TURN
     }
 
     fn do_to(&self, all: &mut Stickers) -> Did {
-        let Giving {
-            targets,
-            change,
-            what,
-            order,
-        } = &self.asked;
         all.asked_at(Some(self.when));
-        let (changed, _) = all.change_in_step(targets, change, *what, *order, None);
+        let gave = self.asked.do_to(all);
         all.asked_at(None);
+        let change = &self.asked.change;
         let gives = matches!(change.label, LabelChange::Toggle(_) | LabelChange::Give(_))
             || !change.add.is_empty();
         Did::Given {
-            what: *what,
-            changed,
+            gave,
             from: self.from,
             places: if gives {
-                places_of(targets)
+                places_of(&self.asked.targets)
             } else {
                 Vec::new()
             },
+        }
+    }
+}
+
+/// The user wants something done to all items that wear one label or one tag.
+#[derive(Clone, Debug)]
+pub(super) struct Every {
+    asked: Everywhere,
+    when: SystemTime,
+    /// The window that is told how it went.
+    from: WindowId,
+}
+
+impl Every {
+    fn is_much(&self, all: &Stickers) -> bool {
+        all.count(&self.asked.what()) > MUCH_TO_TURN
+    }
+
+    fn do_to(&self, all: &mut Stickers) -> Did {
+        all.asked_at(Some(self.when));
+        let gave = self.asked.do_to(all);
+        all.asked_at(None);
+        Did::Given {
+            gave,
+            from: self.from,
+            places: Vec::new(),
         }
     }
 }
@@ -135,8 +160,7 @@ enum Did {
         turned: Option<Turned>,
     },
     Given {
-        what: Said,
-        changed: Changed,
+        gave: Gave,
         from: WindowId,
         /// Where the items are whose disks are to be asked for what tells them from others.
         places: Vec<VPath>,
@@ -152,7 +176,8 @@ impl Turn {
                 all.follows() && (all.is_much(report) || !all.to_ask(report).is_empty())
             }
             Turn::Step(asked) => all.items_to_turn(asked.again) > MUCH_TO_TURN,
-            Turn::Give(given) => given.items() > MUCH_TO_TURN,
+            Turn::Give(given) => given.is_much(all),
+            Turn::Every(every) => every.is_much(all),
             Turn::Told { .. } | Turn::Gone { .. } => false,
         }
     }
@@ -179,6 +204,7 @@ impl Turn {
                 }
             }
             Turn::Give(given) => given.do_to(all),
+            Turn::Every(every) => every.do_to(all),
             Turn::Told { .. } | Turn::Gone { .. } => Did::Nothing,
         }
     }
@@ -259,7 +285,7 @@ impl KeptStickers {
 
     /// Whether something that the user asked for waits for its turn, or a worker is at it.
     fn user_waits(&self) -> bool {
-        let is_users = |turn: &Turn| matches!(turn, Turn::Step(_) | Turn::Give(_));
+        let is_users = |turn: &Turn| matches!(turn, Turn::Step(_) | Turn::Give(_) | Turn::Every(_));
         self.turns.borrow().iter().any(is_users)
     }
 
@@ -347,6 +373,7 @@ impl Controller {
                 self.share_stickers();
             }
             StickerWork::Give(asked) => self.give_stickers(asked),
+            StickerWork::Everywhere(asked) => self.change_everywhere(asked),
         }
     }
 
@@ -365,13 +392,39 @@ impl Controller {
             when: SystemTime::now(),
             from: self.id,
         };
-        if kept.is_read() && !kept.user_waits() && given.items() <= MUCH_TO_TURN {
-            if let Some(did) = kept.change(move |all| given.do_to(all)) {
+        if given.is_much(&kept.all()) {
+            kept.queue(Turn::Give(given));
+            self.go_on_with_stickers();
+        } else {
+            self.turn_soon(Turn::Give(given));
+        }
+    }
+
+    /// Does what is `asked` for to all items that it is about, in its turn.
+    fn change_everywhere(&self, asked: Everywhere) {
+        let every = Every {
+            asked,
+            when: SystemTime::now(),
+            from: self.id,
+        };
+        if every.is_much(&self.stickers.all()) {
+            self.stickers.queue(Turn::Every(every));
+            self.go_on_with_stickers();
+        } else {
+            self.turn_soon(Turn::Every(every));
+        }
+    }
+
+    /// Does `turn`, which takes no time, now, unless something else waits that the user asked for before.
+    fn turn_soon(&self, turn: Turn) {
+        let kept = &self.stickers;
+        if kept.is_read() && !kept.user_waits() {
+            if let Some(did) = kept.change(move |all| turn.do_to(all)) {
                 drop(self.turned(did));
             }
             self.share_stickers();
         } else {
-            kept.queue(Turn::Give(given));
+            kept.queue(turn);
             self.go_on_with_stickers();
         }
     }
@@ -468,6 +521,10 @@ impl Controller {
                 followed.changed
             }
             Did::Turned { asked, turned } => {
+                if let Some((had, has)) = turned.as_ref().and_then(|turned| turned.renamed.as_ref())
+                {
+                    self.lists_follow(had, has);
+                }
                 with(asked.from, |c| match &turned {
                     Some(turned) => c.update(|state| state.stickers_turned(turned, asked.again)),
                     None => c.notice(words::undo_order()),
@@ -479,26 +536,39 @@ impl Controller {
                 }
                 Vec::new()
             }
-            Did::Given {
-                what,
-                changed,
-                from,
-                places,
-            } => {
-                // Mostly there is nothing to tell, and a window that shows very many chosen items is not
-                // drawn again for nothing.
-                if changed.over > 0 {
-                    with(from, |c| {
-                        c.update(|state| state.stickers_given(what, changed));
-                    });
+            Did::Given { gave, from, places } => {
+                if let Some((from, to)) = &gave.renamed {
+                    self.lists_follow(from, to);
                 }
-                if !places.is_empty() && changed.items > 0 {
+                // Mostly there is nothing to tell, and a window that shows very many chosen items is not
+                // drawn again for nothing. What can be undone is known to it before it offers that.
+                if gave.is_to_tell() {
+                    self.share_stickers();
+                    with(from, |c| c.update(|state| state.stickers_given(&gave)));
+                }
+                if !places.is_empty() && gave.changed.items > 0 {
                     self.prove_stickers(places);
                 }
                 Vec::new()
             }
             Did::Nothing => Vec::new(),
         }
+    }
+
+    /// The tag `from` is called `to` now: in every window the tabs that list it list the one it is now. After
+    /// an undo that left some as they are, which were changed since, they stay.
+    fn lists_follow(&self, from: &Tag, to: &Tag) {
+        let all = self.stickers.all();
+        if from != to && all.count(&Wears::Tag(from.clone())) > 0 {
+            return;
+        }
+        let first = std::cell::Cell::new(true);
+        self.each_window(|c| {
+            // What the windows have in common goes along with the first of them.
+            let other = !first.take();
+            c.update(|state| state.tag_follows(Arc::clone(&all), from, to, other));
+            c.redraw_jobs(false);
+        });
     }
 
     /// Has a worker look which of the items at `unsure` are gone, which a job was to delete whose end was
@@ -545,7 +615,8 @@ impl Controller {
 
     /// What the `state` of a window that opens knows of the labels and tags from the start.
     pub(in super::super) fn start_stickers(&self, state: &mut AppState) {
-        state.set_stickers(self.stickers.all());
+        // The places come later, and with them the labels.
+        drop(state.set_stickers(self.stickers.all()));
         state.set_stickers_wait(self.stickers.user_waits());
     }
 
@@ -567,10 +638,7 @@ impl Controller {
         }
         drop(state);
         // The rows show what they wear now, and a filter by that finds others.
-        self.update(|state| {
-            state.set_stickers(Arc::clone(all));
-            Vec::new()
-        });
+        self.update(|state| state.set_stickers(Arc::clone(all)));
         // What can be undone may be something else.
         self.redraw_jobs(false);
     }

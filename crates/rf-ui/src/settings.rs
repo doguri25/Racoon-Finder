@@ -32,7 +32,7 @@
 //! the next start; and the sidebar's favorites the user
 //! keeps (`[[favorites]]`, NAV-05: none until the user first edits the list, then the whole list),
 //! the last ten folders visited (`recent_folders`) and whether their group is folded
-//! (`recent_folded`).
+//! (`recent_folded`), as the labels and tags may be (`labels_folded`).
 //!
 //! The file carries its version (`version`, [`SETTINGS_VERSION`], INST-08). One without the key
 //! is version 0: [`migrate`] brings it to the current version when it is read, and the next save
@@ -1347,6 +1347,9 @@ pub struct Settings {
     /// The group "최근 폴더" is folded; a file without the key shows it open.
     #[serde(skip_serializing_if = "is_false", deserialize_with = "or_default")]
     pub recent_folded: bool,
+    /// So are the labels and tags under "라벨과 태그"; a file without the key shows them.
+    #[serde(skip_serializing_if = "is_false", deserialize_with = "or_default")]
+    pub labels_folded: bool,
     /// The main windows open as the app last ended (LAY-07), in the order they opened: each
     /// one's own place, tabs and layout. None until the first save, and in a file of version 2
     /// or older until [`migrate`] makes its one window the first: the app then opens one window
@@ -1421,6 +1424,7 @@ impl Default for Settings {
             favorites_emptied: false,
             recent_folders: Vec::new(),
             recent_folded: false,
+            labels_folded: false,
             windows: Vec::new(),
             folder_views: Vec::new(),
             extra: toml::Table::new(),
@@ -2515,6 +2519,7 @@ impl Settings {
             favorites_emptied: self.favorites_emptied,
             recent_folders: self.recent_folders.clone(),
             recent_folded: self.recent_folded,
+            labels_folded: self.labels_folded,
             windows: self.windows.clone(),
             folder_views: Vec::new(),
             extra: self.extra.clone(),
@@ -2783,6 +2788,7 @@ mod tests {
         ];
         settings.set_recent_visits(&[folder(dir, "v1"), folder(dir, "v2")]);
         settings.recent_folded = true;
+        settings.labels_folded = true;
         settings.favorites_emptied = true;
         settings
             .extra
@@ -3989,11 +3995,11 @@ mod tests {
         let file = dir.path().join(FILE_NAME);
         let defaults = Settings::default();
         assert!(defaults.favorites.is_empty() && defaults.recent_folders.is_empty());
-        assert!(!defaults.recent_folded);
+        assert!(!defaults.recent_folded && !defaults.labels_folded);
         // Nothing of them is written until the user has something to keep.
         let text = defaults.to_text().expect("text");
         assert!(
-            !text.contains("favorites") && !text.contains("recent_folded"),
+            !text.contains("favorites") && !text.contains("_folded"),
             "{text}"
         );
 
@@ -4005,12 +4011,14 @@ mod tests {
             ],
             recent_folders: vec![work.to_uri()],
             recent_folded: true,
+            labels_folded: true,
             ..Settings::default()
         };
         settings.save(dir.path()).expect("saved");
         let text = std::fs::read_to_string(&file).expect("read");
         assert!(text.contains("[[favorites]]"), "{text}");
         assert!(text.contains("recent_folded = true"), "{text}");
+        assert!(text.contains("labels_folded = true"), "{text}");
         let loaded = load(dir.path());
         assert_eq!(loaded, writable(settings));
         assert_eq!(loaded.settings.favorites[0].folder(), Some(work.clone()));
@@ -4021,18 +4029,19 @@ mod tests {
         std::fs::write(&file, "theme = \"dark\"\n").expect("written");
         let older = load(dir.path()).settings;
         assert!(older.favorites.is_empty() && older.recent_folders.is_empty());
-        assert!(!older.recent_folded);
+        assert!(!older.recent_folded && !older.labels_folded);
         // Values this version cannot read cost only themselves: an entry that is no table or
         // names no folder is left out, the rest stays.
         let ok = toml_string(&folder(dir.path(), "ok").to_uri());
         let text = format!(
-            "recent_folders = 5\nrecent_folded = \"yes\"\n\
+            "recent_folders = 5\nrecent_folded = \"yes\"\nlabels_folded = 3\n\
              favorites = [3, {{ name = \"비었음\" }}, {{ name = 7, path = {ok} }}, \
              {{ name = \"좋음\", path = {ok} }}]\n"
         );
         std::fs::write(&file, text).expect("written");
         let loaded = load(dir.path()).settings;
         assert!(loaded.recent_folders.is_empty() && !loaded.recent_folded);
+        assert!(!loaded.labels_folded);
         assert_eq!(
             loaded.favorites,
             [

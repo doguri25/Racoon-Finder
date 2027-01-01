@@ -207,6 +207,8 @@ shell-blocked =
            *[other] Only the inside of a ZIP or 7z in a folder, not split, can be changed.
         }
         [collection] a collection. It lists items of other folders and is no folder itself.
+        [label] the list of a label. It shows items of other folders and is no folder itself.
+        [tag] the list of a tag. It shows items of other folders and is no folder itself.
        *[computer] { $os ->
             [windows] This PC
            *[other] Computer

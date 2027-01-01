@@ -113,6 +113,8 @@ command-tags = 태그 달기…
 command-label-names = 라벨 이름 바꾸기…
 # 모음의 메뉴에서: 목록에서만 뺀다. 원본은 그대로 있다.
 command-take-out = 모음에서 빼기
+# 태그의 목록에서 Delete. 라벨의 목록에서는 command-label-off.
+command-tag-off = 태그 떼기
 command-take-out-missing = 없는 항목 모두 빼기
 command-trash-originals = 원본을 휴지통으로 보내기
 command-trash = 휴지통으로 보내기
@@ -470,6 +472,8 @@ tree-title = 폴더 트리
 sidebar-open-other = 반대 패널에 열기
 sidebar-remove-favorite = 즐겨찾기에서 제거
 sidebar-remove-collection = 모음 지우기…
+# 라벨이나 태그의 줄: 그것이 있는 모든 항목에서 뗀다.
+sidebar-take-off = 모두에서 떼기…
 sidebar-move-up = 위로
 sidebar-move-down = 아래로
 sidebar-add-current = 현재 폴더를 즐겨찾기에 추가
@@ -479,6 +483,7 @@ favorite-menu-name = 즐겨찾기 메뉴
 sidebar-menu-name = 사이드바 메뉴
 sidebar-folder-menu-name = 사이드바 폴더 메뉴
 collection-menu-name = 모음 메뉴
+worn-menu-name = 라벨과 태그 메뉴
 trash-menu-name = 휴지통 메뉴
 sidebar-favorites = 즐겨찾기
 # 사이드바에서 모음들의 머리이고, 보기 메뉴에서 모음을 고르는 항목.

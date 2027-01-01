@@ -58,7 +58,8 @@ use crate::stickers::past::Said;
 )]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListMenuFacts {
-    /// What the list shows (`PaneView.place`): 0 a folder, 1 the trash, 2 내 PC, 3 a collection.
+    /// What the list shows (`PaneView.place`): 0 a folder, 1 the trash, 2 내 PC, 3 a collection, 4 what has
+    /// one label, 5 what has one tag.
     pub place: i32,
     /// One file: 연결 프로그램으로 열기….
     pub one_file: bool,
@@ -409,11 +410,18 @@ impl Maker<'_> {
     }
 
     /// What takes the items away: into the trash or for good in a folder; out of the list in a
-    /// collection, whose originals go to the trash only by a command that says so.
+    /// collection, or off them in the list of a label, whose originals go to the trash only by a command
+    /// that says so.
     fn deletes(&self) -> [MenuItem; 2] {
-        if self.f.place == 3 {
+        let takes_out = match self.f.place {
+            3 => Some("command-take-out"),
+            4 => Some("command-label-off"),
+            5 => Some("command-tag-off"),
+            _ => None,
+        };
+        if let Some(takes_out) = takes_out {
             return [
-                self.command("delete", "command-take-out", "trash"),
+                self.command("delete", takes_out, "trash"),
                 self.command("trash-originals", "command-trash-originals", ""),
             ];
         }
@@ -427,11 +435,11 @@ impl Maker<'_> {
         ]
     }
 
-    /// The menu of a folder's items, and of a collection's.
+    /// The menu of a folder's items, and of those of a list of many places.
     fn folder_items(&self) -> Vec<MenuItem> {
         let f = self.f;
         // The items of many folders: the list has no folder of its own.
-        let gathers = f.deep || f.place == 3;
+        let gathers = f.deep || is_gathered_place(f.place);
         let mut items = vec![
             self.command("move", "command-move-to", "move-to"),
             self.command("copy", "command-copy-to", "copy-to"),
@@ -566,10 +574,16 @@ pub fn row_menu(
             items
         }
         0 if facts.encoding.is_some() => m.archive_items(),
-        0 | 3 => m.folder_items(),
+        place if place == 0 || is_gathered_place(place) => m.folder_items(),
         // A list of no place the window knows has no menu (none shows).
         _ => Vec::new(),
     }
+}
+
+/// Whether the list of the number `place` has items of many places: a collection, or what has one label or
+/// one tag.
+pub(super) fn is_gathered_place(place: i32) -> bool {
+    matches!(place, 3..=5)
 }
 
 /// The menu of the part of a list without items (`facts.place` says which list), in the words
@@ -598,7 +612,7 @@ pub fn blank_menu(
             MenuItem::separator(),
         ]);
     }
-    if facts.place == 3 {
+    if is_gathered_place(facts.place) {
         items.extend([
             m.command("paste", "command-paste", "paste")
                 .enabled_if(facts.can_paste),
@@ -822,7 +836,7 @@ pub fn list_menus_words() -> Vec<String> {
         key.to_owned()
     };
     let key = |name: &str| name.to_owned();
-    for place in 0..4 {
+    for place in 0..=5 {
         for flipped in [false, true] {
             let facts = ListMenuFacts {
                 place,

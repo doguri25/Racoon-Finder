@@ -26,7 +26,8 @@ use rf_vfs::Password;
 
 use super::jobs::touched_items;
 use super::menu::MenuItem;
-use super::{AppState, Effect, LEFT, RIGHT, load};
+use super::wearing::ask_originals;
+use super::{AppState, Effect, LEFT, RIGHT, ToOriginals, load};
 use crate::dialogs::{Modal, PasswordDialog, PasswordFor};
 use crate::history::Way;
 use crate::jobs::JobEffect;
@@ -357,7 +358,10 @@ impl AppState {
     /// 기본 프로그램으로 열기 of the item menu: the one file chosen in its app, an archive too.
     pub fn open_in_app(&mut self) -> Vec<Effect> {
         match self.chosen_file(self.active) {
-            Some(file) => self.open_outside(file),
+            Some(file) => match self.wears_of(self.active) {
+                Some(what) => ask_originals(what, vec![file], ToOriginals::OpenInApp),
+                None => self.open_outside(file),
+            },
             None => Vec::new(),
         }
     }

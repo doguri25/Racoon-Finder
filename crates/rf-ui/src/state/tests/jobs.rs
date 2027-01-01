@@ -1145,7 +1145,7 @@ fn the_job_panel_buttons_reach_their_job() {
     );
 }
 
-fn trashed(paths: &[VPath]) -> UndoRecord {
+pub(super) fn trashed(paths: &[VPath]) -> UndoRecord {
     UndoRecord::Trashed {
         items: paths
             .iter()

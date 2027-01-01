@@ -59,12 +59,12 @@ impl AppState {
     }
 
     /// The folder an archive of `sources`, chosen in pane `side`, goes to: the one the pane shows. A
-    /// collection is none, so the one the first of them is in.
+    /// collection, or the list of a label, is none, so the one the first of them is in.
     fn folder_to_pack_in(&self, side: usize, sources: &[VPath]) -> VPath {
         let tab = self.tab(side);
         sources
             .first()
-            .filter(|_| tab.is_collection())
+            .filter(|_| tab.is_gathered())
             .and_then(VPath::parent)
             .unwrap_or_else(|| tab.location().clone())
     }

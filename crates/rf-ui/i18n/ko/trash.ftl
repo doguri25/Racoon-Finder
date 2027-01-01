@@ -68,6 +68,8 @@ shell-blocked =
         [trash] 휴지통에서는
         [archive] 이 압축 파일 안에서는
         [collection] 모음에서는
+        [label] 라벨의 목록에서는
+        [tag] 태그의 목록에서는
        *[computer] 내 PC에서는
     } { $what ->
         [new_folder] 새 폴더를 만들
@@ -112,6 +114,8 @@ shell-blocked =
            *[other] 폴더에 있는 ZIP과 7z(나뉜 것 제외)만 안을 고칠 수 있습니다.
         }
         [collection] 모음은 여러 곳에 있는 항목을 모아 보여 줄 뿐 폴더가 아닙니다.
+        [label] 여러 곳에 있는 항목을 모아 보여 줄 뿐 폴더가 아닙니다.
+        [tag] 여러 곳에 있는 항목을 모아 보여 줄 뿐 폴더가 아닙니다.
        *[computer] 드라이브를 열면 그 안에서 할 수 있습니다.
     }
 

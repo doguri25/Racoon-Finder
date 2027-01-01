@@ -72,9 +72,10 @@ impl Told {
 }
 
 /// Whether the file of `entry` has something to tell. One that is only online would be fetched for
-/// it: it is left alone.
+/// it: it is left alone. One that is not there has nothing to read.
 pub fn tells(entry: &Entry) -> bool {
     entry.kind == EntryKind::File
+        && entry.missing.is_none()
         && !entry.attributes.contains(Attributes::OFFLINE)
         && told::tells(&entry.name)
 }
@@ -143,7 +144,7 @@ impl Known {
     pub fn unasked<'a>(&self, rows: impl Iterator<Item = &'a Row>) -> Vec<Row> {
         let mut learned = self.learned();
         learned.asked = true;
-        rows.filter(|row| !learned.is_current(row))
+        rows.filter(|row| row.missing.is_none() && !learned.is_current(row))
             .cloned()
             .collect()
     }
@@ -500,6 +501,8 @@ mod tests {
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::time::{Duration, Instant};
 
+    use rf_core::Missing;
+
     use super::*;
 
     fn row(name: &str) -> Row {
@@ -673,6 +676,12 @@ mod tests {
         entry.attributes |= Attributes::OFFLINE;
         let away = Arc::new(entry);
         assert_eq!((known.of(&away), missing(&away)), (None, 0));
+        // Nor is one of a list of many places that is not there.
+        let mut gone = Entry::clone(&row("gone.jpg"));
+        gone.missing = Some(Missing::Offline);
+        let gone = Arc::new(gone);
+        assert_eq!(missing(&gone), 0);
+        assert_eq!(known.unasked([&gone].into_iter()), []);
         let mut away = Entry::clone(&first);
         away.attributes |= Attributes::OFFLINE;
         assert!(known.of(&away).is_some(), "it did not change");

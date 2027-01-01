@@ -182,7 +182,8 @@ export global Cells {
 
 export component FileList inherits Rectangle {
     in property <[FileRow]> rows;
-    // What the list shows (`PaneView.place`): 0 a folder, 1 the trash, 2 the computer, 3 a collection; its
+    // What the list shows (`PaneView.place`): 0 a folder, 1 the trash, 2 the computer, 3 a collection, 4 and 5
+    // what has one label or one tag; its
     // head's menu offers what that place has (NAV-16), as the list's menus do (Rust makes their
     // items from the pane's view).
     in property <int> place;

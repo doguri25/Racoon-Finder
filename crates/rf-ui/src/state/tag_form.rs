@@ -444,6 +444,7 @@ impl AppState {
             change,
             what,
             order: self.history.order,
+            at: None,
         }))]
     }
 }

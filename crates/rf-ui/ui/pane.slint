@@ -203,7 +203,8 @@ export struct TabItem {
     pinned: bool,
     // It shows what is in an archive.
     in-archive: bool,
-    // What it shows, as `PaneView.place`: 0 a folder, 1 the trash, 2 the computer, 3 a collection.
+    // What it shows, as `PaneView.place`: 0 a folder, 1 the trash, 2 the computer, 3 a collection, 4 what
+    // has one label, 5 what has one tag.
     place: int,
     // The tab's menu can close other tabs, or tabs to its right: there are some that are not
     // pinned.
@@ -432,7 +433,7 @@ component TabButton inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: 16px;
             height: 16px;
-            name: root.tab.pinned ? "pin" : root.tab.in-archive ? "archive" : root.tab.place == 1 ? "delete" : root.tab.place == 2 ? "computer" : root.tab.place == 3 ? "collection" : "folder";
+            name: root.tab.pinned ? "pin" : root.tab.in-archive ? "archive" : root.tab.place == 1 ? "delete" : root.tab.place == 2 ? "computer" : root.tab.place == 3 ? "collection" : root.tab.place >= 4 ? "tag" : "folder";
             color: root.glows ? Theme.on-glow : root.tab.pinned ? Theme.accent : root.tab.place != 0 ? Theme.muted : Theme.folder;
         }
         Text {

@@ -9,6 +9,9 @@ drop-badge-ask = Ask on Drop → { $folder }
 drop-badge-link = Create Link: { $folder }
 # $folder: the name of a collection. The items stay where they are, and are only put in it.
 drop-badge-collect = Add to Collection → { $folder }
+# $folder: what a label or a tag is called. The items stay where they are, and only get it.
+drop-badge-label = Add Label → { $folder }
+drop-badge-tag = Add Tag → { $folder }
 # When the keys held refuse the drop.
 drop-badge-refused = Can't drop here
 # Over Convert in the toolbar: what the files become is asked once they are dropped.
@@ -31,6 +34,13 @@ drop-refused-deep-list = Can't drop here: this list shows all subfolders. Drop o
 drop-refused-in-collection = Can't drop here: the items are already in this collection
 # While rows of a collection are dragged over the Recycle Bin or Trash of the sidebar.
 drop-refused-from-collection = Can't drop here: choose Remove from Collection or Move Originals to { $os ->
+        [windows] Recycle Bin
+       *[other] Trash
+    } in the menu
+drop-refused-has-label = Can't drop here: the items already have this label
+drop-refused-has-tag = Can't drop here: the items already have this tag
+# While rows of the list of a label or a tag are dragged over the Recycle Bin or Trash of the sidebar.
+drop-refused-from-wearing = Can't drop here: this list shows items of many places. Choose Move Originals to { $os ->
         [windows] Recycle Bin
        *[other] Trash
     } in the menu

@@ -60,13 +60,14 @@ use super::favorites::Unkept;
 use super::jobs::submit;
 use super::links::link_job;
 use super::windows::WindowId;
-use super::{AppState, Collecting, Effect, MenuShown, load};
-use crate::collections::collection_at;
+use super::{AppState, Collecting, Effect, MenuShown, ToGive, load};
+use crate::gathered::{Gathered, gathered_at, is_gathered, wears_at};
 use crate::jobs::JobEffect;
 use crate::pane::{Pane, next_generation};
 use crate::pick::{PickRequest, Validity, moving, validate};
 use crate::places::PlaceKind;
 use crate::settings::DragDefault;
+use crate::stickers::Wears;
 use crate::words;
 
 /// How long a drag rests on a place before the place opens ([`AppState::drag_rests`]).
@@ -87,8 +88,8 @@ pub struct Drag {
     /// The items and the folder they are in, as a move: [`validate`] then refuses that folder
     /// too, which a drop of either kind does not take.
     pub request: PickRequest,
-    /// The rows are those of a collection.
-    from_collection: bool,
+    /// Why the 휴지통 of the sidebar does not take the rows, as those of a collection.
+    no_trash: Option<Validity>,
     /// What each folder hovered so far makes of the items ([`validate`] without facts).
     takes: HashMap<VPath, Validity>,
     /// What the button of 바꾸기 makes of them; `None` before the drag was over it.
@@ -127,8 +128,8 @@ pub struct Flight {
     pub id: u64,
     /// The items of the press that readied the drag, and the folder they are in.
     pub request: PickRequest,
-    /// The rows are those of a collection.
-    pub from_collection: bool,
+    /// Why the 휴지통 of the sidebar does not take the rows.
+    pub no_trash: Option<Validity>,
 }
 
 /// Whose drag of the system's is over the window ([`AppState::drop_source`]).
@@ -227,6 +228,9 @@ pub enum Hover {
     /// The collection `name` takes the items (FIND-07): a drop there puts them in it, whatever the
     /// keys, and moves nothing.
     Collects { name: String },
+    /// The label or the tag `what`, which is called `name`, takes the items: a drop there gives it to them,
+    /// whatever the keys, and moves nothing.
+    Gives { what: Wears, name: String },
     /// The button of 바꾸기 takes the files: a drop there asks what they are made into, whatever the keys,
     /// and moves nothing.
     Converts,
@@ -250,10 +254,13 @@ impl Hover {
                 .find(|effect| allowed.contains(*effect));
         }
         let Hover::Takes(offer) = self else {
-            // An addition to the favorites or to a collection shows as a link where the drag allows
-            // one (File Explorer's "pin"), else as a copy: never as a move, which the other app
-            // would finish by deleting what it dragged.
-            if !matches!(self, Hover::Keeps { .. } | Hover::Collects { .. }) {
+            // An addition to the favorites or to a collection, and a label, show as a link where the
+            // drag allows one (File Explorer's "pin"), else as a copy: never as a move, which the other
+            // app would finish by deleting what it dragged.
+            if !matches!(
+                self,
+                Hover::Keeps { .. } | Hover::Collects { .. } | Hover::Gives { .. }
+            ) {
                 return None;
             }
             return [DropEffect::Link, DropEffect::Copy]
@@ -373,7 +380,11 @@ impl AppState {
         self.pressed = [self.pressed[1].take(), pressed];
         // The rows of a list of the shell (the trash's items, the drives) go nowhere by a drag:
         // the trash's come out with 복원 or 위치를 골라 꺼내기….
-        let from_collection = self.tab(side).is_collection();
+        let no_trash = match gathered_at(self.tab(side).location()) {
+            Some(Gathered::Collection(_)) => Some(Validity::FromCollection),
+            Some(Gathered::Wears(_)) => Some(Validity::FromWearing),
+            None => None,
+        };
         self.drag = self
             .pick_request(side, TransferMode::Move)
             .filter(|request| crate::tree::holds_folders(&request.from_dir))
@@ -381,7 +392,7 @@ impl AppState {
                 id: next_generation(),
                 side,
                 request,
-                from_collection,
+                no_trash,
                 takes: HashMap::new(),
                 converts: None,
                 shown: None,
@@ -531,7 +542,7 @@ impl AppState {
             window,
             id: drag.id,
             request: drag.request.clone(),
-            from_collection: drag.from_collection,
+            no_trash: drag.no_trash,
         })
     }
 
@@ -563,7 +574,7 @@ impl AppState {
                 id: flight.id,
                 side: self.active,
                 request,
-                from_collection: flight.from_collection,
+                no_trash: flight.no_trash,
                 takes: HashMap::new(),
                 converts: None,
                 shown: None,
@@ -633,12 +644,13 @@ impl AppState {
         if spot == DropSpot::Convert {
             return self.convert_hover_rows(id);
         }
-        if let Some(collection) = self.collection_spot(spot) {
+        if let Some(list) = self.gathered_spot(spot) {
             let Some(drag) = self.drag_ref(id) else {
                 return Hover::Nothing;
             };
-            let hover = self.collect_hover(&collection, &drag.request.sources);
-            let shown = matches!(hover, Hover::Collects { .. }).then_some(collection);
+            let hover = self.gather_hover(&list, &drag.request.sources);
+            let takes = matches!(hover, Hover::Collects { .. } | Hover::Gives { .. });
+            let shown = takes.then_some(list);
             if let Some(drag) = self.drag_mut(id) {
                 drag.shown = shown;
             }
@@ -671,9 +683,9 @@ impl AppState {
         drag.shown = None;
         let folder = folder?;
         // The 휴지통 of the sidebar takes the items into the trash, as Delete does; those of an
-        // archive stay in it, and Delete does something else in a collection.
+        // archive stay in it, and Delete does something else in a collection and in the list of a label.
         if to_trash {
-            if drag.request.from_dir.holder().is_some() || drag.from_collection {
+            if drag.request.from_dir.holder().is_some() || drag.no_trash.is_some() {
                 return None;
             }
             drag.shown = Some(folder.clone());
@@ -765,8 +777,8 @@ impl AppState {
         if to_trash && from_archive {
             return Some(Validity::FromArchive);
         }
-        if to_trash && drag.from_collection {
-            return Some(Validity::FromCollection);
+        if to_trash && drag.no_trash.is_some() {
+            return drag.no_trash;
         }
         if deep && !changes && folder.holder().is_some() {
             return Some(Validity::InArchive);
@@ -811,8 +823,8 @@ impl AppState {
         if spot == DropSpot::Convert {
             return self.convert_dropped_rows(id);
         }
-        if let Some(collection) = self.collection_spot(spot) {
-            return self.collect_rows(id, spot, &collection);
+        if let Some(list) = self.gathered_spot(spot) {
+            return self.gather_rows(id, spot, &list);
         }
         let shown = self.drag_ref(id).and_then(|drag| drag.shown.clone());
         let live = self.modal.is_none() && !self.quitting;
@@ -832,7 +844,8 @@ impl AppState {
                     why @ (Validity::DeepList
                     | Validity::InArchive
                     | Validity::FromArchive
-                    | Validity::FromCollection),
+                    | Validity::FromCollection
+                    | Validity::FromWearing),
                 ) if !gave_up => Some(why),
                 _ => None,
             }
@@ -895,19 +908,21 @@ impl AppState {
         self.drop_transfer(mode, &drag.request.sources, &offer.folder, side)
     }
 
-    /// The collection that takes what is dropped on `spot`: that of a pane, but on the row of a folder,
-    /// that of a tab, and one in the sidebar.
-    pub(super) fn collection_spot(&self, spot: DropSpot) -> Option<VPath> {
-        self.spot_folder(spot)
-            .filter(|folder| collection_at(folder).is_some())
+    /// The collection, or the list of a label or a tag, that takes what is dropped on `spot`: that of a pane,
+    /// but on the row of a folder, that of a tab, and one in the sidebar.
+    pub(super) fn gathered_spot(&self, spot: DropSpot) -> Option<VPath> {
+        self.spot_folder(spot).filter(is_gathered)
     }
 
-    /// What the collection at `collection` makes of the items `sources` that are dragged over it.
-    pub(super) fn collect_hover(&self, collection: &VPath, sources: &[VPath]) -> Hover {
+    /// What such a list, at `list`, makes of the items `sources` that are dragged over it.
+    pub(super) fn gather_hover(&self, list: &VPath, sources: &[VPath]) -> Hover {
         if self.modal.is_some() || self.quitting {
             return Hover::Nothing;
         }
-        let Some(collection) = self.collections().at(collection) else {
+        if let Some(what) = wears_at(list) {
+            return self.gives_hover(what, sources);
+        }
+        let Some(collection) = self.collections().at(list) else {
             return Hover::Nothing;
         };
         // An item of an archive has no place of its own on a disk.
@@ -923,16 +938,29 @@ impl AppState {
         }
     }
 
-    /// The drag whose payload carries `id` was dropped on `spot`, which is the collection at
-    /// `collection`: its items are put in, once a worker has looked at them, and stay where they are.
-    fn collect_rows(&mut self, id: u64, spot: DropSpot, collection: &VPath) -> Vec<Effect> {
+    /// The drag whose payload carries `id` was dropped on `spot`, which is the list of items of many places at
+    /// `list`: its items are put in, or get the label, once a worker has looked at them, and stay where they
+    /// are.
+    fn gather_rows(&mut self, id: u64, spot: DropSpot, list: &VPath) -> Vec<Effect> {
         let Some(drag) = self.drag_ref(id) else {
             return Vec::new();
         };
-        let elsewhere = |shown: &VPath| shown != collection;
-        match self.collect_hover(collection, &drag.request.sources) {
-            Hover::Collects { .. } if drag.shown.as_ref().is_some_and(elsewhere) => {
+        let elsewhere = |shown: &VPath| shown != list;
+        match self.gather_hover(list, &drag.request.sources) {
+            Hover::Collects { .. } | Hover::Gives { .. }
+                if drag.shown.as_ref().is_some_and(elsewhere) =>
+            {
                 vec![Effect::Notice(words::drop_moved().to_owned())]
+            }
+            Hover::Gives { what, .. } => {
+                let Some((drag, _)) = self.take_drag(id) else {
+                    return Vec::new();
+                };
+                self.look_to_give(ToGive {
+                    what,
+                    paths: drag.request.sources,
+                    left_out: 0,
+                })
             }
             Hover::Collects { name } => {
                 let Some((drag, _)) = self.take_drag(id) else {
@@ -942,7 +970,7 @@ impl AppState {
                     name,
                     paths: drag.request.sources,
                     left_out: 0,
-                    into: self.shows_new_items(self.drop_side(spot), collection),
+                    into: self.shows_new_items(self.drop_side(spot), list),
                 })
             }
             // A drop back where the drag began is one the user gave up.

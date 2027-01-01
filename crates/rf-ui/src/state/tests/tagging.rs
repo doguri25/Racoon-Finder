@@ -10,6 +10,7 @@ use super::trash::in_trash;
 use super::*;
 use crate::collections::Kept;
 use crate::dialogs::Modal;
+use crate::state::Gave;
 use crate::stickers::past::Said;
 use crate::stickers::tests::{add, give, items, label_at, tag};
 use crate::stickers::{
@@ -48,13 +49,7 @@ fn done(state: &mut AppState, effects: &[Effect]) -> Changed {
         panic!("nothing to give: {effects:?}");
     };
     let mut all = Arc::clone(state.stickers());
-    let (changed, _) = Arc::make_mut(&mut all).change_in_step(
-        &asked.targets,
-        &asked.change,
-        asked.what,
-        asked.order,
-        None,
-    );
+    let changed = asked.do_to(Arc::make_mut(&mut all)).changed;
     hear(state, all);
     changed
 }
@@ -666,11 +661,18 @@ fn the_labels_get_names() {
 /// What there was no room for is told, and all else shows itself.
 #[test]
 fn a_notice_tells_what_had_no_room() {
-    let state = window(&["x"]);
-    let changed = |over| Changed { items: 3, over };
-    assert_eq!(state.stickers_given(Said::Tags, changed(0)), []);
+    let mut state = window(&["x"]);
+    let gave = |said, over| Gave {
+        said,
+        changed: Changed { items: 3, over },
+        stamp: Some(1),
+        told: None,
+        renamed: None,
+    };
+    assert!(!gave(Said::Tags, 0).is_to_tell());
+    assert_eq!(state.stickers_given(&gave(Said::Tags, 0)), []);
     for what in [Said::Label, Said::Tags] {
-        let effects = state.stickers_given(what, changed(2));
+        let effects = state.stickers_given(&gave(what, 2));
         assert_eq!(notices(&effects), [words::stickers_over(what, 2)]);
     }
 }

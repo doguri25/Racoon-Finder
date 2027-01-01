@@ -38,6 +38,7 @@ mod dups;
 mod sizes;
 mod stickers;
 mod usage;
+mod wearing;
 
 pub use batch::*;
 pub use compare::*;
@@ -45,6 +46,7 @@ pub use dups::*;
 pub use sizes::*;
 pub use stickers::*;
 pub use usage::*;
+pub use wearing::*;
 
 use crate::collections::{Added, BadName, LONGEST_NAME, MOST_COLLECTIONS, MOST_IN_ALL, MOST_ITEMS};
 use crate::convert::ConvertProblem;
@@ -4203,6 +4205,8 @@ pub fn pick_problem(validity: Validity, mode: TransferMode, at_least: bool) -> S
         | Validity::DeepList
         | Validity::InCollection
         | Validity::FromCollection
+        | Validity::Worn(_)
+        | Validity::FromWearing
         | Validity::FromArchive => "pick-problem-shell-place",
         Validity::InArchive => "pick-problem-in-archive",
         Validity::NotWritable => "pick-problem-not-writable",
@@ -4506,6 +4510,9 @@ pub fn drop_refused(validity: Validity) -> String {
         Validity::DeepList => "drop-refused-deep-list",
         Validity::InCollection => "drop-refused-in-collection",
         Validity::FromCollection => "drop-refused-from-collection",
+        Validity::Worn(Said::Label) => "drop-refused-has-label",
+        Validity::Worn(Said::Tags) => "drop-refused-has-tag",
+        Validity::FromWearing => "drop-refused-from-wearing",
         Validity::ForeignToTrash => "drop-refused-foreign-to-trash",
         // A place that takes them with a warning is no refusal; a drop never takes items out of
         // the trash.

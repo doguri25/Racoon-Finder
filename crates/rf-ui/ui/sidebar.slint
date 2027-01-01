@@ -1,9 +1,10 @@
 // The sidebar: a folder tree, the shared one or a pane's own (LAY-03; `TreeBox`, at the end,
 // is one with the keys it takes). Its roots are the places, the user's folders under
-// "즐겨찾기", the collections under "모음" while there is one (FIND-07), 내 PC and the drives under
+// "즐겨찾기", the collections under "모음" while there is one (FIND-07), the labels and tags that are used
+// under "라벨과 태그", a head that folds them, 내 PC and the drives under
 // "드라이브", and 휴지통 last (NAV-16); each folder opens
-// into its folders, listed the first time it opens (내 PC, 휴지통 and the collections are lists, with
-// no folders below them). A drop on 휴지통 sends the dragged rows to the trash. The rows are a virtualized ListView, so a folder with hundreds of subfolders
+// into its folders, listed the first time it opens (내 PC, 휴지통, the collections and the labels are
+// lists, with no folders below them). A drop on 휴지통 sends the dragged rows to the trash. The rows are a virtualized ListView, so a folder with hundreds of subfolders
 // scrolls as freely as one with a few. The main window's tree takes dragged rows into the
 // folder of the row under the pointer (`accepts-drops`), tells where the pointer is
 // (`DragPointer`), and scrolls under a drag held near its top or bottom (DND-08); the picker's
@@ -20,7 +21,7 @@
 // folders of the tree (`RowKind`), so Rust numbers the tree's rows apart (`TreeRow.row`).
 
 import { ListView } from "std-widgets.slint";
-import { Theme, SelectedMark } from "theme.slint";
+import { Theme, SelectedMark, LabelSquare } from "theme.slint";
 import { Icon, StateBadge } from "icons.slint";
 import { DragPointer, DragSeen, DropPlace, DropAt } from "list-parts.slint";
 import { ScrollCue, EdgeScroll, ToolButton } from "widgets.slint";
@@ -37,11 +38,13 @@ export enum SectionHead {
 }
 
 // What a row is: a folder of the tree (a place, or a folder below one), the head of the group of
-// recent folders (it folds the group), or one of those folders.
+// recent folders (it folds the group), one of those folders, or the head of the labels and tags (it
+// folds them).
 export enum RowKind {
     folder,
     recent-head,
     recent,
+    worn-head,
 }
 
 // One row of the tree, as Rust makes it. A place (a root) is a favorite or a drive; a drive
@@ -58,6 +61,9 @@ export struct TreeRow {
     is-drive: bool,
     // A collection, whose menu is its own.
     is-collection: bool,
+    // What has one label: the label's number (`Theme.label-color`), whose color the row shows; -1 for what
+    // has one tag, and 0 for any other row. Their menu is their own.
+    worn: int,
     // The trash, whose menu is its own.
     is-trash: bool,
     // A drive that the user takes away: 꺼내기 is in its menu, and a button at the end of its row.
@@ -65,7 +71,7 @@ export struct TreeRow {
     // It is being taken out just now: the button says so.
     ejecting: bool,
     // The row's icon (`Icon.name`): a place's own (a drive, 내 PC's screen, 휴지통's bin, a
-    // collection's stack) or a folder's; empty shows a folder's too.
+    // collection's stack, a tag's) or a folder's; empty shows a folder's too.
     icon: string,
     info: string,
     fill: float,
@@ -139,16 +145,16 @@ component TreeItem inherits Rectangle {
     callback eject-wanted();
 
     // The head of a section, and of the group of recent folders: a line of small text with 6px
-    // around it at the top of the list (24px at the 12px small text), and 12px more above the
-    // drives, which come after the favorites; it grows with the size of the text (THEME-07).
+    // around it at the top of the list (24px at the 12px small text), and 12px more above
+    // those that come after the favorites; it grows with the size of the text (THEME-07).
     private property <length> first-head: max(24px, Theme.line(Theme.font-small) + 6px);
     private property <length> head-room: root.index > 0 ? root.first-head + 12px : root.first-head;
     private property <length> head-height: root.item.head == SectionHead.none ? 0px : root.head-room;
     // Deep folders stop moving right at the eighth level, so their names stay readable in a
     // sidebar of 220 to 280px.
     private property <length> indent: min(root.item.depth, 8) * 16px;
-    // The head of the group of recent folders is a line of its own, like a section's head.
-    private property <bool> is-head: root.item.kind == RowKind.recent-head;
+    // The head of a group that folds is a line of its own, like a section's head.
+    private property <bool> is-head: root.item.kind == RowKind.recent-head || root.item.kind == RowKind.worn-head;
     // A dimmed folder takes no click, except a recent folder and a favorite of the sidebar that
     // are gone, whose click says so.
     private property <bool> clickable: !root.item.dimmed || root.item.kind == RowKind.recent || (root.item.is-favorite && root.accepts-drops);
@@ -195,7 +201,7 @@ component TreeItem inherits Rectangle {
         color: Theme.muted;
     }
 
-    // The head of the group of recent folders: a click folds it or opens it.
+    // The head of the group of recent folders, or of the labels: a click folds it or opens it.
     if root.is-head: Rectangle {
         accessible-role: list-item;
         accessible-label: root.item.label;
@@ -405,7 +411,17 @@ component TreeItem inherits Rectangle {
                 padding-right: root.has-eject ? 40px : 10px;
                 spacing: 10px;
 
-                Icon {
+                // A label's square is as wide as an icon, so that the names are in line.
+                if root.item.worn > 0: Rectangle {
+                    width: 18px;
+
+                    LabelSquare {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        label: root.item.worn;
+                    }
+                }
+                if root.item.worn <= 0: Icon {
                     y: (parent.height - self.height) / 2;
                     width: 18px;
                     height: 18px;

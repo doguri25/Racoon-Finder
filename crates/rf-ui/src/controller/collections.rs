@@ -1,7 +1,7 @@
 //! The collections (모음, FIND-07) as the windows of the app have them in common: a change made in one
 //! goes to the others and to the file at once ([`Controller::collections_changed`]), written on
 //! worker threads, one at a time. What is dropped or pasted on a collection is looked at on a worker
-//! ([`Controller::collect`]).
+//! ([`Controller::collect`]), and so is what is to get a label that way ([`Controller::look_to_give`]).
 
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -11,11 +11,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use super::{Controller, spawn_worker, with};
-use crate::collections::{Collections, FILE, Loaded};
+use crate::collections::{Collections, FILE, Loaded, MOST_ITEMS};
 use crate::config_file::Saver;
-use crate::state::{Collecting, Renamed};
+use crate::loader::Snapshot;
+use crate::state::{Collecting, Originals, Renamed, ToGive};
 use crate::ui_bridge::post;
-use crate::{windows, words};
+use crate::{stickers, windows, words};
 
 /// The collections, and what writes them.
 #[derive(Debug)]
@@ -177,9 +178,33 @@ impl Controller {
     pub(super) fn collect(&self, asked: Collecting) {
         let (id, loader) = (self.id, self.loader.clone());
         spawn_worker(id, "rf-ui-collect", move || {
-            let (items, gone) = loader.items_to_keep(&asked.paths);
+            let (items, gone) = loader.items_to_keep(&asked.paths, MOST_ITEMS);
             post(id, move |c| {
                 c.update(|state| state.collected(&asked, items, gone));
+            });
+        });
+    }
+
+    /// Asks on a worker thread which of the originals in the list of a label or a tag are on the disks they have
+    /// it on, before something is done to them.
+    pub(super) fn ask_originals(&self, asked: Originals) {
+        let (id, loader) = (self.id, self.loader.clone());
+        let stickers = Snapshot(self.stickers.all());
+        spawn_worker(id, "rf-ui-originals", move || {
+            let there = loader.on_their_disks(asked.paths.clone(), &asked.what, &stickers);
+            post(id, move |c| {
+                c.update(|state| state.originals_asked(&asked, there));
+            });
+        });
+    }
+
+    /// Looks on a worker thread at what is to get a label or a tag, and has it given to what can have it.
+    pub(super) fn look_to_give(&self, asked: ToGive) {
+        let (id, loader) = (self.id, self.loader.clone());
+        spawn_worker(id, "rf-ui-give", move || {
+            let (items, gone) = loader.items_to_keep(&asked.paths, stickers::MOST_ITEMS);
+            post(id, move |c| {
+                c.update(|state| state.looked_to_give(asked, items, gone));
             });
         });
     }

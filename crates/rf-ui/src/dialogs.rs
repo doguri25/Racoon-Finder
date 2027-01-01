@@ -31,7 +31,9 @@ use crate::pack::PackDraft;
 use crate::pick::Picker;
 use crate::resolver::QuestionId;
 use crate::search::{Search, SearchError, SearchForm};
-use crate::state::{FolderView, LabelNames, TagForm};
+use crate::state::{FolderView, LabelNames, TagForm, TagProblem};
+use crate::stickers::past::Said;
+use crate::stickers::{BadTag, Tag, Wears};
 use crate::unpack::Unpack;
 use crate::update::NewVersion;
 use crate::words::{self, JobWork};
@@ -175,6 +177,8 @@ pub enum NamePurpose {
     NewCollection { items: Vec<Kept> },
     /// A new name for the collection `name`.
     Collection { name: String },
+    /// A new name for the tag `name`, on all items that have it (META-02).
+    Tag { name: Tag },
     /// The name of the rules in the window that gives many names, which is under this one (REN-06).
     Preset,
 }
@@ -283,6 +287,12 @@ impl NameDialog {
         NameDialog::label(purpose, name)
     }
 
+    /// The window for a new name of the tag `name`, written as the items have it.
+    pub fn tag(name: Tag) -> NameDialog {
+        let text = name.text().to_owned();
+        NameDialog::label(NamePurpose::Tag { name }, &text)
+    }
+
     /// The window for the name of a list of rules, starting with `name`, that of the list they were
     /// taken from.
     pub fn preset(name: &str) -> NameDialog {
@@ -300,14 +310,15 @@ impl NameDialog {
         }
     }
 
-    /// Whether the name is a label that the app keeps, of a favorite or a collection, and no name in a
-    /// file system.
+    /// Whether the name is a label that the app keeps, of a favorite, a collection or a tag, and no name in
+    /// a file system.
     pub fn is_label(&self) -> bool {
         matches!(
             self.purpose,
             NamePurpose::Favorite { .. }
                 | NamePurpose::NewCollection { .. }
                 | NamePurpose::Collection { .. }
+                | NamePurpose::Tag { .. }
                 | NamePurpose::Preset
         )
     }
@@ -374,6 +385,7 @@ impl NameDialog {
             NamePurpose::Favorite { .. } => words::favorite_rename_title(),
             NamePurpose::NewCollection { .. } => words::collection_new_title(),
             NamePurpose::Collection { .. } => words::collection_rename_title(),
+            NamePurpose::Tag { .. } => words::tag_rename_title(),
             NamePurpose::Preset => words::preset_title(),
         }
     }
@@ -397,6 +409,16 @@ impl NameDialog {
         {
             return NameCheck::Invalid(problem);
         }
+        // What is longer, or nothing but signs that no tag begins with, is none.
+        if matches!(self.purpose, NamePurpose::Tag { .. }) {
+            match Tag::new(&self.text) {
+                Ok(_) => {}
+                Err(BadTag::Empty) => return NameCheck::Empty,
+                Err(BadTag::TooLong) => {
+                    return NameCheck::Invalid(words::tag_problem(TagProblem::TooLong));
+                }
+            }
+        }
         if let Some((text, why)) = &self.refused
             && *text == self.text
         {
@@ -412,6 +434,7 @@ impl NameDialog {
             NamePurpose::Rename { .. }
                 | NamePurpose::Favorite { .. }
                 | NamePurpose::Collection { .. }
+                | NamePurpose::Tag { .. }
         ) && self.text == self.initial
         {
             return NameCheck::Unchanged;
@@ -458,6 +481,7 @@ impl NameDialog {
             NamePurpose::Favorite { .. }
             | NamePurpose::NewCollection { .. }
             | NamePurpose::Collection { .. }
+            | NamePurpose::Tag { .. }
             | NamePurpose::Preset => Ok(None),
             NamePurpose::Rename { from, origin } => {
                 let to = from
@@ -702,6 +726,10 @@ pub enum ConfirmPurpose {
     OpenProgram(VPath),
     /// 모음 지우기…: this collection goes, and what it lists stays where it is.
     RemoveCollection(String),
+    /// The tag `from` is called `to` from then on, as another tag is already: the two are one.
+    MergeTags { from: Tag, to: Tag },
+    /// The label or the tag comes off all items that have it.
+    TakeOffEverywhere(Wears),
     /// 완전 삭제…: the list of what goes was shown. Its checkbox, [`Confirm::checked`], is 설정
     /// 백업.
     RemoveApp,
@@ -931,6 +959,29 @@ impl Confirm {
         )
     }
 
+    /// The question before the tag `from` gets the name of the tag `to`, which `count` items have.
+    pub fn merge_tags(from: Tag, to: Tag, count: usize) -> Confirm {
+        let words = Spoken::new(|| ConfirmWords {
+            title: words::tags_merge_title().to_owned(),
+            message: words::tags_merge(from.text(), to.text(), count),
+            ok: words::tags_merge_button().to_owned(),
+            ..ConfirmWords::default()
+        });
+        Confirm::spoken(ConfirmPurpose::MergeTags { from, to }, true, words)
+    }
+
+    /// The question before `what`, which is called `name`, comes off the `count` items that have it.
+    pub fn take_off_everywhere(what: Wears, name: &str, count: usize) -> Confirm {
+        let said = Said::of(&what);
+        let words = Spoken::new(|| ConfirmWords {
+            title: words::worn_take_off_title(said),
+            message: words::worn_take_off(said, name, count),
+            ok: words::worn_take_off_button().to_owned(),
+            ..ConfirmWords::default()
+        });
+        Confirm::spoken(ConfirmPurpose::TakeOffEverywhere(what), true, words)
+    }
+
     /// The question before the copies of `spec` are deleted for good: the copies an undo of
     /// the copy `record` could not send to the trash, which are as they were, with their
     /// originals. It lists every copy by its whole path.
@@ -1158,6 +1209,8 @@ impl Confirm {
             | ConfirmPurpose::ApplyViewBelow { .. }
             | ConfirmPurpose::OpenProgram(_)
             | ConfirmPurpose::RemoveCollection(_)
+            | ConfirmPurpose::MergeTags { .. }
+            | ConfirmPurpose::TakeOffEverywhere(_)
             | ConfirmPurpose::RemoveApp
             | ConfirmPurpose::RemoveAppWithJobs { .. }
             | ConfirmPurpose::NewVersion(_)

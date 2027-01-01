@@ -81,6 +81,7 @@ mod update;
 mod usage;
 mod view;
 mod viewer;
+mod wearing;
 mod windows;
 mod worn;
 

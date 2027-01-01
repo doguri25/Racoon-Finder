@@ -6,7 +6,7 @@
 //!   the button of its notice ([`ToastAction::Step`]).
 //! - The other commands act on the originals, each at its own address ([`Tab::path_of`]). Those that
 //!   would make something in the pane's folder are refused with a notice: a collection is none
-//!   ([`AppState::collection_refusal`]).
+//!   ([`AppState::gathered_refusal`]).
 //! - The items follow what the app's jobs do to the originals ([`AppState::collections_follow`]); what
 //!   other apps do shows once the collection is listed again: F5, or when the window comes to the front.
 //! - The windows of the app show the same collections. A change goes to the others, and to the file,
@@ -27,7 +27,7 @@ use crate::collections::{
     row_name, row_path,
 };
 use crate::dialogs::{Confirm, Modal, NameDialog, NamePurpose};
-use crate::keys::Command;
+use crate::gathered::wears_at;
 use crate::loader::{LoadEvent, LoadRequest};
 use crate::pane::{LoadStatus, Pane, Tab};
 use crate::words::{self, Blocked};
@@ -127,7 +127,7 @@ impl AppState {
     pub fn start_collections(&mut self, collections: Arc<Collections>) {
         self.collections = collections;
         // None of it asks for anything: no pane shows a folder yet.
-        let _ = self.place_collections();
+        let _ = self.place_lists();
     }
 
     /// Another window changed the collections, and gave one another name when `renamed` says so: the
@@ -154,7 +154,7 @@ impl AppState {
             effects = self.follow_place(&from, &to, other);
         }
         effects.extend(self.leave_collections(&old));
-        effects.extend(self.place_collections());
+        effects.extend(self.place_lists());
         if self.quitting {
             return Vec::new();
         }
@@ -265,47 +265,12 @@ impl AppState {
         collection_at(self.tab(side).location()).map(str::to_owned)
     }
 
-    /// The notice of `what` in pane `side` when it shows a collection, for a command that needs a
-    /// folder; `None` elsewhere. Nothing is said under a window over the main one, or while the app
-    /// ends.
-    pub(super) fn blocked_in_collection(&self, side: usize, what: Blocked) -> Option<Vec<Effect>> {
-        collection_at(self.tab(side).location())?;
-        if self.modal.is_some() || self.quitting {
-            return Some(Vec::new());
-        }
-        Some(vec![Effect::Notice(words::collection_blocked(what))])
-    }
-
-    /// What `command` does in pane `side` when it shows a collection, in the place of what it does in a
-    /// folder; `None` elsewhere, and for a command that does the same to the items of either.
-    pub(super) fn collection_refusal(
-        &mut self,
-        side: usize,
-        command: &Command,
-    ) -> Option<Vec<Effect>> {
-        self.collection_of(side)?;
-        let what = match command {
-            Command::Trash => return Some(self.take_out(side)),
-            Command::DeletePermanently => {
-                let text = words::collection_deletes_nothing().to_owned();
-                return Some(vec![Effect::Notice(text)]);
-            }
-            Command::PasteMove => {
-                let text = words::collection_moves_nothing().to_owned();
-                return Some(vec![Effect::Notice(text)]);
-            }
-            Command::NewFolder => Blocked::NewFolder,
-            Command::OpenTerminal if self.single_target(side).is_none() => Blocked::Terminal,
-            Command::Properties | Command::SystemProperties if self.targets(side).is_empty() => {
-                Blocked::Properties
-            }
-            _ => return None,
-        };
-        self.blocked_in_collection(side, what)
-    }
-
-    /// Delete, and 모음에서 빼기: the items chosen in pane `side` leave the collection it shows.
+    /// Delete, and 모음에서 빼기: the items chosen in pane `side` leave the collection it shows, or do not have
+    /// the label any more whose list it shows.
     pub fn take_out(&mut self, side: usize) -> Vec<Effect> {
+        if let Some(what) = self.wears_of(side) {
+            return self.take_worn_off(side, what);
+        }
         // Not only those that a job would act on: an item in a folder that is chosen too goes as well.
         let paths = self.chosen_entries(side).into_iter();
         let paths = paths.map(|(path, _)| path).collect();
@@ -313,8 +278,12 @@ impl AppState {
     }
 
     /// 없는 항목 모두 빼기: the items that are not where they were leave the collection that pane `side`
-    /// shows, not those on a drive that is not connected.
+    /// shows, or do not have the label any more whose list it shows; not those on a drive that is not
+    /// connected.
     pub fn take_out_missing(&mut self, side: usize) -> Vec<Effect> {
+        if let Some(what) = self.wears_of(side) {
+            return self.take_off_missing(side, what);
+        }
         let tab = self.tab(side);
         // Which are missing is not known before the list is there.
         if tab.status() != LoadStatus::Ready {
@@ -354,10 +323,10 @@ impl AppState {
         effects
     }
 
-    /// Whether pane `side` shows a collection with items that [`AppState::take_out_missing`] takes out.
+    /// Whether pane `side` shows a list with items that [`AppState::take_out_missing`] takes out.
     pub fn lists_missing(&self, side: usize) -> bool {
         let tab = self.tab(side);
-        tab.is_collection()
+        tab.is_gathered()
             && tab.status() == LoadStatus::Ready
             && tab.all().iter().any(|row| is_gone(row))
     }
@@ -502,10 +471,10 @@ impl AppState {
     }
 
     /// 원본을 휴지통으로 보내기: the originals of the items chosen in the collection that the active pane
-    /// shows go to the trash, as Delete sends them there in their folders.
+    /// shows, or in the list of a label, go to the trash, as Delete sends them there in their folders.
     fn trash_originals(&mut self) -> Vec<Effect> {
         let side = self.active;
-        if self.modal.is_some() || self.quitting || self.collection_of(side).is_none() {
+        if self.modal.is_some() || self.quitting || !self.tab(side).is_gathered() {
             return Vec::new();
         }
         self.trash(side)
@@ -652,19 +621,14 @@ impl AppState {
         changed.iter().map(|name| collection_path(name)).collect()
     }
 
-    /// The tabs that show a collection with one of the items `touched`, or with an item in one of them,
-    /// list it again, but for the collections `listed`, which have just been asked for.
+    /// The tabs that show a collection, or the list of a label, with one of the items `touched`, or with an
+    /// item in one of them, list it again, but for the collections `listed`, which have just been asked for.
     pub(super) fn relist_touched(
         &mut self,
         touched: &[(VPath, Option<VPath>)],
         listed: &[VPath],
     ) -> Vec<Effect> {
-        if !self
-            .panes
-            .iter()
-            .flat_map(Pane::tabs)
-            .any(Tab::is_collection)
-        {
+        if !self.panes.iter().flat_map(Pane::tabs).any(Tab::is_gathered) {
             return Vec::new();
         }
         let paths: HashSet<&VPath> = touched
@@ -679,6 +643,9 @@ impl AppState {
             .map(Tab::location)
             .filter(|at| !listed.contains(at))
             .filter(|at| {
+                if let Some(what) = wears_at(at) {
+                    return self.may_wear(&what, &paths);
+                }
                 let collection = collections.at(at);
                 collection.is_some_and(|one| one.items().are_met_by(&paths))
             })
@@ -690,20 +657,26 @@ impl AppState {
         self.relist(|tab| met.contains(tab.location()))
     }
 
-    /// The tabs that show a collection list it again: nothing watches its items.
-    pub(super) fn relist_collections(&mut self) -> Vec<Effect> {
-        self.relist(Tab::is_collection)
+    /// The tabs that show a collection, or the list of a label, list it again: nothing watches its items.
+    pub(super) fn relist_gathered(&mut self) -> Vec<Effect> {
+        self.relist(Tab::is_gathered)
     }
 
-    /// What came for a tab that shows a collection, but for the rows of items that were taken out in
-    /// the meantime.
+    /// What came for a tab that shows a collection, or the list of a label, but for the rows of items that
+    /// were taken out in the meantime.
     pub(super) fn still_collected(&self, mut event: LoadEvent) -> LoadEvent {
         let generation = event.generation();
         let mut tabs = self.panes.iter().flat_map(Pane::tabs);
         if let LoadEvent::Changes { changes, .. } = &mut event
             && let Some(tab) = tabs.find(|tab| tab.generation() == generation)
-            && let Some(collection) = self.collections.at(tab.location())
         {
+            if let Some(what) = tab.lists_wearers() {
+                self.still_worn(tab, &what, changes);
+                return event;
+            }
+            let Some(collection) = self.collections.at(tab.location()) else {
+                return event;
+            };
             let items = collection.items();
             changes.retain(|change| match change {
                 Change::Upsert(entry) => row_path(&entry.name).is_some_and(|path| items.has(&path)),
@@ -714,8 +687,13 @@ impl AppState {
     }
 
     /// The name that the row of `path` has in the list of `tab`, when the list can have it: of a
-    /// collection when it is an item of it.
+    /// collection when it is an item of it, and of the list of a label when it has that.
     pub(super) fn name_in(&self, tab: &Tab, path: &VPath) -> Option<OsString> {
+        if let Some(what) = tab.lists_wearers()
+            && !self.wears(path, &what)
+        {
+            return None;
+        }
         if let Some(collection) = self.collections.at(tab.location())
             && !collection.items().has(path)
         {

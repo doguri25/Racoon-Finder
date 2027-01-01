@@ -29,7 +29,6 @@ use slint::{
     SetRenderingNotifierError, SharedString, VecModel,
 };
 
-use crate::collections::collection_at;
 use crate::controller::{self, Controller};
 use crate::convert::{ConvertAsk, ConvertDraft, ConvertField};
 use crate::dialogs::{
@@ -40,8 +39,9 @@ use crate::dialogs::{
 use crate::facts::Known;
 use crate::format::{
     attribute_letters, file_extension, file_icon, folder_label, format_moment, format_play_time,
-    format_size, format_time_in, kind_label, location_text, short_path, shown_name,
+    format_size, format_time_in, kind_label, place_label, place_text, short_path, shown_name,
 };
+use crate::gathered::{Gathered, away_folder, gathered_at, is_gathered};
 use crate::hashing::Algorithm;
 use crate::history::{HISTORY_KEY_MENU, HISTORY_MENU, Way};
 use crate::i18n::{self, Localizer};
@@ -56,7 +56,7 @@ use crate::own_theme;
 use crate::pack::{PackDraft, PackField, Split};
 use crate::pane::{Asked, Deep, Flat, LoadStatus, Pane, Row, Tab, TabPlace, Worn, ancestors};
 use crate::pick::{POLICIES, PickPurpose, PickRequest, Picker, overwrites, validate};
-use crate::places::{Place, PlaceKind, recent_slot};
+use crate::places::{Place, PlaceKind, recent_slot, worn_slot};
 use crate::preview::{DocumentPreview, Drawer, FontPreview, PreviewContent};
 use crate::properties::{self, Properties, Verdict};
 use crate::search::{SearchError, SearchField, SearchKind};
@@ -68,7 +68,8 @@ use crate::state::{
     Names, PLAYER_STEP, PathForm, PlayerShown, PreviewShown, RIGHT, RecentAt, SelectState, Spread,
     TagForm, ViewMode, WornChip,
 };
-use crate::stickers::Label;
+use crate::stickers::past::Said;
+use crate::stickers::{Label, Stickers, Wears};
 use crate::theme::{self, Colors, Fonts, IconStyle, LightTokens, Rgba, Sizes, Tokens};
 use crate::tree::{NodeId, Tree, TreeRowData};
 use crate::windows::WindowId;
@@ -147,6 +148,8 @@ pub struct PaneModels {
     /// The columns of 자세히 after the name, and which columns show by number.
     columns: Rc<VecModel<ColumnView>>,
     shows: Rc<VecModel<bool>>,
+    /// What the labels are called.
+    stickers: RefCell<Arc<Stickers>>,
 }
 
 impl fmt::Debug for PaneModels {
@@ -277,6 +280,11 @@ impl PaneModels {
         self.rows.texts(column, first, count)
     }
 
+    /// The labels are called as `stickers` say from the next [`PaneModels::view`] on.
+    pub fn know_labels(&self, stickers: &Arc<Stickers>) {
+        *self.stickers.borrow_mut() = Arc::clone(stickers);
+    }
+
     /// What `pane` shows; `active` when it has the keyboard. The models are brought up to
     /// date and handed over as they are.
     pub fn view(&self, pane: &Pane, active: bool) -> PaneView {
@@ -307,7 +315,11 @@ impl PaneModels {
         self.rows.tell_known();
         self.rows.tell_sizes();
         self.sync_tabs(pane);
-        set_rows(&self.crumbs, crumbs(&ancestors(tab.location())));
+        let stickers = self.stickers.borrow();
+        set_rows(
+            &self.crumbs,
+            crumbs_in(&ancestors(tab.location()), &stickers),
+        );
         let view = tab.view();
         self.sync_columns(tab);
         let sort = view.sort;
@@ -315,7 +327,7 @@ impl PaneModels {
             tabs: ModelRc::from(Rc::clone(&self.tabs)),
             active_tab: i32::try_from(pane.active()).unwrap_or(0),
             crumbs: ModelRc::from(Rc::clone(&self.crumbs)),
-            path_text: location_text(tab.location()).into(),
+            path_text: place_text(tab.location(), &stickers).into(),
             rows: ModelRc::from(Rc::clone(&self.rows)),
             cursor: tab
                 .selection()
@@ -386,6 +398,7 @@ impl PaneModels {
 
     /// Brings the tabs of `pane` up to date.
     fn sync_tabs(&self, pane: &Pane) {
+        let stickers = self.stickers.borrow();
         // The last tab that is not pinned: the menu of a tab before it can close tabs to its
         // right, and the menu of any other tab, when there is one, can close others.
         let unpinned: Vec<usize> = (0..pane.tabs().len())
@@ -397,7 +410,8 @@ impl PaneModels {
                 .iter()
                 .enumerate()
                 .map(|(i, each)| TabItem {
-                    title: place_label(each.location(), each.deep().map(Deep::asked)).into(),
+                    title: tab_title(each.location(), each.deep().map(Deep::asked), &stickers)
+                        .into(),
                     active: i == pane.active(),
                     pinned: each.pinned(),
                     in_archive: each.location().holder().is_some(),
@@ -1130,8 +1144,11 @@ impl FileRows {
 
     /// What the 경로 column shows for the row `entry`: the way from the list's folder to the one
     /// the item is in, for an item further below, and what [`FileRows::set_parent`] said for one
-    /// in the folder itself.
+    /// in the folder itself. Of one whose disk is not there, the folder that it was in.
     fn folder_of(&self, entry: &Entry) -> SharedString {
+        if let Some(folder) = away_folder(&entry.name) {
+            return folder.into();
+        }
         match Path::new(&entry.name).parent() {
             Some(below) if !below.as_os_str().is_empty() => below.display().to_string().into(),
             _ => self.parent.borrow().clone(),
@@ -1267,7 +1284,8 @@ fn tell(notify: &ModelNotify, changes: Option<Vec<RowChange>>) {
 /// The sidebar's rows hold the group of recent folders ([`TreeRows::set_recent`]) too, between
 /// the favorites and the drives: a head and the folders, which are no rows of the tree. The tree
 /// keeps its own numbers for its rows (`TreeRow.row`), and the window's list counts the group's
-/// rows among them: [`TreeRows::display_of`] and [`TreeRows::slot_at`] go from one to the other.
+/// rows among them: [`TreeRows::display_of`] and [`TreeRows::slot_at`] go from one to the other. So it is
+/// with the head "라벨과 태그", which shows before the labels ([`TreeRows::set_worn_head`]).
 #[derive(Default)]
 pub struct TreeRows {
     rows: RefCell<Vec<(NodeId, TreeRow)>>,
@@ -1281,6 +1299,10 @@ pub struct TreeRows {
     /// Where the group starts among the rows (the row of the tree it lies before), and how many
     /// rows it has (none while it is empty).
     block: Cell<(usize, usize)>,
+    /// Whether the labels and tags are folded to their head, which shows while there are any.
+    worn_folded: Cell<Option<bool>>,
+    /// The row of the tree that this head lies before, never one before the group; `None` without it.
+    worn_at: Cell<Option<usize>>,
 }
 
 /// The group of recent folders as the sidebar shows it ([`TreeRows::set_recent`]).
@@ -1307,8 +1329,8 @@ pub struct RecentFolder {
     pub selected: bool,
 }
 
-/// What a row of the sidebar's list is: a row of the tree, or a part of the group of recent
-/// folders.
+/// What a row of the sidebar's list is: a row of the tree, a part of the group of recent folders, or the
+/// head of the labels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowSlot {
     /// Row `n` of the tree.
@@ -1317,11 +1339,15 @@ pub enum RowSlot {
     RecentHead,
     /// Recent folder `n`.
     Recent(usize),
+    /// The head of the labels and tags.
+    WornHead,
 }
 
 /// The key a model of rows gives the head of the group of recent folders: no node of a tree has
 /// it, and a folder of the group has the keys below it.
-const RECENT_KEY: NodeId = NodeId::MAX;
+const RECENT_KEY: NodeId = NodeId::MAX - 1;
+/// That of the head of the labels and tags.
+const WORN_KEY: NodeId = NodeId::MAX;
 
 impl fmt::Debug for TreeRows {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1354,7 +1380,9 @@ impl TreeRows {
                 shown.ejecting = shown.ejects && ejecting.contains(&place.path);
             }
         }
-        self.hold_recent(&mut rows, recent_slot(&data, places));
+        let slot = recent_slot(&data, places);
+        self.hold_worn_head(&mut rows, worn_slot(&data, places).max(slot));
+        self.hold_recent(&mut rows, slot);
         self.replace(rows);
     }
 
@@ -1373,6 +1401,14 @@ impl TreeRows {
         }
     }
 
+    /// Has the rows hold the head of the labels and tags from the next [`TreeRows::sync`] on, which are
+    /// `folded` or not; without it while there are none.
+    pub fn set_worn_head(&self, folded: Option<bool>) {
+        if self.worn_folded.replace(folded) != folded {
+            self.revision.set(None);
+        }
+    }
+
     /// Makes the drives at `roots` those that are being ejected, from the next [`TreeRows::sync`] on.
     pub fn set_ejecting(&self, roots: &[VPath]) {
         if *self.ejecting.borrow() != roots {
@@ -1387,7 +1423,26 @@ impl TreeRows {
         // The next `sync` draws its tree again, whatever its revision.
         self.revision.set(None);
         self.block.set((rows.len(), 0));
+        self.worn_at.set(None);
         self.replace(rows);
+    }
+
+    /// Puts the head of the labels and tags into `rows` before the tree's row `slot`.
+    fn hold_worn_head(&self, rows: &mut Vec<(NodeId, TreeRow)>, slot: usize) {
+        let folded = self.worn_folded.get();
+        self.worn_at.set(folded.map(|_| slot));
+        if let Some(folded) = folded {
+            let head = TreeRow {
+                label: words::stickers_place().into(),
+                kind: RowKind::WornHead,
+                row: -1,
+                recent: -1,
+                expandable: true,
+                expanded: !folded,
+                ..TreeRow::default()
+            };
+            rows.insert(slot, (WORN_KEY, head));
+        }
     }
 
     /// Puts the group of recent folders into `rows` before the tree's row `slot`.
@@ -1440,15 +1495,18 @@ impl TreeRows {
     /// The place in the list of row `row` of the tree.
     pub fn display_of(&self, row: usize) -> usize {
         let (slot, len) = self.block.get();
+        let head = self.worn_at.get().is_some_and(|at| row >= at);
+        let row = row + usize::from(head);
         if row < slot { row } else { row + len }
     }
 
-    /// The place in the list of the part `at` of the group of recent folders.
+    /// The place in the list of the part `at` of the group of recent folders, or of the head of the labels.
     pub fn recent_display(&self, at: RecentAt) -> usize {
-        let (slot, _) = self.block.get();
+        let (slot, len) = self.block.get();
         match at {
             RecentAt::Head => slot,
             RecentAt::Item(i) => slot + 1 + i,
+            RecentAt::Worn => self.worn_at.get().unwrap_or(slot) + len,
         }
     }
 
@@ -1462,7 +1520,12 @@ impl TreeRows {
         } else if display < slot + len {
             RowSlot::Recent(display - slot - 1)
         } else {
-            RowSlot::Tree(display - len)
+            let row = display - len;
+            match self.worn_at.get() {
+                Some(at) if row == at => RowSlot::WornHead,
+                Some(at) if row > at => RowSlot::Tree(row - 1),
+                _ => RowSlot::Tree(row),
+            }
         }
     }
 
@@ -1536,39 +1599,43 @@ fn counting_text(tab: &Tab) -> SharedString {
 }
 
 /// What the list of `tab` says in the place of its rows when it has none: a list of what is below a
-/// folder, and a collection. Nothing in a folder.
-fn empty_text(tab: &Tab) -> &'static str {
+/// folder, a collection, and the list of a label. Nothing in a folder.
+fn empty_text(tab: &Tab) -> String {
     if tab.unfiltered() > 0 {
-        return "";
+        return String::new();
     }
-    match tab.deep() {
-        Some(deep) => words::deep_empty(deep),
-        None if tab.is_collection() && tab.status() == LoadStatus::Ready => {
-            words::collection_empty()
-        }
-        None => "",
+    match (tab.deep(), gathered_at(tab.location())) {
+        (Some(deep), _) => words::deep_empty(deep).to_owned(),
+        _ if tab.status() != LoadStatus::Ready => String::new(),
+        (None, Some(Gathered::Collection(_))) => words::collection_empty().to_owned(),
+        (None, Some(Gathered::Wears(what))) => words::worn_empty(Said::of(&what)),
+        (None, None) => String::new(),
     }
 }
 
 /// The section of the sidebar a place of `kind` is in: "즐겨찾기" for the favorites, "모음" for the
-/// collections, "드라이브" for 내 PC and the drives; 휴지통 after them, under no head of its own.
+/// collections, "드라이브" for 내 PC and the drives; 휴지통 after them, under no head of its own. The head of
+/// the labels and tags is a row ([`TreeRows::set_worn_head`]).
 fn section_of(kind: PlaceKind) -> SectionHead {
     match kind {
         PlaceKind::Favorite(_) | PlaceKind::Kept => SectionHead::Favorites,
         PlaceKind::Collection => SectionHead::Collections,
         PlaceKind::Drive | PlaceKind::Shell(rf_vfs::ShellPlace::Computer) => SectionHead::Drives,
-        PlaceKind::Shell(rf_vfs::ShellPlace::Trash) => SectionHead::None,
+        PlaceKind::Shell(rf_vfs::ShellPlace::Trash) | PlaceKind::Label(_) | PlaceKind::Tag => {
+            SectionHead::None
+        }
     }
 }
 
 /// The icon of the row of a place of `kind` (`Icon.name`): a drive's, 내 PC's screen, 휴지통's
-/// bin, a collection's stack; a folder's for the others.
+/// bin, a collection's stack, a tag's; a folder's for the others. A label has a square of its color instead.
 fn place_icon(kind: PlaceKind) -> &'static str {
     match kind {
         PlaceKind::Drive => "drive",
         PlaceKind::Shell(rf_vfs::ShellPlace::Computer) => "computer",
         PlaceKind::Shell(rf_vfs::ShellPlace::Trash) => "delete",
         PlaceKind::Collection => "collection",
+        PlaceKind::Label(_) | PlaceKind::Tag => "tag",
         PlaceKind::Favorite(_) | PlaceKind::Kept => "folder",
     }
 }
@@ -1619,6 +1686,11 @@ pub fn tree_rows(rows: &[TreeRowData], places: &[Place]) -> Vec<(NodeId, TreeRow
                 is_place: place.is_some(),
                 is_drive,
                 is_collection: place.is_some_and(|place| place.kind == PlaceKind::Collection),
+                worn: place.map_or(0, |place| match place.kind {
+                    PlaceKind::Label(label) => i32::from(label.number()),
+                    PlaceKind::Tag => -1,
+                    _ => 0,
+                }),
                 is_trash: place
                     .is_some_and(|p| p.kind == PlaceKind::Shell(rf_vfs::ShellPlace::Trash)),
                 ejects: place.is_some_and(|place| place.ejects.is_some()),
@@ -1668,6 +1740,7 @@ pub fn found_rows(tree: &Tree, found: &[NodeId]) -> Vec<(NodeId, TreeRow)> {
                 is_place: false,
                 is_drive: false,
                 is_collection: false,
+                worn: 0,
                 is_trash: false,
                 ejects: false,
                 ejecting: false,
@@ -1812,7 +1885,7 @@ fn rows_added<T: PartialEq>(old: &[T], new: &[T], same: impl Fn(&T, &T) -> bool)
     Added::Steps(steps)
 }
 
-/// The row the list shows for `entry`, not dimmed. Only a file has a size here; a time that is not
+/// The row the list shows for `entry`, not dimmed. Only a file has a size here, and only one that is there; a time that is not
 /// known (the creation time on a file system that keeps none) or beyond what can be shown shows
 /// nothing.
 pub fn file_row(entry: &Entry, selected: bool, tz: &TimeZone, show_extensions: bool) -> FileRow {
@@ -1825,7 +1898,7 @@ pub fn file_row(entry: &Entry, selected: bool, tz: &TimeZone, show_extensions: b
     FileRow {
         select: words::row_select(&name).into(),
         name: name.into(),
-        size: if entry.kind == EntryKind::File {
+        size: if entry.kind == EntryKind::File && entry.missing.is_none() {
             format_size(entry.size).into()
         } else {
             SharedString::new()
@@ -1922,12 +1995,17 @@ fn dots(tags: &[Tag]) -> i32 {
 
 /// The path row of `ancestors` (the root first, the folder itself last).
 pub fn crumbs(ancestors: &[VPath]) -> Vec<Crumb> {
+    crumbs_in(ancestors, &Stickers::default())
+}
+
+/// [`crumbs`], with the names that the labels have in `stickers`.
+fn crumbs_in(ancestors: &[VPath], stickers: &Stickers) -> Vec<Crumb> {
     ancestors
         .iter()
         .zip(0..)
         .map(|(path, index)| {
-            let label = if collection_at(path).is_some() {
-                location_text(path)
+            let label = if is_gathered(path) {
+                place_text(path, stickers)
             } else {
                 folder_label(path)
             };
@@ -1958,11 +2036,15 @@ pub fn place_space(place: &Place) -> (String, f32) {
 }
 
 /// What the screen knows the place of `folder` by (`PaneView.place`): 0 a folder, 1 the trash,
-/// 2 the computer, 3 a collection.
+/// 2 the computer, 3 a collection, 4 what has one label, 5 what has one tag.
 pub fn place_number(folder: &VPath) -> i32 {
     match rf_vfs::ShellPlace::of(folder) {
-        None if collection_at(folder).is_some() => 3,
-        None => 0,
+        None => match gathered_at(folder) {
+            None => 0,
+            Some(Gathered::Collection(_)) => 3,
+            Some(Gathered::Wears(Wears::Label(_))) => 4,
+            Some(Gathered::Wears(Wears::Tag(_))) => 5,
+        },
         Some(rf_vfs::ShellPlace::Trash) => 1,
         Some(rf_vfs::ShellPlace::Computer) => 2,
     }
@@ -2289,7 +2371,7 @@ pub fn way_of(number: i32) -> Option<Way> {
 pub fn visit_rows(state: &AppState, way: Option<Way>) -> Vec<(VisitEntry, TabPlace)> {
     let line = |place: &TabPlace, number: i32, index: usize| {
         let entry = VisitEntry {
-            title: visit_title(place).into(),
+            title: visit_title(place, state.stickers()).into(),
             way: number,
             index: i32::try_from(index).unwrap_or(i32::MAX),
         };
@@ -2326,20 +2408,21 @@ const VISIT_PLACE_CHARS: usize = 48;
 
 /// The line of `place` in the visit history's menu ([`words::history_entry`]), as it is: the menu
 /// the app draws shows a folder `R&D` as `R&D`. A list of what is below a folder says so after
-/// the folder's name ([`place_label`]).
-pub fn visit_title(place: &TabPlace) -> String {
+/// the folder's name ([`tab_title`]). A label is called as `stickers` say.
+pub fn visit_title(place: &TabPlace, stickers: &Stickers) -> String {
     let path = &place.folder;
     let parent = path
         .shown_name()
         .and(path.above())
         .map(|parent| short_path(&parent.to_string(), VISIT_PLACE_CHARS));
-    words::history_entry(&place_label(path, place.asked.as_ref()), parent.as_deref())
+    let title = tab_title(path, place.asked.as_ref(), stickers);
+    words::history_entry(&title, parent.as_deref())
 }
 
 /// The name of a place on its tab and in the visit history's menu: the folder's
-/// ([`folder_label`]), and that it is what is below the folder (`asked`) after it.
-fn place_label(folder: &VPath, asked: Option<&Asked>) -> String {
-    let name = folder_label(folder);
+/// ([`place_label`]), and that it is what is below the folder (`asked`) after it.
+fn tab_title(folder: &VPath, asked: Option<&Asked>, stickers: &Stickers) -> String {
+    let name = place_label(folder, stickers);
     match asked {
         Some(asked) => words::deep_place(&name, asked),
         None => name,
@@ -4293,6 +4376,7 @@ mod tests {
     use slint::SharedPixelBuffer;
 
     use super::*;
+    use crate::format::location_text;
     use crate::i18n::Lang;
     use crate::loader::LoadEvent;
     use crate::pane::shared;
@@ -4539,6 +4623,18 @@ mod tests {
             at += 1;
         }
         found
+    }
+
+    /// How large a file is that is not there is not known: no size shows, and not a size of nothing.
+    #[test]
+    fn a_missing_file_shows_no_size() {
+        let mut entry = Entry::new("a.txt", EntryKind::File);
+        let size = |entry: &Entry| file_row(entry, false, &TimeZone::UTC, true).size;
+        assert_eq!(size(&entry).as_str(), "0 바이트");
+        for why in [Missing::Gone, Missing::Offline] {
+            entry.missing = Some(why);
+            assert_eq!(size(&entry).as_str(), "");
+        }
     }
 
     /// The words Rust makes for the window with a name or a key in them (screen.ftl).
@@ -5202,7 +5298,7 @@ mod tests {
             VISIT_PLACE_CHARS,
         );
         assert_eq!(
-            visit_title(&visit),
+            visit_title(&visit, &Stickers::default()),
             words::history_entry("사진.zip", Some(&above))
         );
     }
@@ -6226,7 +6322,7 @@ mod tests {
                 .into_iter()
                 .map(|(line, place)| {
                     // Each line goes with the place it names.
-                    assert_eq!(line.title.as_str(), visit_title(&place));
+                    assert_eq!(line.title.as_str(), visit_title(&place, state.stickers()));
                     (line.title.to_string(), line.way, line.index)
                 })
                 .collect()

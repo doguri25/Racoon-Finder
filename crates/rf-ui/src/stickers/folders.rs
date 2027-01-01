@@ -90,6 +90,33 @@ impl Folders {
         own.into_iter().chain(inside)
     }
 
+    /// The folders that are not as in `older`, each with what it was there: `None` for one that is not in
+    /// either. Parts and folders that the two share are not looked at.
+    pub(super) fn others_than<'a>(
+        &'a self,
+        older: &'a Folders,
+    ) -> impl Iterator<Item = (Option<&'a Folder>, Option<&'a Folder>)> {
+        (0..PARTS).flat_map(|at| {
+            let (now, was) = (self.parts.get(at), older.parts.get(at));
+            let same = now.zip(was).is_some_and(|(now, was)| Arc::ptr_eq(now, was));
+            let (now, was) = (now.filter(|_| !same), was.filter(|_| !same));
+            let changed = now.into_iter().flat_map(move |now| {
+                now.iter().filter_map(move |(way, folder)| {
+                    let was = was.and_then(|was| was.get(way));
+                    let same = was.is_some_and(|was| Arc::ptr_eq(was, folder));
+                    (!same).then(|| (Some(&**folder), was.map(|was| &**was)))
+                })
+            });
+            let gone = was.into_iter().flat_map(move |was| {
+                let gone = was
+                    .iter()
+                    .filter(move |(way, _)| now.is_none_or(|now| !now.contains_key(*way)));
+                gone.map(|(_, folder)| (None, Some(&**folder)))
+            });
+            changed.chain(gone)
+        })
+    }
+
     /// How many there are.
     pub(super) fn len(&self) -> usize {
         self.parts.iter().map(|part| part.len()).sum()

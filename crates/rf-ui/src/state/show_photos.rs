@@ -5,11 +5,12 @@
 //! with stays its list: the pane may go to another folder, and a picture that went away says so
 //! when it is its turn.
 
-use rf_core::{Entry, EntryKind, VPath};
+use rf_core::{Entry, EntryKind, Missing, VPath};
 use rf_preview::PictureKind;
 
 use super::photo::Photos;
-use super::{AppState, Effect};
+use super::wearing::ask_originals;
+use super::{AppState, Effect, ToOriginals};
 use crate::settings::PhotoSettings;
 use crate::words;
 
@@ -29,16 +30,27 @@ impl AppState {
     }
 
     /// 사진 뷰어로 보기: the viewer opens with the pictures of pane `side`; with none, a notice
-    /// says so.
+    /// says so. In the list of a label the disk of the one that shows first is asked before, and no other:
+    /// one that sleeps would hold up the viewer.
     pub(super) fn show_photos(&mut self, side: usize) -> Vec<Effect> {
         self.close_quick_look();
-        match self.photos_of(side) {
-            Some(photos) => {
-                self.archives.photos_from = Some(self.tab(side).location().clone());
-                vec![Effect::ShowPhotos(photos)]
+        let photos = match self.photos_of(side) {
+            Ok(photos) => photos,
+            Err(none) => return vec![Effect::Notice(none.to_owned())],
+        };
+        match self.wears_of(side) {
+            Some(what) => {
+                let first = vec![photos.path().clone()];
+                ask_originals(what, first, ToOriginals::View(photos))
             }
-            None => vec![Effect::Notice(words::no_photos().to_owned())],
+            None => self.open_photos(self.tab(side).location().clone(), photos),
         }
+    }
+
+    /// The viewer opens with `photos`, which the list at `from` has.
+    pub(super) fn open_photos(&mut self, from: VPath, photos: Photos) -> Vec<Effect> {
+        self.archives.photos_from = Some(from);
+        vec![Effect::ShowPhotos(photos)]
     }
 
     /// The photo viewer closed: what it read its photos from is not in use for it any more.
@@ -47,8 +59,8 @@ impl AppState {
     }
 
     /// The pictures of pane `side` in the order of its rows, at the one the cursor is on; those
-    /// picked alone, when several are. `None` when there is no picture.
-    fn photos_of(&self, side: usize) -> Option<Photos> {
+    /// picked alone, when several are. What the user is told when there is no picture to show.
+    fn photos_of(&self, side: usize) -> Result<Photos, &'static str> {
         let tab = self.tab(side);
         let rows = tab.visible();
         let selection = tab.selection();
@@ -56,23 +68,36 @@ impl AppState {
         let mut picked = selection.indices(rows);
         picked.retain(picture);
         let from = selection.cursor().unwrap_or(0);
-        let (chosen, start) = if picked.len() > 1 {
-            let start = picked.iter().position(|row| *row == from);
-            (picked, start.unwrap_or(0))
+        let several = picked.len() > 1;
+        let (chosen, from) = if several {
+            (picked, from)
         } else {
             // The one that is picked, wherever the cursor is; from a row that is no picture, the
             // next.
             let from = picked.first().copied().unwrap_or(from);
-            let all: Vec<usize> = (0..rows.len()).filter(picture).collect();
-            let start = all.iter().position(|row| *row >= from);
-            (all, start.unwrap_or(0))
+            ((0..rows.len()).filter(picture).collect(), from)
         };
-        // Every row of a list has a path but one of a place of the system's, which has no pictures.
-        let list = chosen
-            .into_iter()
-            .map(|row| tab.path_of(&rows[row]))
-            .collect::<Option<Vec<VPath>>>()?;
-        Photos::new(list, start)
+        let nothing =
+            |why: Option<Missing>| why.map_or_else(words::no_photos, words::original_missing);
+        let mut missing = None;
+        let mut start = None;
+        let mut list = Vec::with_capacity(chosen.len());
+        for row in chosen {
+            let Some(path) = tab.path_of(&rows[row]) else {
+                // Its disk is not there. That keeps no other from the viewer, but none shows in the place of
+                // the one that is asked for.
+                missing = missing.or(rows[row].missing);
+                if row == from && !several {
+                    return Err(nothing(missing));
+                }
+                continue;
+            };
+            if row == from || row > from && !several {
+                start = start.or(Some(list.len()));
+            }
+            list.push(path);
+        }
+        Photos::new(list, start.unwrap_or(0)).ok_or_else(|| nothing(missing))
     }
 
     /// Whether row `row` of pane `side` is a picture.

@@ -2298,7 +2298,7 @@ mod tests {
     /// `Tr` keys of the path it names, joined by " ▸ ". The Korean message names the same path,
     /// so the window's titles and the messages agree in both languages.
     /// A message that names two things (자세히 in 최근 완료) has an entry for each.
-    const NAMED_IN_MESSAGES: [(&str, &[&str]); 18] = [
+    const NAMED_IN_MESSAGES: [(&str, &[&str]); 20] = [
         (
             "tab-moved-to-hidden",
             &["toolbar-view", "view-layout", "view-dual-pane"],
@@ -2318,6 +2318,8 @@ mod tests {
         ("collection-empty", &["command-collect"]),
         ("drop-refused-from-collection", &["command-take-out"]),
         ("drop-refused-from-collection", &["command-trash-originals"]),
+        ("drop-refused-from-wearing", &["command-trash-originals"]),
+        ("worn-empty", &["command-stickers"]),
         ("resident-on", &["tray-quit"]),
         ("convert-how", &["toolbar-convert"]),
     ];
@@ -2435,7 +2437,14 @@ mod tests {
 
     /// What English messages say that is the name of a menu, an item or a button, but is not:
     /// the message, and the key of the title its words happen to be.
-    const NOT_A_MENU_NAME: [(&str, &str); 17] = [
+    const NOT_A_MENU_NAME: [(&str, &str); 22] = [
+        // Labels and tags themselves, which are given and taken off: not the columns that show them, nor the
+        // item of the menu.
+        ("drop-badge-label", "column-label"),
+        ("place-stickers", "column-tags"),
+        ("tags-merge-title", "column-tags"),
+        ("worn-take-off-title", "column-label"),
+        ("worn-take-off-title", "command-label-off"),
         // Files alike, and where they are: not the item of the tab's menu, not the column.
         ("dups-window-title", "tab-duplicate"),
         ("dups-keep-shortest", "column-path"),

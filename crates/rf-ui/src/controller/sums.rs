@@ -230,7 +230,7 @@ pub(super) fn follow_disk(desk: &Desk, folder: &VPath, event: &LoadEvent) {
     match event {
         LoadEvent::Listed { .. } => desk.opened(folder),
         LoadEvent::Changes { changes, .. } => {
-            // The rows of a collection are called by their paths.
+            // The rows of a list of items of many places are called by their paths.
             let place = |name: &OsStr| {
                 let path = row_path(name).or_else(|| folder.join(name).ok());
                 path.filter(|path| path.as_local().is_some())

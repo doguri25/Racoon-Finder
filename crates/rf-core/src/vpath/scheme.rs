@@ -12,6 +12,7 @@ pub enum Scheme {
     Shell,
     Collection,
     Search,
+    Sticker,
 }
 
 impl Scheme {
@@ -23,6 +24,7 @@ impl Scheme {
         Scheme::Shell,
         Scheme::Collection,
         Scheme::Search,
+        Scheme::Sticker,
     ];
 
     /// The lowercase name used in the string form (`local:...`).
@@ -34,6 +36,7 @@ impl Scheme {
             Scheme::Shell => "shell",
             Scheme::Collection => "collection",
             Scheme::Search => "search",
+            Scheme::Sticker => "sticker",
         }
     }
 

@@ -115,6 +115,8 @@ command-tags = Edit Tags…
 command-label-names = Rename Labels…
 # In a collection's menu: out of the list only. The originals stay.
 command-take-out = Remove from Collection
+# Delete in the list of a tag. In that of a label it is command-label-off.
+command-tag-off = Remove Tag
 command-take-out-missing = Remove All Missing Items
 command-trash-originals = { $os ->
         [windows] Move Originals to Recycle Bin
@@ -504,6 +506,8 @@ tree-title = Folder Tree
 sidebar-open-other = Open in Other Pane
 sidebar-remove-favorite = Remove from Favorites
 sidebar-remove-collection = Delete Collection…
+# On the row of a label or a tag: it comes off all items that have it.
+sidebar-take-off = Remove from All Items…
 sidebar-move-up = Move Up
 sidebar-move-down = Move Down
 sidebar-add-current = Add Current Folder to Favorites
@@ -514,6 +518,7 @@ favorite-menu-name = Favorite Menu
 sidebar-menu-name = Sidebar Menu
 sidebar-folder-menu-name = Sidebar Folder Menu
 collection-menu-name = Collection Menu
+worn-menu-name = Labels and Tags Menu
 trash-menu-name = { $os ->
         [windows] Recycle Bin Menu
        *[other] Trash Menu

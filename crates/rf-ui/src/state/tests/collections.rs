@@ -7,6 +7,7 @@ use rf_jobs::{
     TransferOptions, TransferSpec, UndoRecord,
 };
 use rf_platform::clipboard::DropEffect;
+use rf_platform::shell::{AppVerb, SystemMenuChoice};
 use rf_vfs::Change;
 
 use super::clipboard::{files, the_work};
@@ -32,7 +33,7 @@ pub(super) fn at(path: &str) -> VPath {
 }
 
 /// The item at `path`; a folder when it ends in `/`.
-fn item(path: &str) -> Kept {
+pub(super) fn item(path: &str) -> Kept {
     Kept {
         path: at(path.trim_end_matches('/')),
         dir: path.ends_with('/'),
@@ -205,6 +206,22 @@ fn delete_takes_out_and_leaves_the_original() {
             words::collection_deletes_nothing().to_owned()
         )]
     );
+    // Nor from the menu of the system.
+    state.offer_system_menu(true);
+    let menu = Command::SystemMenu;
+    let effects = state.key(menu, NONE, Paging::rows(10), Instant::now());
+    let effects = effects.expect("a command of the window");
+    let Some(Effect::SystemMenu(ask)) = effects.last() else {
+        panic!("no menu: {effects:?}");
+    };
+    let verb = SystemMenuChoice::App(AppVerb::Delete { permanent: true });
+    assert_eq!(
+        state.system_menu_chosen(ask.token, verb),
+        [Effect::Notice(
+            words::collection_deletes_nothing().to_owned()
+        )]
+    );
+    assert_eq!(state.modal(), None);
     assert_eq!(kept(&state, "모음1"), [at("d/3.txt")]);
     // Nothing chosen, nothing out.
     let _ = state.key(

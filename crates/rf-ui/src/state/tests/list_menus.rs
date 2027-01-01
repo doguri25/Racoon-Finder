@@ -681,7 +681,7 @@ fn duplicates_are_looked_for_in_the_folders_of_the_item_menu() {
 
 #[test]
 fn a_list_of_no_known_place_has_no_item_menu() {
-    for place in [-1, 4] {
+    for place in [-1, 6] {
         let items = row(
             &ListMenuFacts {
                 place,
@@ -1115,6 +1115,31 @@ fn a_collection_s_items_and_its_empty_part_have_menus_of_their_own() {
         );
         assert_eq!(ids(&blank)[..2], ["paste", "take-out-missing"]);
         assert_eq!(blank[0].enabled, can_paste);
+    }
+}
+
+/// What has a label or a tag is listed as a collection is: Delete takes that off, and the originals go to the
+/// trash by a command that says so.
+#[test]
+fn the_list_of_a_label_has_the_menus_of_a_collection() {
+    let in_collection = ListMenuFacts {
+        place: 3,
+        ..everything()
+    };
+    for (place, off) in [(4, "라벨 떼기"), (5, "태그 떼기")] {
+        let facts = ListMenuFacts {
+            place,
+            ..in_collection.clone()
+        };
+        let items = row(&facts, WINDOWS);
+        assert_eq!(ids(&items), ids(&row(&in_collection, WINDOWS)), "{off}");
+        let shown = titles(&items);
+        assert!(!shown.contains(&"모음에서 빼기"), "{shown:?}");
+        let out = titled(&items, off);
+        assert_eq!((out.id.as_str(), &*out.shortcut), ("delete", "<trash>"));
+        assert!(shown.contains(&"원본을 휴지통으로 보내기"), "{shown:?}");
+        let blank_of = |facts: &ListMenuFacts| titles(&blank(facts, MACOS)).join("|");
+        assert_eq!(blank_of(&facts), blank_of(&in_collection));
     }
 }
 

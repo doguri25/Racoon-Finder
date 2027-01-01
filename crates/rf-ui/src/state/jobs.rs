@@ -18,7 +18,7 @@ use std::slice;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rf_core::{EntryKind, ErrorKind, Os, VPath};
+use rf_core::{EntryKind, ErrorKind, Missing, Os, VPath};
 use rf_jobs::{
     CopiedBy, DeleteMethod, DeleteSpec, ErrorPolicy, FailureReason, ItemFailure, JobEvent,
     JobReport, JobSpec, LanePolicy, MovedItem, Outcome, Stage, TransferMode, TransferOptions,
@@ -29,7 +29,10 @@ use rf_vfs::{NameFolding, fold_name};
 use super::compose::renamed_items;
 use super::follow::now_of;
 use super::stickers::ToTurn;
-use super::{AppState, Effect, MOVE_TOAST_TIME, RIGHT, ToastAction, UpdateWork};
+use super::wearing::ask_originals;
+use super::{
+    AppState, Effect, MOVE_TOAST_TIME, RIGHT, ToAll, ToOriginals, ToastAction, UpdateWork,
+};
 use crate::dialogs::{
     Confirm, ConfirmPurpose, ConflictChoice, ConflictQuestion, DeleteWhy, ErrorChoice,
     ErrorQuestion, Failures, Modal, NameCheck, NameDialog, NamePurpose, PasswordFor,
@@ -354,6 +357,7 @@ impl AppState {
             }
             NamePurpose::NewCollection { items } => self.collection_made(&name, items),
             NamePurpose::Collection { name: from } => self.collection_renamed(&from, &name),
+            NamePurpose::Tag { name: from } => self.tag_renamed(from, &name),
             NamePurpose::NewFolder { .. }
             | NamePurpose::NewFile { .. }
             | NamePurpose::Rename { .. }
@@ -667,6 +671,16 @@ impl AppState {
                 self.close();
                 self.remove_collection(&name)
             }
+            ConfirmPurpose::MergeTags { from, to } => {
+                let (from, to) = (from.clone(), to.clone());
+                self.close();
+                self.change_everywhere(ToAll::Rename { from, to })
+            }
+            ConfirmPurpose::TakeOffEverywhere(what) => {
+                let what = what.clone();
+                self.close();
+                self.change_everywhere(ToAll::TakeOff(what))
+            }
             ConfirmPurpose::RemoveApp => {
                 let backup = confirm.checked;
                 self.removal_confirmed(backup)
@@ -872,7 +886,12 @@ impl AppState {
             ToastAction::Step(step) if self.to_undo() == Some(ToTurn::Collection(step)) => {
                 self.turn_step(false)
             }
-            ToastAction::Step(_) => vec![Effect::Notice(words::undo_order().to_owned())],
+            ToastAction::Stickers(stamp) if self.undoes_stickers(stamp) => {
+                self.turn_stickers(false, stamp)
+            }
+            ToastAction::Step(_) | ToastAction::Stickers(_) => {
+                vec![Effect::Notice(words::undo_order().to_owned())]
+            }
         }
     }
 
@@ -887,6 +906,7 @@ impl AppState {
                 !self.jobs.undo_running() && self.history.top.as_ref() == Some(record)
             }
             Some((_, ToastAction::Step(step))) => self.to_undo() == Some(ToTurn::Collection(*step)),
+            Some((_, ToastAction::Stickers(stamp))) => self.undoes_stickers(*stamp),
             Some((_, ToastAction::Details(_) | ToastAction::RestoreElsewhere(_))) => true,
         }
     }
@@ -990,6 +1010,7 @@ impl AppState {
             )));
         }
         if with_trash.is_empty() {
+            self.trash_leaves = None;
             return Vec::new();
         }
         vec![submit(
@@ -1085,6 +1106,7 @@ impl AppState {
         // The rename a Tab applied moves on to the item beside it once it has landed (OPS-02),
         // after what selects the renamed item.
         let walk = self.rename_walk.take_if(|walk| walk.spec == report.spec);
+        let left = self.left_by(&report);
         if let Some(done) = self.copies_deleted(&report) {
             effects.extend(done);
             return effects;
@@ -1158,7 +1180,7 @@ impl AppState {
         } else if !failures.is_empty() {
             effects.push(self.failure_notice(work, &failures, &report));
         } else if work == JobWork::Trash {
-            effects.extend(self.trash_toast(&report));
+            effects.extend(self.trash_toast(&report, left));
         } else if let Some(count) = moved_by_drag {
             effects.extend(self.dragged_toast(count, &report));
         } else {
@@ -1239,8 +1261,9 @@ impl AppState {
 
     /// The toast of a trash job without failures other than refusals: what went to the trash,
     /// which its button brings back, and what the location deleted for good instead, which
-    /// nothing brings back (a `DeletedNotTrashed` warning).
-    fn trash_toast(&mut self, report: &JobReport) -> Option<Effect> {
+    /// nothing brings back (a `DeletedNotTrashed` warning). `left` others that were chosen stayed, as their
+    /// disks are not there.
+    fn trash_toast(&mut self, report: &JobReport, left: usize) -> Option<Effect> {
         let trashed = report.undo.as_ref().map_or(0, UndoRecord::item_count);
         let gone = deleted_for_good(report).count();
         if trashed == 0 && gone == 0 {
@@ -1252,7 +1275,21 @@ impl AppState {
             .clone()
             .filter(|_| trashed > 0)
             .map(ToastAction::Undo);
-        Some(self.toast(words::trash_done(trashed, gone), action))
+        let text = words::and_left(words::trash_done(trashed, gone), left);
+        Some(self.toast(text, action))
+    }
+
+    /// How many items that were chosen with those of the trash job of `report` are still to be told of, as they
+    /// stay where they are ([`AppState::originals_asked`]).
+    fn left_by(&mut self, report: &JobReport) -> usize {
+        let JobSpec::Delete(spec) = &report.spec else {
+            return 0;
+        };
+        let first = spec.paths.first();
+        let is_its =
+            |(paths, _): &mut (Vec<VPath>, usize)| first.is_some_and(|first| paths.contains(first));
+        let leaves = self.trash_leaves.take_if(is_its);
+        leaves.map_or(0, |(_, left)| left)
     }
 
     /// The toast of a job other than a trash that ended without failures. An undo or a redo
@@ -1493,7 +1530,9 @@ impl AppState {
         self.toast_token += 1;
         let token = self.toast_token;
         let label = match &action {
-            Some(ToastAction::Undo(_) | ToastAction::Step(_)) => words::undo_action(),
+            Some(ToastAction::Undo(_) | ToastAction::Step(_) | ToastAction::Stickers(_)) => {
+                words::undo_action()
+            }
             Some(ToastAction::Details(_)) => words::details_action(),
             Some(ToastAction::RestoreElsewhere(_)) => words::restore_elsewhere_action(),
             None => "",
@@ -1559,7 +1598,7 @@ impl AppState {
         if let Some(refused) = self
             .blocked_here(self.active, Blocked::NewFile)
             .or_else(|| self.blocked_in_deep(self.active, Blocked::NewFile))
-            .or_else(|| self.blocked_in_collection(self.active, Blocked::NewFile))
+            .or_else(|| self.blocked_in_gathered(self.active, Blocked::NewFile))
         {
             return refused;
         }
@@ -1599,16 +1638,31 @@ impl AppState {
     }
 
     /// Delete: the items go to the trash once a worker has found that there is one where they
-    /// are ([`Effect::CheckTrash`]). An archive has none: the user is asked at once.
+    /// are ([`Effect::CheckTrash`]). An archive has none: the user is asked at once. Those of the list of a label
+    /// have to be on their disks first, and the user is told of those that are known not to be.
     pub(super) fn trash(&mut self, side: usize) -> Vec<Effect> {
         if self.in_archive(side) {
             return self.delete_permanently(side);
         }
         let paths = self.targets(side);
+        let wears = self.wears_of(side);
+        let left_out = match &wears {
+            Some(_) => {
+                let (tab, rows) = (self.tab(side), self.chosen_rows(side));
+                let away = rows.iter().filter(|row| tab.path_of(row).is_none());
+                away.count()
+            }
+            None => 0,
+        };
         if paths.first().and_then(VPath::parent).is_none() {
-            return Vec::new();
+            let text = words::original_missing(Missing::Offline);
+            let told = (left_out > 0).then(|| Effect::Notice(text.to_owned()));
+            return told.into_iter().collect();
         }
-        vec![Effect::CheckTrash { paths }]
+        match wears {
+            Some(what) => ask_originals(what, paths, ToOriginals::Trash { left_out }),
+            None => vec![Effect::CheckTrash { paths }],
+        }
     }
 
     /// Shift+Delete: a confirmation before the items are deleted for good.

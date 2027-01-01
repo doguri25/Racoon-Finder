@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use rf_archive::Format;
-use rf_core::{Entry, EntryKind, Error, ErrorKind, Missing, Os, Scheme, VPath};
+use rf_core::{Entry, EntryKind, Error, ErrorKind, Missing, Os, VPath};
 use rf_jobs::{CopyFound, CreatedItem};
 use rf_search::{LookedAgain, MAX_FOUND, Step, Walked, look_again, walk};
 use rf_vfs::{
@@ -38,8 +38,9 @@ use rf_vfs::{
     trash_entry,
 };
 
-use crate::collections::{Items, Kept, collection_at};
+use crate::collections::Kept;
 use crate::format::shell_place_at;
+use crate::gathered::{Source, is_gathered};
 use crate::pane::{
     Aside, DeepRequest, OpenAction, Recheck, Row, Wearers, found_in, put_in_order, shared,
 };
@@ -50,6 +51,7 @@ use crate::stickers::meet::Met;
 
 mod collected;
 mod disks;
+mod wearing;
 
 pub use disks::{Proved, ShownList, Snapshot};
 
@@ -67,9 +69,9 @@ pub struct LoadRequest {
     /// What is known of the items, for an order by it: a folder that is listed again comes in it. What they
     /// wear is made of `stickers` by the worker.
     pub aside: Aside,
-    /// The items of the collection `path` is ([`crate::collections`]); `None` for any other path, and for
-    /// a collection that is no more.
-    pub kept: Option<Arc<Items>>,
+    /// What the rows are when `path` is no folder but the address of items of many places
+    /// ([`crate::gathered`]); `None` for any other path, and for a collection that is no more.
+    pub kept: Option<Source>,
     /// The labels and tags there are, which tell what is to be asked of the disks; none for a list that
     /// shows none. The controller puts them in.
     pub stickers: Snapshot,
@@ -249,12 +251,15 @@ pub enum LoadEvent {
         links_left: bool,
     },
     /// The disk that the folder is on, or one that items of the list may be on, as the labels and tags have
-    /// to know it. Sent after `Listed`, and only where something is known of what is there. Who keeps the
-    /// labels and tags takes it, not the tab.
+    /// to know it. Sent after `Listed`, and only where something is known of what is there; but before it for a
+    /// list of all that wears a label or a tag. Who keeps the labels and tags takes it, not the tab.
     Disk {
         generation: u64,
         seen: Box<DiskSeen>,
     },
+    /// The labels and tags that a list of all that wears one of them was found by, with the disks that were
+    /// found for it. Sent before its `Listed`, and again when another disk answers.
+    Wearing { generation: u64, stickers: Snapshot },
     /// Items with a label or a tag that are rows of the list now. Sent after the `Disk` they are on, maybe
     /// in parts.
     Met { generation: u64, met: Vec<Met> },
@@ -279,6 +284,7 @@ impl LoadEvent {
             | LoadEvent::Archive { generation, .. }
             | LoadEvent::Names { generation, .. }
             | LoadEvent::Disk { generation, .. }
+            | LoadEvent::Wearing { generation, .. }
             | LoadEvent::Met { generation, .. } => *generation,
         }
     }
@@ -561,8 +567,8 @@ impl Loader {
     /// does not tell of in time.
     ///
     /// Blocks; call it on a worker thread.
-    pub fn items_to_keep(&self, paths: &[VPath]) -> (Vec<Kept>, usize) {
-        collected::to_keep(&self.vfs, &self.asking, paths)
+    pub fn items_to_keep(&self, paths: &[VPath], most: usize) -> (Vec<Kept>, usize) {
+        collected::to_keep(&self.vfs, &self.asking, paths, most)
     }
 
     /// What is at `path`, a folder of the last run that a tab is to show again: the folder (or
@@ -570,12 +576,12 @@ impl Loader {
     /// its drive, share or volume is not there ([`Found::Offline`]): no folder above it is there
     /// (a Windows drive or share that is not connected), or it lies where the system puts
     /// removable and network volumes and the nearest folder there is at or above that place
-    /// ([`volume_not_there`]: an unplugged one's folder goes). A collection is on no drive: its tab
-    /// shows it, and tells itself when there is no such collection any more.
+    /// ([`volume_not_there`]: an unplugged one's folder goes). A list of items of many places is on no
+    /// drive: its tab shows it, and tells itself when there is no such collection any more.
     ///
     /// Blocks (a slow or sleeping drive, a network folder); call it on a worker thread.
     pub fn look_at(&self, path: &VPath) -> Found {
-        if path.scheme() == Scheme::Collection {
+        if is_gathered(path) {
             return Found::Folder;
         }
         if self.vfs.provider(path).is_err() {
@@ -787,8 +793,8 @@ impl From<Found> for Looked {
 /// Whether `path` is a folder, or a link to one. A place that does not tell is taken for one
 /// ([`may_be_folder`]).
 fn is_folder(vfs: &Vfs, path: &VPath) -> bool {
-    // The window knows which collections there are, and has asked for one of them.
-    if collection_at(path).is_some() {
+    // The window knows which collections and labels there are, and has asked for one of them.
+    if is_gathered(path) {
         return true;
     }
     let Ok(provider) = vfs.provider(path) else {
@@ -1100,18 +1106,19 @@ impl Worker {
             ref kept,
             stickers: _,
         } = *request;
-        if collection_at(path).is_some() {
-            return match kept {
-                Some(items) => {
-                    self.send_collected(request, items);
-                    Ok(())
+        if is_gathered(path) {
+            match kept {
+                Some(Source::Items(items)) => self.send_collected(request, items),
+                Some(Source::Wearing(stickers, what)) => self.send_wearing(request, stickers, what),
+                None => {
+                    return Err(Error::io(
+                        "list a collection",
+                        path.clone(),
+                        std::io::ErrorKind::NotFound.into(),
+                    ));
                 }
-                None => Err(Error::io(
-                    "list a collection",
-                    path.clone(),
-                    std::io::ErrorKind::NotFound.into(),
-                )),
-            };
+            }
+            return Ok(());
         }
         let provider = self.vfs.provider(path)?;
         if let Mode::Names(rule) = &self.mode {
