@@ -13503,6 +13503,9 @@ fn the_picker_s_path_field_completes_with_tab_and_the_window_s_key_makes_a_folde
 fn the_visit_history_s_menus_fit_the_smallest_window_in_both_languages() {
     let window = window();
     window.window().set_size(LogicalSize::new(900.0, 560.0));
+    // The toolbar leaves out what does not fit (the app's name, where the font is wide) before the
+    // buttons are looked for: they move with it.
+    slint::platform::update_timers_and_animations();
     let rows = Rc::new(slint::VecModel::<VisitEntry>::default());
     window.set_visit_entries(ModelRc::from(Rc::clone(&rows)));
     let model = Rc::clone(&rows);
