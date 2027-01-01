@@ -11,6 +11,7 @@ pub mod compare;
 pub mod config_file;
 pub mod controller;
 pub mod convert;
+pub mod counting;
 pub mod dialogs;
 pub mod dups;
 pub mod facts;

@@ -3,19 +3,36 @@
 //! The list of the drives may be older than the disk, so that a worker first asks the system for all
 //! that goes with it.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rf_core::VPath;
 use rf_platform::eject::{EjectError, Ejected, all_of, eject, is_mounted};
 use slint::{Model as _, ModelRc, VecModel};
 
 use super::{Controller, find_places_for};
+use crate::counting::desk::Desk;
 use crate::jobs::JobEffect;
 use crate::state::{Answer, Effect, is_on};
 use crate::{EjectNote, MainWindow, windows, words};
 
 /// How long a disk may take to go before a note says that it is on its way.
 const EJECT_SHOWS_AFTER: Duration = Duration::from_secs(1);
+
+/// How long what was counted on a disk may take to notice that it is to stop, before the system is asked
+/// all the same. A disk that answers needs no more than one list for that.
+const COUNT_ENDS_WITHIN: Duration = Duration::from_secs(1);
+
+/// Waits until `desk` reads nothing at `roots` any more, which would keep them from going. Not for the UI
+/// thread.
+fn end_counts(desk: &Desk, roots: &[VPath]) {
+    let since = Instant::now();
+    // Each of them is left, whatever the others say.
+    while roots.iter().filter(|root| !desk.leave(root)).count() > 0
+        && since.elapsed() < COUNT_ENDS_WITHIN
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
 
 /// Every window shows which disks go, and their notes, as they are now.
 fn show_ejects() {
@@ -68,7 +85,9 @@ impl Controller {
             if c.stays(disk, &roots, &name) {
                 return;
             }
+            let desk = c.desk.clone();
             c.eject_worker(disk, move || {
+                end_counts(&desk, &roots);
                 let result = eject(&roots);
                 // Some may have gone although one is in use.
                 let went = |root: &&VPath| !is_mounted(root);
@@ -159,6 +178,10 @@ impl Controller {
 
     /// The viewers that show a file of the volumes at `roots` close, and nothing else of them is read.
     pub(super) fn let_go_of(&self, roots: &[VPath]) {
+        for root in roots {
+            // What is being read there stops soon: the eject sees to it that it has.
+            self.desk.leave(root);
+        }
         let is_there = |path: &VPath| is_on(path, roots);
         if self.text_file().is_some_and(|path| is_there(&path)) {
             self.close_text();
@@ -246,6 +269,34 @@ mod tests {
         c.eject_all(disk, 1, both, "USB".to_owned());
         windows::run_posted();
         assert_eq!(told(&bench), [], "the disk stays, and is free again");
+        bench.finish();
+    }
+
+    /// What is counted on a disk would keep it from going.
+    #[test]
+    fn nothing_is_counted_on_a_disk_that_goes() {
+        use std::sync::mpsc;
+
+        use crate::counting::desk::{Counted, Why};
+
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let bench = Bench::new(dir.path(), dir.path(), dir.path(), &[], (1280.0, 800.0));
+        let c = bench.controller();
+        let usb = VPath::local(dir.path().join("usb")).expect("a local path");
+        let folder = usb.join("a").expect("a name");
+        // A job works, so that it does not begin.
+        c.desk.rest(true);
+        let (tell, told) = mpsc::channel();
+        let tell = std::sync::Mutex::new(tell);
+        let _turn = c.desk.ask(vec![folder.clone()], Why::Shown, move |one| {
+            let _ = tell.lock().expect("one teller").send(one);
+        });
+        c.eject(vec![usb], "usb".to_owned());
+        windows::run_posted();
+        let wait = Duration::from_secs(20);
+        assert_eq!(told.recv_timeout(wait), Ok(Counted::NotCounted(folder)));
+        assert_eq!(told.recv_timeout(wait), Ok(Counted::Ended));
         bench.finish();
     }
 

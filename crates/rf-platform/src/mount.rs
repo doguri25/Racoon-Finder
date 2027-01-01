@@ -97,8 +97,74 @@ impl Mount {
     }
 }
 
+/// What is mounted now, as the system lists it. No volume is asked anything, so that none that hangs
+/// can hold this up.
+#[derive(Clone, Debug, Default)]
+pub struct Mounts {
+    /// The folder of each, and what it is mounted from.
+    all: Vec<(PathBuf, String)>,
+}
+
+impl Mounts {
+    pub fn now() -> Mounts {
+        #[cfg(target_os = "linux")]
+        let all = all_mounted()
+            .into_iter()
+            .map(|mount| (mount.at, mount.source))
+            .collect();
+        #[cfg(target_os = "macos")]
+        let all = all_mounted();
+        // The path says it on Windows, by its letter or its share.
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let all = Vec::new();
+        Mounts { all }
+    }
+
+    /// What keeps `path`: the top folder of its volume, or its server, which is one for all its shares.
+    /// It is of use only to tell whether two paths are kept by the same. The names in the path alone
+    /// count: a link among them may lead to another volume.
+    pub fn keeper_of(&self, path: &Path) -> PathBuf {
+        // The last of those on one folder is the one that shows.
+        let held = self
+            .all
+            .iter()
+            .filter(|(at, _)| path.starts_with(at))
+            .max_by_key(|(at, _)| at.as_os_str().len());
+        let (at, source) = match held {
+            Some((at, source)) => (at.clone(), source.clone()),
+            None => named_by(path),
+        };
+        crate::disk::server_of(&source).map_or(at, PathBuf::from)
+    }
+}
+
+/// What the path itself says of what keeps it, twice: its drive or its share on Windows, however it is
+/// written, and its top folder elsewhere.
+fn named_by(path: &Path) -> (PathBuf, String) {
+    use std::path::{Component, Prefix};
+
+    let named = match path.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+                format!("{}:", char::from(letter).to_ascii_uppercase())
+            }
+            Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => format!(
+                r"\\{}\{}",
+                server.to_string_lossy(),
+                share.to_string_lossy()
+            ),
+            _ => prefix.as_os_str().to_string_lossy().into_owned(),
+        },
+        Some(top) => top.as_os_str().to_string_lossy().into_owned(),
+        None => String::new(),
+    };
+    (PathBuf::from(&named), named)
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) use imp::all_mounted;
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) use imp::kind_of;
 #[cfg(unix)]
 pub(crate) use imp::source_of;
 
@@ -178,6 +244,13 @@ mod imp {
     pub(crate) fn source_of(path: &Path) -> io::Result<(u64, Option<String>)> {
         let device = fs::metadata(root_of(path)?)?.dev();
         Ok((device, mounted_as(device).map(|(_, source)| source)))
+    }
+
+    /// The kind of the file system `path` is on, and what it is mounted from; `None` for one that the
+    /// kernel lists under another number.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn kind_of(path: &Path) -> io::Result<Option<(String, String)>> {
+        Ok(mounted_as(fs::metadata(path)?.dev()))
     }
 
     /// What the file system on `device`, a file below `/dev`, was given when it was made.
@@ -494,6 +567,44 @@ mod tests {
         assert!(!through.is_there());
         std::fs::create_dir(&link).unwrap();
         assert!(!through.is_there());
+    }
+
+    #[test]
+    fn what_keeps_a_path_is_told_without_a_look_at_it() {
+        let mount = |at: &str, source: &str| (PathBuf::from(at), source.to_owned());
+        let mounts = Mounts {
+            all: vec![
+                mount("/", "/dev/sda1"),
+                mount("/media/me/stick", "/dev/sdb1"),
+                mount("/srv/a", "Server:/a"),
+                mount("/srv/b", "//me@server/b"),
+            ],
+        };
+        let keeper = |path: &str| mounts.keeper_of(Path::new(path));
+        assert_eq!(keeper("/home/me"), Path::new("/"));
+        assert_eq!(keeper("/media/me"), Path::new("/"));
+        assert_eq!(keeper("/media/me/stick"), Path::new("/media/me/stick"));
+        assert_eq!(keeper("/media/me/stick/a/b"), Path::new("/media/me/stick"));
+        assert_eq!(keeper("/media/me/stick2"), Path::new("/"));
+        // Two shares of one server are kept by it.
+        assert_eq!(keeper("/srv/a/x"), keeper("/srv/b"));
+        assert_ne!(keeper("/srv/a/x"), keeper("/srv"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let here = Mounts::now();
+        let folder = dir.path();
+        assert_eq!(here.keeper_of(&folder.join("a")), here.keeper_of(folder));
+        assert_ne!(here.keeper_of(folder), PathBuf::new());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_and_a_server_keep_what_is_on_them() {
+        let keeper = |path: &str| Mounts::now().keeper_of(Path::new(path));
+        assert_eq!(keeper(r"C:\a"), keeper(r"\\?\c:\b"));
+        assert_ne!(keeper(r"C:\a"), keeper(r"D:\a"));
+        assert_eq!(keeper(r"\\server\a\x"), keeper(r"\\?\UNC\SERVER\b"));
+        assert_ne!(keeper(r"\\server\a"), keeper(r"\\other\a"));
     }
 
     #[test]

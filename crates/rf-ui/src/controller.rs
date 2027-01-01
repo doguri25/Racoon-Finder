@@ -102,6 +102,7 @@ use slint::{
 
 use crate::collections::{Collections, Loaded, collection_path};
 use crate::config_file::Saver;
+use crate::counting::desk::Desk;
 use crate::dialogs::{Modal, NameDialog};
 use crate::files::Files;
 use crate::format::folder_label;
@@ -943,13 +944,6 @@ fn menu_choice_shift(os: Os, live: bool, heard: bool) -> bool {
 /// change whether an undo may start, and so the button of the first row.
 fn redraws_history(event: &JobEvent) -> bool {
     !matches!(event, JobEvent::Progress { .. })
-}
-
-/// Rows that `set` gives to the window; none yet.
-fn rows_shown<T: Clone + 'static>(set: impl FnOnce(ModelRc<T>)) -> Rc<VecModel<T>> {
-    let rows = Rc::new(VecModel::default());
-    set(ModelRc::from(Rc::clone(&rows)));
-    rows
 }
 
 /// Gives the window the payloads of the drags it starts with: a drag only begins on a press whose
@@ -2522,6 +2516,8 @@ pub struct Controller {
     stickers: Rc<KeptStickers>,
     /// The disks that are being ejected: the state reads them too.
     ejects: Ejects,
+    /// What counts folders.
+    desk: Desk,
     /// The row of the sidebar that its menu opened for last.
     menu_row: RefCell<Option<SideRow>>,
     /// The id of the drag whose payload the window holds.
@@ -2660,6 +2656,8 @@ struct Shared {
     stickers: Rc<KeptStickers>,
     /// The disks that are being ejected.
     ejects: Ejects,
+    /// What counts folders, one thing at a time for each disk, whichever window asks.
+    desk: Desk,
     notifier: OsNotifier,
     tray: Rc<Tray>,
     request_stop: Rc<RefCell<Option<RequestStop>>>,
@@ -2718,6 +2716,7 @@ impl Shared {
             save_timer: Rc::new(slint::Timer::default()),
             save_failure_told: Rc::new(Cell::new(false)),
             ejects: Ejects::default(),
+            desk: Desk::new(files.readable()),
             notifier: OsNotifier::system(None),
             tray: Rc::new(Tray::new(Box::new(SlintTray::new(|command| {
                 windows::with_active(|c| c.tray_chosen(command));
@@ -2741,6 +2740,13 @@ impl fmt::Debug for Controller {
             .field("tickets", &self.tickets)
             .finish_non_exhaustive()
     }
+}
+
+/// A model without rows, which `show` has the window show from now on.
+fn shown_model<T: Clone + 'static>(show: impl FnOnce(ModelRc<T>)) -> Rc<VecModel<T>> {
+    let model = Rc::new(VecModel::default());
+    show(ModelRc::from(Rc::clone(&model)));
+    model
 }
 
 /// The models of the rows of the sidebar's two trees, which `window` shows from now on.
@@ -2801,8 +2807,6 @@ impl Controller {
     ) -> Controller {
         let panel = PanelPlace::new(Rc::clone(&shared.job_kept));
         window.take_models(&panel);
-        let open_with_apps = rows_shown(|rows| window.set_open_with_apps(rows));
-        let visit_rows = rows_shown(|rows| window.set_visit_entries(rows));
         set_first_drag_payloads(window);
         let icons = Iconer::new(shared.icons, shared.icon_source);
         let look = shared.settings.borrow().look();
@@ -2819,7 +2823,7 @@ impl Controller {
             shown_modal: RefCell::new(None),
             name_serial: Cell::new(0),
             dialog_serial: Cell::new(0),
-            visit_rows,
+            visit_rows: shown_model(|rows| window.set_visit_entries(rows)),
             visit_places: RefCell::new(Vec::new()),
             pick: PickModels::default(),
             tickets: RefCell::new(HashMap::new()),
@@ -2845,6 +2849,7 @@ impl Controller {
             collections: shared.collections,
             stickers: shared.stickers,
             ejects: shared.ejects,
+            desk: shared.desk,
             shown_drag: Cell::new(0),
             shown_links: Cell::new(LinkFacts::default()),
             spring: Spring::new(move |spot| {
@@ -2886,7 +2891,7 @@ impl Controller {
                 post(id, move |c| c.clipboard_done(done));
             }),
             clipboard_timer: slint::Timer::default(),
-            open_with_apps,
+            open_with_apps: shown_model(|apps| window.set_open_with_apps(apps)),
             log_dir: RefCell::new(shared.log_dir),
             notifier: shared.notifier,
             tray: shared.tray,
@@ -2912,6 +2917,7 @@ impl Controller {
             collections: Rc::clone(&self.collections),
             stickers: Rc::clone(&self.stickers),
             ejects: self.ejects.clone(),
+            desk: self.desk.clone(),
             notifier: self.notifier.clone(),
             tray: Rc::clone(&self.tray),
             request_stop: Rc::clone(&self.request_stop),

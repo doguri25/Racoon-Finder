@@ -14,31 +14,24 @@
 //! - how much the folders hold: every file and folder under them, counted as the listings go
 //!   ([`Tally`]), told every [`PROGRESS_GAP`](crate::hashing::PROGRESS_GAP) at most.
 //!
-//! The count enters only folders (`EntryKind::Dir`): a link, a Windows junction or a mounted
-//! volume on Windows (both reparse points) is counted as an item and never followed, so a link
-//! back to a parent cannot make it go round. It stays on the file system each folder it starts
-//! from is on, as `du -x` does: a folder that is another volume's (a drive or a network share
-//! mounted inside it, `/proc` under `/`) holds what is not this folder's to take room, and can
-//! be huge or never end; such folders are counted apart ([`Tally::elsewhere`]) and said so. A
-//! folder whose identity it has seen already (a bind mount of a parent) is not entered twice.
-//! A file with several names (hard links) counts once for each name, as in File Explorer and
-//! unlike `du`, which counts its blocks once. It looks at its [`CancelToken`] between the
-//! listings' batches (2,000 items at most), so 중지, the window's end and a newer request stop it
-//! at once, even in a folder of a million files.
+//! How it counts is told in [`counting`](crate::counting): links are not followed, and the folders that
+//! are another volume's are counted apart ([`Tally::elsewhere`]) and said so. It looks at its
+//! [`CancelToken`] between the listings' batches (2,000 items at most), so 중지, the window's end and a
+//! newer request stop it at once, even in a folder of a million files.
 //!
 //! A size is whole only when the count ended and read every folder: one that stopped, failed or
 //! met a folder it could not list says `이상` (at least) after it. A folder of the items that
 //! cannot be listed itself ([`MeasureNews::Unlisted`]), or the folder a pane shows that cannot
 //! be read, says why in place of its size, rather than show an empty folder.
 
-use std::collections::HashSet;
 use std::time::{Duration, Instant, SystemTime};
 
 use jiff::tz::TimeZone;
-use rf_core::{Attributes, Entry, EntryKind, ErrorKind, FileId, Tag, VPath, VolumeId};
+use rf_core::{Attributes, Entry, EntryKind, ErrorKind, Tag, VPath};
 use rf_platform::tags::tags_of;
 use rf_vfs::{CancelToken, Vfs};
 
+use crate::counting::{Walk, Watch};
 use crate::format::{format_time_in, kind_label, location_text, short_path};
 use crate::hashing::{Algorithm, HashFailure, same_digest};
 use crate::state::ClipboardFailure;
@@ -181,123 +174,59 @@ pub fn measure(
         }
         entries.push(entry);
     }
-    let mut count = Walk::new(gap, request.online);
+    let mut walk = Walk::new(request.online);
     for (index, (item, entry)) in request.items.iter().zip(&entries).enumerate() {
         if let Some(entry) = entry.as_ref().filter(|entry| entry.kind == EntryKind::Dir) {
-            count.start(index, item.path.clone(), entry);
+            walk.start(index, item.path.clone(), entry);
         }
     }
-    while let Some((dir, volume, item)) = count.pending.pop() {
-        if cancel.is_cancelled() {
-            return None;
-        }
-        let listed = match vfs.provider(&dir) {
-            Ok(provider) => provider.list(&dir, cancel, &mut |batch| {
-                count.take(&dir, volume, batch);
-                count.report(generation, tell);
-            }),
-            Err(error) => Err(error),
-        };
-        match listed {
-            Ok(()) => {}
-            Err(_) if cancel.is_cancelled() => return None,
-            // What it holds is not counted, and the window says so.
-            Err(error) => {
-                count.tally.unreadable += 1;
-                if let Some(item) = item {
-                    tell(MeasureNews::Unlisted {
-                        generation,
-                        item,
-                        kind: error.kind(),
-                    });
-                }
-            }
-        }
-        count.report(generation, tell);
-    }
-    Some(count.tally)
+    let mut news = News {
+        generation,
+        told: Instant::now(),
+        gap,
+        tell,
+    };
+    walk.go(vfs, cancel, &mut news)?;
+    Some(Tally::of(&walk))
 }
 
-/// A count under way: what it found, the folders it is still to list (each with the volume of
-/// the folder it started from, and the number of the item for an item's own folder), and the
-/// folders it has entered.
-struct Walk {
-    tally: Tally,
-    pending: Vec<(VPath, Option<VolumeId>, Option<usize>)>,
-    /// The folders entered, by identity (where the listing gives one): none twice.
-    entered: HashSet<(VolumeId, FileId)>,
+impl Tally {
+    fn of(walk: &Walk) -> Tally {
+        Tally {
+            files: walk.all.files,
+            folders: walk.all.folders,
+            bytes: walk.all.bytes,
+            unreadable: walk.all.unreadable,
+            elsewhere: walk.elsewhere,
+        }
+    }
+}
+
+/// Tells what a count under way finds.
+struct News<'a> {
+    generation: u64,
     /// When the count was last told, and how often it is.
     told: Instant,
     gap: Duration,
-    /// As the request says ([`MeasureRequest::online`]).
-    online: bool,
+    tell: &'a mut dyn FnMut(MeasureNews),
 }
 
-impl Walk {
-    fn new(gap: Duration, online: bool) -> Walk {
-        Walk {
-            tally: Tally::default(),
-            pending: Vec::new(),
-            entered: HashSet::new(),
-            told: Instant::now(),
-            gap,
-            online,
-        }
+impl Watch for News<'_> {
+    /// What it holds is not counted, and the window says so.
+    fn unlisted(&mut self, start: usize, kind: ErrorKind) {
+        (self.tell)(MeasureNews::Unlisted {
+            generation: self.generation,
+            item: start,
+            kind,
+        });
     }
 
-    /// The folder `entry` at `path`, item `item`, is to be listed.
-    fn start(&mut self, item: usize, path: VPath, entry: &Entry) {
-        if let Some(identity) = entry.identity()
-            && !self.entered.insert(identity)
-        {
-            return;
-        }
-        self.pending.push((path, entry.volume_id, Some(item)));
-    }
-
-    /// Counts `batch`, a part of the listing of `dir`, a folder on `volume`: its files, and its
-    /// folders, which are listed later, unless they are on another volume or entered already.
-    fn take(&mut self, dir: &VPath, volume: Option<VolumeId>, batch: Vec<Entry>) {
-        for entry in batch {
-            if entry.kind != EntryKind::Dir {
-                self.tally.files += 1;
-                if entry.kind == EntryKind::File {
-                    self.tally.bytes = self.tally.bytes.saturating_add(entry.size);
-                }
-                continue;
-            }
-            let elsewhere = matches!(
-                (volume, entry.volume_id),
-                (Some(from), Some(here)) if from != here
-            );
-            if elsewhere {
-                self.tally.elsewhere += 1;
-                continue;
-            }
-            if let Some(identity) = entry.identity()
-                && !self.entered.insert(identity)
-            {
-                // A folder seen already: a bind mount of a parent, or of another item.
-                continue;
-            }
-            self.tally.folders += 1;
-            if !self.online && entry.attributes.contains(Attributes::OFFLINE) {
-                self.tally.unreadable += 1;
-                continue;
-            }
-            if let Ok(path) = dir.join(&entry.name) {
-                self.pending.push((path, volume, None));
-            }
-        }
-    }
-
-    /// Tells the count so far, when `gap` has passed since it was last told.
-    fn report(&mut self, generation: u64, tell: &mut dyn FnMut(MeasureNews)) {
+    fn so_far(&mut self, walk: &Walk) {
         if self.told.elapsed() >= self.gap {
             self.told = Instant::now();
-            tell(MeasureNews::Counted {
-                generation,
-                tally: self.tally,
+            (self.tell)(MeasureNews::Counted {
+                generation: self.generation,
+                tally: Tally::of(walk),
             });
         }
     }
@@ -870,7 +799,7 @@ pub fn verdict(properties: &Properties, lines: &[HashLine]) -> Verdict {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use rf_core::{Cloud, Error, Scheme, TagColor};
+    use rf_core::{Cloud, Error, FileId, Scheme, TagColor, VolumeId};
     use rf_vfs::{
         Capabilities, DeleteMode, Deleted, DiskSpace, LinkTarget, Provider, ReadStream, RenameMode,
         WatchHandle, WatchSink, WriteMode, WriteStream,

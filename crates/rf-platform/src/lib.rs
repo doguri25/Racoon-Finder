@@ -1,6 +1,7 @@
 //! OS integration used by the VFS layer and the app; every FFI call in the workspace lives here.
 
 pub mod asked;
+pub mod asks;
 pub mod attrs;
 pub mod bounded;
 pub mod bundle;
@@ -48,6 +49,7 @@ pub mod watch;
 mod win_util;
 pub mod window;
 
+pub use asks::{asked_about, asks_before_reading};
 pub use attrs::{
     attributes_from_bsd_flags, attributes_from_windows, entry_attributes, is_dot_file,
 };
@@ -68,11 +70,11 @@ pub use links::{
     LinkKind, drop_kind, kinds_for, link_name, link_points_to, make_link, mount_point_buffer,
     remove_link, symlink_needs_privilege, symlink_needs_privilege_cached,
 };
-pub use medium::{Medium, medium_of};
+pub use medium::{Medium, is_local, medium_of};
 pub use meta::{
     copy_extras, mode_of, origin_mark, put_mode, put_origin_mark, set_attributes, set_times,
 };
-pub use mount::Mount;
+pub use mount::{Mount, Mounts};
 pub use natural::{NaturalKey, natural_cmp, portable_natural_cmp};
 pub use region::{Region, region};
 pub use running::hold_named_mutex;

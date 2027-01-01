@@ -31,6 +31,46 @@ pub fn medium_of(path: &Path) -> Medium {
     imp::medium_of(path)
 }
 
+/// Whether `path`, the native path, is on a disk of this machine: not on a server, nor on the file
+/// system of a program, which may have what it shows from anywhere. `false` too when the system does
+/// not say. It asks the system, which may take as long as the volume takes to answer.
+pub fn is_local(path: &Path) -> bool {
+    imp::is_local(path)
+}
+
+/// Whether a file system of this `kind`, mounted from `source`, is on a disk of this machine, or in its
+/// memory: by what Linux calls them (`/proc/self/mountinfo`).
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn is_of_this_machine(kind: &str, source: &str) -> bool {
+    /// Of a server, of the machine this one runs in, or of a program.
+    const OTHERS: [&str; 11] = [
+        "9p", "afs", "autofs", "ceph", "cifs", "fuse", "nfs", "nfs4", "smb3", "vboxsf", "virtiofs",
+    ];
+    /// Made up by the kernel: nothing in there takes any room, whatever its size is said to be.
+    const MADE_UP: [&str; 18] = [
+        "binfmt_misc",
+        "bpf",
+        "cgroup",
+        "cgroup2",
+        "configfs",
+        "debugfs",
+        "devpts",
+        "efivarfs",
+        "fusectl",
+        "mqueue",
+        "nsfs",
+        "proc",
+        "pstore",
+        "rpc_pipefs",
+        "securityfs",
+        "selinuxfs",
+        "sysfs",
+        "tracefs",
+    ];
+    !(OTHERS.contains(&kind) || MADE_UP.contains(&kind) || kind.starts_with("fuse."))
+        && crate::disk::server_of(source).is_none()
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     #![allow(unsafe_code, reason = "the kinds of what a dictionary holds")]
@@ -55,6 +95,12 @@ mod imp {
             Some("Rotational") => Medium::Spinning,
             _ => Medium::Unknown,
         }
+    }
+
+    /// The kernel keeps the flag for a file system that has what it holds from this machine.
+    pub(super) fn is_local(path: &Path) -> bool {
+        let local = libc::MNT_LOCAL.cast_unsigned();
+        rustix::fs::statfs(path).is_ok_and(|found| found.f_flags & local != 0)
     }
 
     /// The `Medium Type` of the disk that `device` is on.
@@ -86,6 +132,13 @@ mod imp {
             Some(source) if crate::disk::server_of(source).is_some() => Medium::Network,
             _ => Medium::Unknown,
         }
+    }
+
+    pub(super) fn is_local(path: &Path) -> bool {
+        crate::mount::kind_of(path).is_ok_and(|kind| {
+            // A part of a disk that has a number of its own (a subvolume of Btrfs) is in no line.
+            kind.is_none_or(|(kind, source)| super::is_of_this_machine(&kind, &source))
+        })
     }
 }
 
@@ -149,6 +202,11 @@ mod imp {
         }
     }
 
+    pub(super) fn is_local(path: &Path) -> bool {
+        let _quiet = Quiet::new();
+        matches!(keeper_of(path), Ok(Keeper::Volume { .. }))
+    }
+
     /// Whether the disk of `volume` says that a seek costs it something. Many a disk behind a USB
     /// bridge does not say.
     fn seeks(volume: &Path) -> io::Result<bool> {
@@ -198,6 +256,7 @@ mod tests {
         assert_eq!(medium_of(&path.join("a/b/c.txt")), medium);
         // No test runs on a folder of another machine.
         assert_ne!(medium, Medium::Network);
+        assert!(is_local(&path));
     }
 
     #[cfg(target_os = "linux")]
@@ -205,6 +264,34 @@ mod tests {
     fn memory_is_solid() {
         assert_eq!(medium_of(Path::new("/dev/shm")), Medium::Solid);
         assert_eq!(medium_of(Path::new("/proc")), Medium::Unknown);
+    }
+
+    #[test]
+    fn a_server_and_the_file_system_of_a_program_are_not_of_this_machine() {
+        for (kind, source, local) in [
+            ("ext4", "/dev/nvme0n1p2", true),
+            ("btrfs", "/dev/sda1", true),
+            ("zfs", "tank/home", true),
+            ("tmpfs", "tmpfs", true),
+            ("overlay", "overlay", true),
+            // A disk of Windows that a program reads, in the kernel's place.
+            ("fuseblk", "/dev/sdb1", true),
+            ("fuse.sshfs", "me@server:/home", false),
+            ("fuse.rclone", "cloud:", false),
+            ("fuse", "anything", false),
+            ("cifs", "//server/share", false),
+            ("nfs4", "server:/export", false),
+            ("9p", "shared", false),
+            ("ceph", "a,b:/", false),
+            // What the kernel makes up is on no disk, whatever size it has there.
+            ("proc", "proc", false),
+            ("sysfs", "sysfs", false),
+            ("cgroup2", "cgroup2", false),
+            // A volume of another machine may come there once it is looked at.
+            ("autofs", "systemd-1", false),
+        ] {
+            assert_eq!(is_of_this_machine(kind, source), local, "{kind} {source}");
+        }
     }
 
     #[test]
