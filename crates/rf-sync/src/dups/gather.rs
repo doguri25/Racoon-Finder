@@ -5,7 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::time::SystemTime;
 
-use rf_core::{Entry, EntryKind, ErrorKind, FileId, VPath, VolumeId};
+use rf_core::{BUNDLES, Entry, EntryKind, ErrorKind, FileId, VPath, VolumeId};
 use rf_vfs::sort::sort_by_name;
 use rf_vfs::{CancelToken, Medium, Provider};
 
@@ -19,25 +19,6 @@ const SOME: usize = 10;
 
 /// The folders that programs keep for themselves, and change as they like.
 const OF_A_PROGRAM: [&str; 3] = [".git", ".hg", ".svn"];
-
-/// What macOS shows as one item: the apps and their parts, and the libraries of pictures, music and
-/// films. They are the same on a disk that another system reads.
-const BUNDLES: [&str; 14] = [
-    "app",
-    "appex",
-    "aplibrary",
-    "bundle",
-    "fcpbundle",
-    "framework",
-    "imovielibrary",
-    "kext",
-    "musiclibrary",
-    "photolibrary",
-    "photoslibrary",
-    "plugin",
-    "tvlibrary",
-    "xpc",
-];
 
 fn is_of_a_program(name: &OsStr) -> bool {
     let is_one_of = |names: &[&str], it: &OsStr| names.iter().any(|n| it.eq_ignore_ascii_case(n));

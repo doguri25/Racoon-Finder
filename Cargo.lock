@@ -6733,6 +6733,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rf-index"
+version = "0.14.1"
+dependencies = [
+ "jiff",
+ "memchr",
+ "proptest",
+ "rf-core",
+ "rf-platform",
+ "rf-vfs",
+ "tempfile",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "rf-ipc"
 version = "0.14.1"
 dependencies = [

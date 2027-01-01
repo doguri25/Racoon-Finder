@@ -178,6 +178,12 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             ./target/release/examples/pace "$RUNNER_TEMP/pace-from" "$RUNNER_TEMP/pace-to" 0 3
           fi
+      # Counts and times of all the drives of the runner, and no name. The snapshots are deleted at the end.
+      - name: how long all drives take to walk, and the memory for their names
+        # A drive that hangs cannot take the job's time.
+        timeout-minutes: 15
+        shell: bash
+        run: cargo run --release --locked -p rf-index --example index -- --shelf "$RUNNER_TEMP/names"
 
   deny:
     if: ${{ !inputs.measure }}

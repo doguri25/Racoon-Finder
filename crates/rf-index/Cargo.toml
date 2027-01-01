@@ -1,0 +1,31 @@
+[package]
+name = "rf-index"
+description = "The names of the files of this computer, kept in memory: looking in them, what is asked for, and the snapshot on the disk."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The calendar alone, for `dm:thisweek`: which day it is the app tells, as it knows the time zone.
+jiff = { version = "0.2.38", default-features = false, features = ["std"] }
+memchr = "2.8.3"
+rf-core = { version = "0.14.1", path = "../rf-core" }
+rf-platform = { version = "0.14.1", path = "../rf-platform" }
+rf-vfs = { version = "0.14.1", path = "../rf-vfs" }
+# What tells a damaged snapshot, as in rf-jobs.
+xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
+
+[dev-dependencies]
+proptest = "1.11.0"
+tempfile = "3.27.0"
+
+# It has its own way to measure: what counts is a limit, and what is measured is the longest wait.
+[[bench]]
+name = "search"
+harness = false
