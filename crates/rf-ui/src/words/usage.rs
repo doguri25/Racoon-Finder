@@ -125,16 +125,24 @@ pub fn usage_note(usage: &Usage) -> String {
 /// How much of what is `used` of a drive was `found`. More is found where a file has several names, or is
 /// online only: both count with all they are large.
 fn of_drive(found: u64, used: u64) -> String {
-    // The larger of the two never reads as the smaller, and nothing that is missing as if it were not.
-    let (key, found, used) = if found > used {
-        let found = format_size_rounded(found, Rounding::Up);
-        let used = format_size_rounded(used, Rounding::Down);
-        ("usage-found-more", found, used)
+    let (mut found_text, mut used_text) = (format_size(found), format_size(used));
+    // The size stands above this too, and reads the same. But the larger of the two never reads as the
+    // smaller, and nothing that is missing as if it were not.
+    if found_text == used_text && found > used {
+        found_text = format_size_rounded(found, Rounding::Up);
+        used_text = format_size_rounded(used, Rounding::Down);
+    } else if found_text == used_text && found < used {
+        found_text = format_size_rounded(found, Rounding::Down);
+    }
+    let key = if found > used {
+        "usage-found-more"
     } else {
-        let found = format_size_rounded(found, Rounding::Down);
-        ("usage-found", found, format_size(used))
+        "usage-found"
     };
-    t(key, &[("found", found.into()), ("used", used.into())])
+    t(
+        key,
+        &[("found", found_text.into()), ("used", used_text.into())],
+    )
 }
 
 /// How large it is: `1.2 GB`, or `1.2 GB+` when not all of it was counted.

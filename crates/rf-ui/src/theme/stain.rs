@@ -45,14 +45,23 @@ pub fn stain_strength(tokens: &Tokens) -> f32 {
         (true, None) => 32,
         (true, Some(_)) => 20,
     };
-    let grounds = grounds(tokens);
+    strongest(
+        tokens.color.text,
+        &Label::ALL.map(label_color),
+        &grounds(tokens),
+        most,
+    )
+}
+
+/// How much of each of `colors` may lie over each of `grounds`, from 0 to 1, for `text` to be readable on
+/// all of it: `most` percent and no more.
+pub(super) fn strongest(text: Rgba, colors: &[Rgba], grounds: &[Rgba], most: u8) -> f32 {
     let share = |percent: u8| f32::from(percent) / 100.0;
     let reads = |percent: &u8| {
-        Label::ALL.into_iter().all(|label| {
-            let color = label_color(label);
+        colors.iter().all(|color| {
             let over = |ground: &Rgba| color.over(*ground, share(*percent));
             let mut grounds = grounds.iter();
-            grounds.all(|ground| contrast(tokens.color.text, over(ground)) >= READS)
+            grounds.all(|ground| contrast(text, over(ground)) >= READS)
         })
     };
     let strong = (0..=most).step_by(2).take_while(reads).last();

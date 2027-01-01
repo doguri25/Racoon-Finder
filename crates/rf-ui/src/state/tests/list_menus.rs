@@ -324,9 +324,16 @@ fn the_trash_and_this_pc_have_their_own_item_menus() {
         },
         WINDOWS,
     );
-    assert_eq!(titles(&pc), ["열기", "라벨과 태그"]);
-    assert_eq!(ids(&pc), ["open", ""]);
-    assert!(!pc[1].enabled, "a drive has none");
+    assert_eq!(titles(&pc), ["열기", "디스크 사용량 보기", "라벨과 태그"]);
+    assert_eq!(ids(&pc), ["open", "usage", ""]);
+    assert!(pc[1].enabled, "it is for one drive");
+    assert!(!pc[2].enabled, "a drive has none");
+    let some = ListMenuFacts {
+        place: 2,
+        one_item: false,
+        ..ListMenuFacts::default()
+    };
+    assert!(!row(&some, WINDOWS)[1].enabled);
     assert_eq!(pc[0].shortcut, "<open>");
 }
 
@@ -709,6 +716,7 @@ fn the_folder_s_menu_has_its_items_in_their_order_with_their_keys() {
             "새로 고침",
             "하위 폴더에서 찾기…",
             "중복 파일 찾기…",
+            "디스크 사용량 보기",
             "터미널에서 열기",
             SYSTEM_FILES,
             "-",
@@ -728,6 +736,7 @@ fn the_folder_s_menu_has_its_items_in_their_order_with_their_keys() {
             "refresh",
             "search",
             "folder-dups",
+            "folder-usage",
             "folder-terminal",
             "folder-system-files",
             "folder-properties",
@@ -745,6 +754,7 @@ fn the_folder_s_menu_has_its_items_in_their_order_with_their_keys() {
     // The folder's own, without the keys that act on the chosen items.
     assert_eq!(key("터미널에서 열기"), "");
     assert_eq!(key("중복 파일 찾기…"), "");
+    assert_eq!(key("디스크 사용량 보기"), "");
     assert_eq!(key(SYSTEM_FILES), "");
     assert_eq!(key("속성"), "");
     // Nothing to undo or to do again: off.

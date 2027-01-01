@@ -721,6 +721,7 @@ impl Maker<'_> {
                 .with_shortcut(key("compare-folders")),
             MenuItem::item("command:find-dups", (self.word)("command-dups"))
                 .with_shortcut(key("find-dups")),
+            MenuItem::item("command:folder-usage", (self.word)("command-usage")),
             // The windows (LAY-07): another beside this one, at its folders and layout, this
             // one closed, and the app ended with every window. Not `done`: the new window takes
             // the keys, and a closed one needs none.

@@ -243,7 +243,8 @@ pub struct Found {
     pub bytes: u64,
 }
 
-/// What is told of a count on the way: what was found, and the items right in the folder that are done.
+/// What is told of a count on the way: what was found, and the items right in the folder. The one that the
+/// count is in is among them with what was found in it: it may be most of a drive, and take most of the time.
 #[derive(Clone, Debug)]
 pub struct Growing {
     pub found: Found,
@@ -307,8 +308,16 @@ struct Grower {
     /// The folder whose files were told of last, and how deep it is: a list comes in one piece.
     last: Option<(VPath, u16)>,
     found: Found,
-    /// What is right in the folder that is counted.
+    /// What is right in the folder that is counted, as far as it is done.
     top: Largest,
+    /// The folder of those that the count is in.
+    inside: Option<Inside>,
+}
+
+/// A folder right in the one that is counted, and what was found in it so far.
+struct Inside {
+    name: OsString,
+    found: Found,
 }
 
 /// What the files and folders in a folder that is not done come to.
@@ -333,6 +342,7 @@ impl Grower {
             last: None,
             found: Found::default(),
             top: Largest::default(),
+            inside: None,
         }
     }
 
@@ -367,6 +377,10 @@ impl Grower {
         self.open(depth).weights.add(Hue::of_entry(entry), bytes);
         if depth == 0 {
             self.top.add(bytes, || Row::file(entry));
+        } else {
+            let found = &mut self.inside(folder).found;
+            found.files += 1;
+            found.bytes = found.bytes.saturating_add(bytes);
         }
     }
 
@@ -392,6 +406,9 @@ impl Grower {
         }
         if depth == 1 {
             self.top.add(sum.bytes, || Row::folder(name, &node, None));
+            self.inside = None;
+        } else if depth > 1 {
+            self.inside(path).found.folders += 1;
         }
         if depth <= self.deepest {
             let name = if depth == 0 { OsStr::new("") } else { name };
@@ -429,15 +446,40 @@ impl Grower {
         &mut self.open[last]
     }
 
+    /// The folder right in the one that is counted that `folder` is, or is in.
+    fn inside(&mut self, folder: &VPath) -> &mut Inside {
+        let start = self.start;
+        self.inside.get_or_insert_with(|| {
+            let path = folder.as_local();
+            let name = path.and_then(|path| path.components().nth(start));
+            Inside {
+                name: name.map_or_else(OsString::new, |name| name.as_os_str().to_owned()),
+                found: Found::default(),
+            }
+        })
+    }
+
     fn depth(&self, folder: &VPath) -> u16 {
         let depth = names_in(folder).saturating_sub(self.start);
         u16::try_from(depth).unwrap_or(u16::MAX)
     }
 
     fn so_far(&self) -> Growing {
+        let mut top = self.top.clone();
+        if let Some(Inside { name, found }) = self.inside.as_ref().filter(|it| it.found.bytes > 0) {
+            let mut node = Node::UNKNOWN;
+            node.sum.bytes = found.bytes;
+            node.sum.files = found.files;
+            node.sum.folders = found.folders;
+            let mut weights = Weights::default();
+            let open = self.open.iter().filter(|open| open.depth > 0);
+            open.for_each(|open| weights.add_all(&open.weights));
+            node.hue = weights.heaviest().unwrap_or(Hue::Folder);
+            top.add(found.bytes, || Row::folder(name, &node, None));
+        }
         Growing {
             found: self.found,
-            items: self.top.clone().finish(),
+            items: top.finish(),
         }
     }
 }

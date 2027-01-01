@@ -116,8 +116,9 @@ enum RowIs {
     Collection,
     /// A label or a tag.
     Worn,
-    /// A folder, or a drive, which can be ejected or not.
+    /// A folder, or a `drive`, which can be ejected or not.
     Folder {
+        drive: bool,
         ejects: bool,
     },
 }
@@ -617,9 +618,9 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
             RowIs::Trash => (word("trash-menu-name"), trash_menu(&word, &key)),
             RowIs::Collection => (word("collection-menu-name"), collection_menu(&word, &key)),
             RowIs::Worn => (word("worn-menu-name"), worn_menu(&word, &key)),
-            RowIs::Folder { ejects } => (
+            RowIs::Folder { drive, ejects } => (
                 word("sidebar-folder-menu-name"),
-                row_add_menu(ejects, &word),
+                row_add_menu(drive, ejects, &word),
             ),
         },
     }
@@ -697,7 +698,10 @@ fn row_is(window: &MainWindow, tree: i32, row: i32) -> RowIs {
     } else if row.worn != 0 {
         RowIs::Worn
     } else {
-        RowIs::Folder { ejects: row.ejects }
+        RowIs::Folder {
+            drive: row.is_drive,
+            ejects: row.ejects,
+        }
     }
 }
 

@@ -129,6 +129,12 @@ export global Theme {
     // How much of `panel` lies under it, in a dark theme of light (Rust's `theme::stain_veil`).
     in property <float> stain-veil: 0;
     in property <bool> stain-fades: false;
+
+    // The colors of the kinds in the window of 디스크 사용량, in the order of Rust's `Hue::ALL`, and how much of
+    // them a tile has for the text on it to be readable (Rust's `theme::kind_colors` and
+    // `theme::kind_strength`); 0 in a theme with marks.
+    in property <[color]> kinds;
+    in property <float> kind-strength: 0.28;
     public pure function label-color(label: int) -> color {
         return label == 1 ? self.tag-red : label == 2 ? self.tag-orange : label == 3 ? self.tag-yellow : label == 4 ? self.tag-green : label == 5 ? self.tag-blue : label == 6 ? self.tag-purple : self.tag-gray;
     }

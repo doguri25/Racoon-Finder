@@ -121,10 +121,18 @@ fn the_trash_s_menu_opens_and_empties_it() {
 /// A drive that the user takes away has 꺼내기 below what every folder row has (MACX-04).
 #[test]
 fn a_drive_that_is_taken_away_can_be_ejected() {
-    assert_eq!(ids(&row_add_menu(false, &ko)), ["add-this"]);
-    let items = row_add_menu(true, &ko);
-    assert_eq!(ids(&items), ["add-this", "eject"]);
-    assert_eq!(titles(&items)[1..], ["-", "꺼내기"]);
+    assert_eq!(ids(&row_add_menu(false, false, &ko)), ["add-this"]);
+    let items = row_add_menu(true, true, &ko);
+    assert_eq!(ids(&items), ["add-this", "usage", "eject"]);
+    assert_eq!(titles(&items)[3..], ["-", "꺼내기"]);
+}
+
+/// What takes the room of a drive is asked of the drive.
+#[test]
+fn a_drive_shows_what_takes_its_room() {
+    let items = row_add_menu(true, false, &ko);
+    assert_eq!(ids(&items), ["add-this", "usage"]);
+    assert_eq!(titles(&items)[1..], ["-", "디스크 사용량 보기"]);
 }
 
 /// The sidebar's menus take the words of the window's language (I18N-01): in English, as the
@@ -158,7 +166,7 @@ fn the_sidebar_s_menus_speak_the_english_window_s_words() {
         ["Add Current Folder to Favorites", "New Collection…"]
     );
     assert_eq!(
-        titles(&row_add_menu(false, &en)),
+        titles(&row_add_menu(false, false, &en)),
         ["Add This Folder to Favorites"]
     );
     let bin = if cfg!(windows) {
@@ -191,7 +199,7 @@ fn the_empty_part_and_a_folder_row_add_a_favorite() {
     let blank = favorites_blank_menu(&ko);
     assert_eq!(titles(&blank), ["현재 폴더를 즐겨찾기에 추가", "새 모음…"]);
     assert_eq!(ids(&blank), ["add-current", "new-collection"]);
-    let row = row_add_menu(false, &ko);
+    let row = row_add_menu(false, false, &ko);
     assert_eq!(titles(&row), ["이 폴더를 즐겨찾기에 추가"]);
     assert_eq!(ids(&row), ["add-this"]);
     for items in [&blank, &row] {

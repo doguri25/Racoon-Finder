@@ -38,11 +38,13 @@ use rf_ui::{
     PatternView, PdfArea, PdfHeadingView, PdfPageView, PdfPicture, PdfSmallView, PdfWindow,
     PhotoAct, PhotoFact, PhotoWindow, PickTarget, PickView, Playback, PlayerView, PreflightView,
     PreviewKind, PreviewLine, PreviewView, PropertiesView, RecentRowView, RecoveryView, SearchView,
-    StatusFit, TagChipView, TagsView, TextLineView, TextWindow, Theme, VisitEntry,
+    StatusFit, TagChipView, TagsView, TextLineView, TextWindow, Theme, UsageKeys, UsageKind,
+    UsageRow, UsageTile, UsageWindow, VisitEntry,
 };
 use rf_vfs::VisibilityFilter;
 use slint::language::DragAction;
-use slint::platform::{Key, WindowEvent};
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{Key, Platform, WindowAdapter, WindowEvent};
 use slint::{Color, ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc, SharedString};
 
 /// A shown main window at the default size, on the testing backend.
@@ -20595,4 +20597,516 @@ fn the_window_that_finds_duplicates_fits_where_it_is_smallest() {
     window.window().set_size(LogicalSize::new(1100.0, 720.0));
     settle();
     assert!(window.get_roomy());
+}
+
+/// A tile of the picture of 디스크 사용량, at a place of it.
+fn usage_tile(line: i32, name: &str, (x, y, width, height): (f32, f32, f32, f32)) -> UsageTile {
+    UsageTile {
+        line,
+        x,
+        y,
+        width,
+        height,
+        name: name.into(),
+        icon: "folder".into(),
+        size: "1.2 GB".into(),
+        share: "40%".into(),
+        kind: 2,
+        kind_name: "동영상".into(),
+        folder: line == 0,
+        tip: format!("{name} 1.2 GB").into(),
+    }
+}
+
+/// The window of 디스크 사용량, `size` wide and high, with a folder of a folder, a file and what is left; and
+/// what it asks for.
+fn usage_window(size: (f32, f32)) -> (UsageWindow, Calls) {
+    i_slint_backend_testing::init_no_event_loop();
+    filled_usage_window(size)
+}
+
+/// That window on the platform that is there.
+fn filled_usage_window(size: (f32, f32)) -> (UsageWindow, Calls) {
+    let window = ui_bridge::new_usage_window().expect("UsageWindow builds");
+    ui_bridge::follow_theme(&window);
+    window.window().set_size(LogicalSize::new(size.0, size.1));
+    window.set_way(ModelRc::from(
+        ["disk", "home", "영상"].map(SharedString::from),
+    ));
+    let row = |name: &str, folder| UsageRow {
+        name: name.into(),
+        icon: "folder".into(),
+        size: "1.2 GB".into(),
+        share: "40%".into(),
+        part: 0.4,
+        kind: 2,
+        kind_name: "동영상".into(),
+        folder,
+        spoken: format!("{name}, 1.2 GB").into(),
+        ..UsageRow::default()
+    };
+    window.set_rows(ModelRc::from([
+        row("여행", true),
+        row("바다.mp4", false),
+        UsageRow {
+            rest: true,
+            name: "그 밖 3개".into(),
+            size: "2 KB".into(),
+            spoken: "그 밖 3개".into(),
+            ..UsageRow::default()
+        },
+    ]));
+    window.set_tiles(ModelRc::from([
+        usage_tile(0, "여행", (0.0, 0.0, 200.0, 200.0)),
+        usage_tile(1, "바다.mp4", (200.0, 0.0, 100.0, 200.0)),
+        usage_tile(-1, "그 밖 3개", (0.0, 200.0, 40.0, 20.0)),
+    ]));
+    window.set_legend(ModelRc::from([UsageKind {
+        kind: 2,
+        name: "동영상".into(),
+    }]));
+    window.set_current(0);
+    window.set_can_up(true);
+    window.set_sum("3 GB · 파일 1,234개, 폴더 56개".into());
+    window.set_show_title("패널에서 보기".into());
+    window.set_keys(UsageKeys {
+        up: "Alt+↑".into(),
+        again: "F5".into(),
+        show: "Ctrl+Enter".into(),
+    });
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_act(move |what| record.note(format!("{what:?}")));
+    let record = calls.clone();
+    window.on_way_chosen(move |which| record.note(format!("way {which}")));
+    let record = calls.clone();
+    window.on_key(move |text, _, _, _, _| {
+        record.note(format!("key {text:?}"));
+        true
+    });
+    let record = calls.clone();
+    window.on_tile_pressed(move |line| record.note(format!("tile {line}")));
+    let record = calls.clone();
+    window.on_row_pressed(move |line| record.note(format!("row {line}")));
+    let record = calls.clone();
+    window.on_row_opened(move |line| record.note(format!("opened {line}")));
+    let record = calls.clone();
+    window.on_menu_asked(move |line, _, _| record.note(format!("menu {line}")));
+    let record = calls.clone();
+    window.on_room_changed(move || record.note("room"));
+    window.show().expect("the window shows");
+    settle();
+    calls.take();
+    (window, calls)
+}
+
+/// Draws its window into memory, as the app does where there is no graphics card. The platform of the other
+/// tests knows where everything is, and nothing of its colors.
+struct InMemory(Rc<MinimalSoftwareWindow>);
+
+impl Platform for InMemory {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(Rc::clone(&self.0) as Rc<dyn WindowAdapter>)
+    }
+
+    /// The time that the tests let pass.
+    fn duration_since_start(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(i_slint_core::animations::current_tick().0)
+    }
+}
+
+/// How strong the colors of the kinds may be is worked out for the panel, and for what is under the pointer
+/// over that (`theme::kinds`): the tiles have these grounds, and not the window behind them, in a theme too
+/// where the color under the pointer is seen through.
+#[test]
+fn a_tile_keeps_its_ground_under_the_pointer() {
+    const SIZE: (u16, u16) = (1100, 720);
+    let drawn = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let platform = Box::new(InMemory(Rc::clone(&drawn)));
+    slint::platform::set_platform(platform).expect("a thread of its own");
+    let (window, _calls) = filled_usage_window((SIZE.0.into(), SIZE.1.into()));
+    // The one for the rest has neither the color of a kind nor, as small as it is, a text.
+    let (x, y) = middle(&shown_tiles(&window)[2]);
+    let position = LogicalPosition::new(x, y);
+    let color = || {
+        settle();
+        let (width, height) = (usize::from(SIZE.0), usize::from(SIZE.1));
+        let mut pixels = vec![slint::Rgb8Pixel::default(); width * height];
+        drawn.request_redraw();
+        let is_drawn = drawn.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, width);
+        });
+        assert!(is_drawn);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a place in the window"
+        )]
+        let at = pixels[y as usize * width + x as usize];
+        [at.r, at.g, at.b]
+    };
+    for theme in [
+        theme::Builtin::Dark,
+        theme::Builtin::Dawn,
+        theme::Builtin::Aurora,
+    ] {
+        let tokens = theme.tokens();
+        ui_bridge::show_theme(&window, &tokens);
+        let is_near = |seen: [u8; 3], should: theme::Rgba| {
+            let should = [should.red, should.green, should.blue];
+            let mut both = seen.iter().zip(should);
+            both.all(|(one, other)| one.abs_diff(other) <= 2)
+        };
+        let (panel, raised) = (tokens.color.panel, tokens.color.raised);
+        window.window().dispatch_event(WindowEvent::PointerExited);
+        let seen = color();
+        assert!(is_near(seen, panel), "{theme:?}: {seen:?}");
+        let own = window.window();
+        own.dispatch_event(WindowEvent::PointerMoved { position });
+        let seen = color();
+        let over = raised.over(panel, f32::from(raised.alpha) / 255.0);
+        assert!(is_near(seen, over), "{theme:?}: {seen:?}, not {over:?}");
+    }
+}
+
+/// The tiles of the picture, as they show.
+fn shown_tiles(window: &UsageWindow) -> Vec<ElementHandle> {
+    window
+        .root_element()
+        .query_descendants()
+        .match_inherits("TileView")
+        .find_all()
+}
+
+/// A click at `at`, and what was asked for then.
+fn click_in_usage(
+    window: &UsageWindow,
+    calls: &Calls,
+    (x, y): (f32, f32),
+    button: slint::platform::PointerEventButton,
+) -> Vec<String> {
+    let own = window.window();
+    let position = LogicalPosition::new(x, y);
+    own.dispatch_event(WindowEvent::PointerMoved { position });
+    own.dispatch_event(WindowEvent::PointerPressed { position, button });
+    own.dispatch_event(WindowEvent::PointerReleased { position, button });
+    settle();
+    calls.take()
+}
+
+fn pass(milliseconds: u64) {
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(milliseconds));
+    settle();
+}
+
+#[test]
+fn the_pointer_goes_into_the_tiles_of_what_takes_the_room() {
+    let (window, calls) = usage_window((1100.0, 720.0));
+    let left = slint::platform::PointerEventButton::Left;
+    let right = slint::platform::PointerEventButton::Right;
+    let click = |at, button| click_in_usage(&window, &calls, at, button);
+    let tiles: Vec<_> = shown_tiles(&window).iter().map(middle).collect();
+    assert_eq!(click(tiles[0], left), ["tile 0"]);
+    assert_eq!(click(tiles[1], left), ["tile 1"]);
+    assert_eq!(click(tiles[1], right), ["menu 1"]);
+    // What has no tile of its own cannot be entered, nor chosen.
+    assert_eq!(click(tiles[2], left), Vec::<String>::new());
+    assert_eq!(click(tiles[2], right), Vec::<String>::new());
+    // The second click of two was meant for the folder that is not there any more.
+    window.invoke_come(0.0, 0.0, 200.0, 200.0, false);
+    assert_eq!(click(tiles[0], left), Vec::<String>::new());
+    pass(450);
+    assert_eq!(click(tiles[0], left), ["tile 0"]);
+
+    let row = |label: &str| {
+        let rows = labelled_in(&window, label, AccessibleRole::ListItem);
+        let own = rows.iter().find(|row| row.size().width > 1.0);
+        middle(own.expect("the row"))
+    };
+    assert_eq!(click(row("바다.mp4, 1.2 GB"), left), ["row 1"]);
+    assert_eq!(
+        click(row("바다.mp4, 1.2 GB"), left),
+        ["row 1", "opened 1"],
+        "a double click"
+    );
+    assert_eq!(click(row("여행, 1.2 GB"), right), ["menu 0"]);
+    assert_eq!(click(row("그 밖 3개"), left), Vec::<String>::new());
+    let crumb = &labelled_in(&window, "home", AccessibleRole::Button)[0];
+    assert_eq!(click(middle(crumb), left), ["way 1"]);
+    // The one that shows leads nowhere.
+    let last = &labelled_in(&window, "영상", AccessibleRole::Button)[0];
+    assert_eq!(last.accessible_enabled(), Some(false));
+    assert_eq!(click(middle(last), left), Vec::<String>::new());
+}
+
+/// The picture grows out of the tile that was entered, and nothing moves for who does not want it to.
+#[test]
+fn the_tiles_move_only_when_they_may() {
+    let (window, _calls) = usage_window((1100.0, 720.0));
+    let places = || {
+        let tiles = shown_tiles(&window);
+        let place = |tile: &ElementHandle| {
+            let (at, size) = (tile.absolute_position(), tile.size());
+            [at.x, at.y, size.width, size.height]
+        };
+        tiles.iter().map(place).collect::<Vec<_>>()
+    };
+    let still = places();
+    window.invoke_come(300.0, 300.0, 60.0, 60.0, false);
+    assert_eq!(places(), still);
+    window.invoke_come(300.0, 300.0, 60.0, 60.0, true);
+    let moving = places();
+    assert!(moving[0][2] < still[0][2] && moving[0][0] > still[0][0]);
+    pass(300);
+    assert_eq!(places(), still);
+}
+
+/// A tile says what it has room for, and all of it under the pointer.
+#[test]
+fn a_tile_without_room_has_no_name() {
+    let (window, _calls) = usage_window((1100.0, 720.0));
+    let says = |width: f32, height: f32| {
+        let tile = usage_tile(1, "바다.mp4", (0.0, 0.0, width, height));
+        window.set_tiles(ModelRc::from([tile]));
+        settle();
+        let tile = shown_tiles(&window).remove(0);
+        let parts = tile.query_descendants().find_all();
+        let has = |id: &str| {
+            let is_it = |part: &ElementHandle| part.id().is_some_and(|it| it == id);
+            parts.iter().any(is_it)
+        };
+        ["name-text", "size-text", "kind-text"].map(|id| has(&format!("TileView::{id}")))
+    };
+    assert_eq!(says(55.0, 200.0), [false, false, false]);
+    assert_eq!(says(200.0, 33.0), [false, false, false]);
+    assert_eq!(says(60.0, 36.0), [true, false, false]);
+    assert_eq!(says(90.0, 90.0), [true, true, false]);
+    assert_eq!(says(240.0, 200.0), [true, true, true]);
+    window.set_font_scale(130);
+    assert_eq!(says(200.0, 34.0), [true, false, false]);
+}
+
+#[test]
+fn the_keys_go_round_the_window_of_what_takes_the_room() {
+    let (window, calls) = usage_window((1100.0, 720.0));
+    let press = |key: Key| {
+        let text = SharedString::from(special(key));
+        let own = window.window();
+        own.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        own.dispatch_event(WindowEvent::KeyReleased { text });
+        settle();
+        calls.take()
+    };
+    let said = || {
+        let found = ElementHandle::find_by_element_id(&window, "UsageWindow::keys-of-window");
+        let keys = found.into_iter().next().expect("what has the keys");
+        keys.accessible_label().unwrap_or_default().to_string()
+    };
+    // The list has them first, and Rust knows its keys.
+    assert_eq!(said(), "여행, 1.2 GB");
+    assert!(press(Key::Return)[0].starts_with("key"));
+    press(Key::Tab);
+    assert_eq!(said(), "home", "the folder above is the nearest");
+    press(Key::LeftArrow);
+    assert_eq!(press(Key::Return), ["way 0"]);
+    press(Key::RightArrow);
+    assert_eq!(press(Key::Space), ["way 1"]);
+    press(Key::Tab);
+    assert_eq!(
+        (said(), press(Key::Return)),
+        ("다시 계산".to_owned(), vec!["Again".to_owned()])
+    );
+    window.set_busy(true);
+    assert_eq!(
+        (said(), press(Key::Return)),
+        ("중지".to_owned(), vec!["Stop".to_owned()])
+    );
+    window.set_busy(false);
+    press(Key::Tab);
+    assert_eq!(
+        (said(), press(Key::Return)),
+        ("패널에서 보기".to_owned(), vec!["Show".to_owned()])
+    );
+    // An arrow leads to the list, whose key it is.
+    assert!(press(Key::DownArrow)[0].starts_with("key"));
+    assert_eq!(said(), "여행, 1.2 GB");
+    // Where nothing is above, that place is passed over.
+    window.set_way(ModelRc::from([SharedString::from("disk")]));
+    press(Key::Tab);
+    assert_eq!(said(), "다시 계산");
+    // The menu of a line has the one thing that can be done with it.
+    window.invoke_focus_list();
+    window.invoke_show_menu(200.0, 200.0);
+    settle();
+    assert_eq!(press(Key::Return), ["Show"]);
+    assert!(press(Key::DownArrow)[0].starts_with("key"), "it closed");
+}
+
+/// The list says all that the picture shows: a screen reader reads it once.
+#[test]
+fn a_screen_reader_reads_the_list_and_not_the_tiles() {
+    let (window, calls) = usage_window((1100.0, 720.0));
+    for tile in shown_tiles(&window) {
+        let parts = tile.query_descendants().find_all();
+        let read = |part: &ElementHandle| part.accessible_role() != Some(AccessibleRole::None);
+        assert!(!read(&tile) && !parts.iter().any(read));
+    }
+    let rows = labelled_in(&window, "바다.mp4, 1.2 GB", AccessibleRole::ListItem);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].accessible_item_selected(), Some(false));
+    rows[0].invoke_accessible_default_action();
+    assert_eq!(calls.take(), ["opened 1"]);
+    for (label, asks) in [
+        ("home", "way 1"),
+        ("다시 계산", "Again"),
+        ("패널에서 보기", "Show"),
+    ] {
+        let found = labelled_in(&window, label, AccessibleRole::Button);
+        assert_eq!(found.len(), 1, "{label}");
+        found[0].invoke_accessible_default_action();
+        assert_eq!(calls.take(), [asks]);
+    }
+    // No color says what nothing else says: the list has the kinds in words, and the legend the colors.
+    assert_eq!(
+        labelled_in(&window, "동영상", AccessibleRole::Text).len(),
+        1
+    );
+}
+
+/// In the smallest window, with the largest text, in both languages, the buttons are whole, and the picture
+/// and the list both have room.
+#[test]
+fn the_line_of_the_rest_comes_with_the_one_before_it() {
+    let (window, _calls) = usage_window((1100.0, 720.0));
+    let row = |number: usize| UsageRow {
+        rest: number == 40,
+        name: format!("{number}").into(),
+        spoken: format!("line {number}").into(),
+        ..UsageRow::default()
+    };
+    window.set_rows(ModelRc::from(
+        (0..=40).map(row).collect::<Vec<_>>().as_slice(),
+    ));
+    settle();
+    let mut list = ElementHandle::find_by_element_id(&window, "UsageWindow::lines");
+    let list = list.next().expect("the list");
+    let end = list.absolute_position().y + list.size().height;
+    let foot = |line: &str| {
+        let found = labelled_in(&window, line, AccessibleRole::ListItem);
+        let row = found.first().expect("it is made when it is in sight");
+        row.absolute_position().y + row.size().height
+    };
+    window.invoke_show_line(39);
+    settle();
+    assert!((foot("line 40") - end).abs() < 1.0, "{end}");
+    window.invoke_show_line(0);
+    settle();
+    window.invoke_show_line(20);
+    settle();
+    assert!((foot("line 20") - end).abs() < 1.0, "{end}");
+}
+
+#[test]
+fn the_window_of_what_takes_the_room_fits_where_it_is_smallest() {
+    let (window, _calls) = usage_window((760.0, 520.0));
+    let long = "아주 긴 이름을 가진 폴더가 여러 겹으로 들어 있는 곳";
+    window.set_way(ModelRc::from([long; 9].map(SharedString::from)));
+    window.set_ended("세기를 중지했습니다. 그때까지 찾은 것만 보입니다.".into());
+    for (lang, scale) in [
+        (Lang::Ko, 100),
+        (Lang::En, 100),
+        (Lang::Ko, 130),
+        (Lang::En, 130),
+    ] {
+        ui_bridge::speak_in(&window, &Localizer::new(lang));
+        let korean = lang == Lang::Ko;
+        window.set_show_title(
+            if korean {
+                "패널에서 보기"
+            } else {
+                "Show in Pane"
+            }
+            .into(),
+        );
+        window.set_note(
+            if korean {
+                "사용 중 412 GB 가운데 380 GB를 찾았습니다 · 읽지 못한 폴더 1,234개 · \
+                 아직 내려받지 않아 뺀 폴더 12개 · 다른 드라이브라서 뺀 폴더 3개"
+            } else {
+                "Found 380 GB of the 412 GB in use · 1,234 folders couldn't be read · \
+                 12 folders not downloaded yet were left out · 3 folders on other drives were left out"
+            }
+            .into(),
+        );
+        window.set_font_scale(scale);
+        let kinds = if korean {
+            [
+                "폴더",
+                "그림",
+                "동영상",
+                "소리",
+                "문서",
+                "코드",
+                "압축 파일",
+                "그 밖의 파일",
+            ]
+        } else {
+            [
+                "Folders",
+                "Pictures",
+                "Videos",
+                "Sound",
+                "Documents",
+                "Code",
+                "Archives",
+                "Other files",
+            ]
+        };
+        let entries = (0..).zip(kinds).map(|(kind, name)| UsageKind {
+            kind,
+            name: name.into(),
+        });
+        window.set_legend(ModelRc::from(entries.collect::<Vec<_>>().as_slice()));
+        let names = if korean {
+            ["다시 계산", "중지"]
+        } else {
+            ["Count Again", "Stop"]
+        };
+        for (busy, changed) in [(false, false), (false, true), (true, false)] {
+            window.set_busy(busy);
+            window.set_changed_since(changed);
+            let whole = |width: f32| {
+                window.window().set_size(LogicalSize::new(width, 520.0));
+                settle();
+                let show = window.get_show_title();
+                let labels = [names[usize::from(busy)], show.as_str()];
+                labels.map(|label| {
+                    let found = labelled_in(&window, label, AccessibleRole::Button);
+                    assert_eq!(found.len(), 1, "{label} in {lang:?}");
+                    let (at, size) = (found[0].absolute_position(), found[0].size());
+                    assert!(at.x >= 0.0 && at.x + size.width <= width, "{label} {at:?}");
+                    assert!(at.y + size.height <= 520.0, "{label} {at:?}");
+                    size.width
+                })
+            };
+            let wanted = whole(2000.0);
+            assert!(wanted.iter().all(|width| *width < 260.0), "{wanted:?}");
+            for (width, wanted) in whole(760.0).into_iter().zip(wanted) {
+                assert!(
+                    width + 0.5 >= wanted,
+                    "{lang:?} at {scale} %: {width} of {wanted}"
+                );
+            }
+        }
+        let (width, height) = (window.get_picture_width(), window.get_picture_height());
+        assert!(
+            width >= 340.0 && height >= 190.0 && window.get_page() >= 3,
+            "{width} {height} {} in {lang:?} at {scale} %",
+            window.get_page()
+        );
+        // All that the colors mean is to be read.
+        let last = labelled_in(&window, kinds[7], AccessibleRole::Text);
+        let end = |text: &ElementHandle| text.absolute_position().x + text.size().width;
+        assert!(last.iter().map(end).all(|end| end <= 745.0), "{lang:?}");
+    }
 }

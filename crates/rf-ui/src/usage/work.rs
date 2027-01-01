@@ -17,6 +17,8 @@ use crate::counting::desk::Desk;
 pub struct Errand {
     pub number: u64,
     pub(super) task: Task,
+    /// Where the folder that the window is for is without links, as far as that is known.
+    pub(super) real: Option<VPath>,
 }
 
 #[derive(Debug)]
@@ -42,6 +44,9 @@ pub(super) enum Task {
 /// What the worker tells.
 #[derive(Debug)]
 pub enum Answer {
+    /// The folder that is counted has this path too, without the links in the one it was asked for by: that
+    /// is what tells its disk. Told once, before anything is read, and only where the two differ.
+    At(VPath),
     /// It goes on. `used` is what is known of the drive.
     SoFar { growing: Growing, used: Option<u64> },
     /// It is done. Each of the folders is in the one before it.
@@ -52,6 +57,22 @@ pub enum Answer {
 }
 
 impl Errand {
+    /// The folder it reads, and what is in that.
+    pub fn folder(&self) -> &VPath {
+        match &self.task {
+            Task::Count { folder, .. } | Task::Look { folder, .. } => folder,
+        }
+    }
+
+    /// The folder it reads by the name it was asked for by, and then where the links in that lead to, as far
+    /// as it is known: of a folder in the one that was counted, where that one is, which is on the same disk.
+    pub fn names(&self) -> Vec<VPath> {
+        std::iter::once(self.folder())
+            .chain(&self.real)
+            .cloned()
+            .collect()
+    }
+
     /// Does it, and gives what comes of it; `None` once `cancel` stopped it. Meanwhile it tells `tell` how
     /// far it is, no more often than every `gap`.
     ///
@@ -88,6 +109,11 @@ impl Errand {
                 used: None,
             },
             Task::Count { folder, drive, way } => {
+                let place = vfs.provider(&folder).ok();
+                let place = place.and_then(|provider| provider.resolved(&folder));
+                if let Some(place) = place.filter(|place| *place != folder) {
+                    tell(number, Answer::At(place));
+                }
                 let used = drive.then(|| used(vfs, &folder)).flatten();
                 // Nothing else is counted there by itself meanwhile: it would only make both slower.
                 let held = desk.hold(&real(vfs, &folder));

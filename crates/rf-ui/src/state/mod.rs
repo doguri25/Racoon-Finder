@@ -63,6 +63,7 @@ use crate::settings::{
 };
 use crate::stickers::Stickers;
 use crate::tree::{NodeId, Tree};
+use crate::usage::Subject;
 use crate::words;
 
 mod address;
@@ -188,6 +189,7 @@ pub use trash::{TRASH_COMMANDS, changes_trash, computer_entries, place_capabilit
 pub use tray::TrayCommand;
 pub use undo_list::{HistoryLine, HistoryView};
 pub use update::UpdateWork;
+pub use usage::USAGE_COMMAND;
 pub use view::{
     Chosen, Column, DEFAULT_THUMB_SIZE, FolderView, GridShape, KeyMove, MAX_COLUMN_WIDTH,
     MAX_FOLDER_URI, MAX_FOLDER_VIEWS, MAX_THUMB_SIZE, MIN_COLUMN_WIDTH, MIN_THUMB_SIZE, Paging,
@@ -278,6 +280,8 @@ pub enum Effect {
     Compare(VPath, VPath),
     /// Look for duplicate files in the folders, in the window for it (DUP-01).
     FindDups(Vec<VPath>),
+    /// Show what takes the room of a folder or of a drive, in the window for it.
+    ShowUsage(Subject),
     /// Something of an archive for its provider or a worker.
     Archive(ArchiveWork),
     /// The folder of the tab with `generation` came back after its watch ended, within

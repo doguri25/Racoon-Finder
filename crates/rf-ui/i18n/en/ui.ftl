@@ -38,6 +38,7 @@ command-rename-many = Rename Items…
 command-compose-names = Join Split Names…
 command-compare = Compare Folders…
 command-dups = Find Duplicates…
+command-usage = Show Disk Usage
 command-undo = Undo
 # What they are called when a change of labels or tags was the last thing that was done.
 command-undo-label = Undo Label
@@ -871,6 +872,12 @@ dups-trash = { $os ->
         [windows] To Recycle Bin
        *[other] To Trash
     }
+# The window that shows what takes the room of a disk. Its progress and its menu are in usage.ftl.
+# What a screen reader calls them: the folders that lead to the one that shows, and the list of what is in it.
+usage-way = Folder Path
+usage-list = Items, Largest First
+usage-again = Count Again
+usage-stop = Stop
 # The window of the items that failed: only those are done again (XFER-09).
 failures-retry = Retry
 # The window that asks about each failure (XFER-09).

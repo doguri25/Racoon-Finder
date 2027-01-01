@@ -104,6 +104,8 @@ pub struct Note {
 #[derive(Debug)]
 pub struct Usage {
     subject: Subject,
+    /// Where that is without the links in its path, when it is another path and the count has come to it.
+    real: Option<VPath>,
     /// How much of the drive is used.
     used: Option<u64>,
     /// The folders that were entered, each in the one before it: the last one shows.
@@ -122,6 +124,7 @@ impl Usage {
     pub fn new(subject: Subject) -> (Usage, Vec<UsageEffect>) {
         let mut usage = Usage {
             subject,
+            real: None,
             used: None,
             levels: Vec::new(),
             stage: Stage::Still,
@@ -194,7 +197,9 @@ impl Usage {
                 self.changed = self.changed_since;
                 self.rest();
             }
-            (_, Stage::Still | Stage::Stopped | Stage::Failed) => {}
+            (Answer::At(real), Stage::Counting(_)) => self.real = Some(real),
+            // Of a folder in it, it says nothing new of the disk.
+            (Answer::At(_), _) | (_, Stage::Still | Stage::Stopped | Stage::Failed) => {}
         }
     }
 
@@ -280,14 +285,16 @@ impl Usage {
             way: names.map(ToOwned::to_owned).collect(),
         };
         self.stage = Stage::Counting(Found::default());
+        // The link may lead elsewhere by now.
+        self.real = None;
         self.changed_since = false;
         self.errand(task)
     }
 
     fn errand(&mut self, task: Task) -> Vec<UsageEffect> {
         self.number += 1;
-        let number = self.number;
-        vec![UsageEffect::Work(Errand { number, task })]
+        let (number, real) = (self.number, self.real.clone());
+        vec![UsageEffect::Work(Errand { number, task, real })]
     }
 
     fn stop(&mut self) -> Vec<UsageEffect> {
@@ -341,6 +348,12 @@ impl Usage {
 
     pub fn subject(&self) -> &Subject {
         &self.subject
+    }
+
+    /// The folder that is counted, by each name it is known by: the one it was asked for by, and where the
+    /// links in that lead.
+    pub fn names(&self) -> impl Iterator<Item = &VPath> {
+        std::iter::once(&self.subject.folder).chain(&self.real)
     }
 
     pub fn stage(&self) -> &Stage {

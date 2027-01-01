@@ -9,6 +9,7 @@ use rf_core::VPath;
 use rf_platform::eject::{EjectError, Ejected, all_of, eject, is_mounted};
 use slint::{Model as _, ModelRc, VecModel};
 
+use super::usage::{Reads, all_reads};
 use super::{Controller, find_places_for};
 use crate::counting::desk::Desk;
 use crate::jobs::JobEffect;
@@ -23,12 +24,13 @@ const EJECT_SHOWS_AFTER: Duration = Duration::from_secs(1);
 /// all the same. A disk that answers needs no more than one list for that.
 const COUNT_ENDS_WITHIN: Duration = Duration::from_secs(1);
 
-/// Waits until `desk` reads nothing at `roots` any more, which would keep them from going. Not for the UI
-/// thread.
-fn end_counts(desk: &Desk, roots: &[VPath]) {
+/// Waits until `desk` and the windows of 디스크 사용량 (`reads`) read nothing at `roots` any more, which would
+/// keep them from going. Not for the UI thread.
+fn end_counts(desk: &Desk, reads: &[Reads], roots: &[VPath]) {
     let since = Instant::now();
     // Each of them is left, whatever the others say.
-    while roots.iter().filter(|root| !desk.leave(root)).count() > 0
+    while (roots.iter().filter(|root| !desk.leave(root)).count() > 0
+        || reads.iter().any(|reads| reads.is_on(roots)))
         && since.elapsed() < COUNT_ENDS_WITHIN
     {
         std::thread::sleep(Duration::from_millis(10));
@@ -97,9 +99,9 @@ impl Controller {
             if c.stays(disk, &roots, &name) {
                 return;
             }
-            let desk = c.counter.desk.clone();
+            let (desk, reads) = (c.counter.desk.clone(), all_reads());
             c.eject_worker(disk, move || {
-                end_counts(&desk, &roots);
+                end_counts(&desk, &reads, &roots);
                 let result = eject(&roots);
                 // Some may have gone although one is in use.
                 let went = |root: &&VPath| !is_mounted(root);
@@ -210,6 +212,9 @@ impl Controller {
         }
         if self.dups.folders().iter().any(is_there) {
             self.close_dups();
+        }
+        if self.usage.is_on(roots) {
+            self.close_usage();
         }
         self.update(|state| state.let_go_of(roots));
         self.schedule_reads();

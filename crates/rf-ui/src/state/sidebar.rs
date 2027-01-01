@@ -25,7 +25,7 @@ use rf_core::VPath;
 use rf_vfs::ShellPlace;
 
 use super::favorites::RecentAt;
-use super::{AppState, EJECT_COMMAND, Effect, MenuShown};
+use super::{AppState, EJECT_COMMAND, Effect, MenuShown, USAGE_COMMAND};
 use crate::collections::collection_at;
 use crate::format::shell_place_at;
 use crate::gathered::wears_at;
@@ -95,9 +95,9 @@ impl AppState {
     }
 
     /// An item of the menu that opened for `row` in tree `tree`'s sidebar: a favorite's
-    /// ([`AppState::favorite_command`]), a collection's, a label's or the trash's, or of any other row `add-this`
-    /// (its folder joins the favorites) and `eject`. Nothing when the row is there no more, or has no
-    /// such item.
+    /// ([`AppState::favorite_command`]), a collection's, a label's or the trash's, or of any other row
+    /// `add-this` (its folder joins the favorites), and of a drive `usage` and `eject`. Nothing when the row
+    /// is there no more, or has no such item.
     pub fn side_row_command(&mut self, tree: usize, row: &SideRow, name: &str) -> Vec<Effect> {
         match row {
             SideRow::Favorite { index, folder } => {
@@ -112,6 +112,8 @@ impl AppState {
                     self.favorite_add(path)
                 } else if name == EJECT_COMMAND {
                     self.eject_drive(path)
+                } else if name == USAGE_COMMAND {
+                    self.drive_usage(path)
                 } else if shell_place_at(path) == Some(ShellPlace::Trash) {
                     self.trash_row_command(tree, name)
                 } else if let Some(collection) = collection_at(path) {

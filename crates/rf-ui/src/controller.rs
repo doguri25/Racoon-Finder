@@ -131,8 +131,8 @@ use crate::state::{
     AppState, ClipboardFailure, ClipboardWork, CollectionAsk, Column, DropSpot, EJECT_COMMAND,
     Effect, Ejects, Flight, Hover, JobSeed, LEFT, Layout, LinkFacts, MenuShown, Paging, PathForm,
     PickedIn, RIGHT, RecentAt, SavedPlace, Screen, ShellWork, SideRow, StickerAsk, Subfolders,
-    TRASH_COMMANDS, TreeMode, Unkept, asked_target, by_trash, dropped_effect, preview_width,
-    start_folders, start_place,
+    TRASH_COMMANDS, TreeMode, USAGE_COMMAND, Unkept, asked_target, by_trash, dropped_effect,
+    preview_width, start_folders, start_place,
 };
 use crate::stickers::past::Said;
 use crate::ui_bridge::{
@@ -194,6 +194,7 @@ mod told;
 mod transfers;
 mod tray;
 mod update;
+mod usage;
 mod viewer;
 mod winx;
 
@@ -233,6 +234,7 @@ use text::TextPlace;
 use thumber::Thumber;
 use told::FactsReader;
 pub use tray::{place_shown, show_at_start, watch_taskbar};
+use usage::UsagePlace;
 
 /// How long the worker waits after a folder's watch ended before it looks for the folder:
 /// a folder replaced in one go (`rm -rf dist && mkdir dist`) is back by then, and is listed
@@ -2633,6 +2635,7 @@ pub struct Controller {
     compare: ComparePlace,
     /// The search for duplicate files (DUP).
     dups: DupsPlace,
+    usage: UsagePlace,
     /// The thumbnails of the icon views, and the icon size of Ctrl+wheel and a pinch.
     thumber: Thumber,
     /// The system's icons (THEME-08).
@@ -2720,6 +2723,8 @@ struct Shared {
     compare_kept: Rc<RefCell<WindowKept>>,
     /// Those of the window that finds duplicate files.
     dups_kept: Rc<RefCell<WindowKept>>,
+    /// Those of the window of 디스크 사용량.
+    usage_kept: Rc<RefCell<WindowKept>>,
 }
 
 impl Shared {
@@ -2734,6 +2739,7 @@ impl Shared {
             pdf_kept: Rc::new(RefCell::new(WindowKept::pdf(&settings))),
             compare_kept: Rc::new(RefCell::new(WindowKept::compare(&settings))),
             dups_kept: Rc::new(RefCell::new(WindowKept::dups(&settings))),
+            usage_kept: Rc::new(RefCell::new(WindowKept::usage(&settings))),
             ledger: Rc::new(RefCell::new(SaveLedger::new(
                 settings.to_text().unwrap_or_default(),
                 saver.writable(),
@@ -2885,6 +2891,7 @@ impl Controller {
             collections: shared.collections,
             stickers: shared.stickers,
             ejects: shared.ejects,
+            usage: UsagePlace::new(id, &shared.files, &shared.desk, shared.usage_kept),
             counter: Counter::new(shared.desk),
             shown_drag: Cell::new(0),
             shown_links: Cell::new(LinkFacts::default()),
@@ -2976,6 +2983,7 @@ impl Controller {
             pdf_kept: Rc::clone(&self.pdf.kept),
             compare_kept: Rc::clone(&self.compare.kept),
             dups_kept: Rc::clone(&self.dups.kept),
+            usage_kept: Rc::clone(&self.usage.kept),
         }
     }
 
@@ -4522,8 +4530,8 @@ impl Controller {
         });
     }
 
-    /// The commands of the trash (its menus, its strip), about collections and of the filter by labels and
-    /// tags: true when `name` was one of them.
+    /// The commands of the trash (its menus, its strip), of the drives, about collections and of the filter by
+    /// labels and tags: true when `name` was one of them.
     fn place_command(&self, name: &str) -> bool {
         if name.starts_with("filter-worn") {
             self.update(|state| state.filter_by_worn(name).unwrap_or_default());
@@ -4531,6 +4539,10 @@ impl Controller {
             self.update(|state| state.trash_command(name).unwrap_or_default());
         } else if name == EJECT_COMMAND {
             self.update(AppState::eject_chosen);
+        } else if name == USAGE_COMMAND {
+            self.update(AppState::chosen_usage);
+        } else if name == "folder-usage" {
+            self.update(AppState::folder_usage);
         } else if let Some(asked) = CollectionAsk::of(name) {
             self.update(|state| state.collection_menu(&asked));
         } else if let Some(asked) = StickerAsk::of(name) {
@@ -4602,11 +4614,13 @@ impl Controller {
         self.update(|state| state.loaded(event));
     }
 
-    /// The windows about whole folders: the comparison of two, and the search for duplicate files.
+    /// The windows about whole folders: the comparison of two, the search for duplicate files, and what
+    /// takes the room.
     fn open_folder_window(&self, effect: Effect) {
         match effect {
             Effect::Compare(left, right) => self.show_compare(left, right),
             Effect::FindDups(folders) => self.show_dups(folders),
+            Effect::ShowUsage(subject) => self.show_usage(subject),
             _ => {}
         }
     }
@@ -4626,7 +4640,6 @@ impl Controller {
     }
 
     fn apply(&self, effects: Vec<Effect>) {
-        let id = self.id;
         let mut on_screen = Vec::new();
         let mut job_asked = false;
         for effect in effects {
@@ -4638,7 +4651,9 @@ impl Controller {
                 Effect::NewWindow | Effect::OpenWindow { .. } => self.open_window(effect),
                 Effect::ShowPhotos(photos) => self.show_photos(photos),
                 Effect::ShowText(_) | Effect::ShowPdf(_) => self.open_viewer(effect),
-                Effect::Compare(..) | Effect::FindDups(_) => self.open_folder_window(effect),
+                Effect::Compare(..) | Effect::FindDups(_) | Effect::ShowUsage(_) => {
+                    self.open_folder_window(effect);
+                }
                 Effect::Player(_) | Effect::Document(_) => self.preview_work(effect),
                 Effect::CloseWindow | Effect::AskQuit | Effect::Quit => self.leave(&effect),
                 Effect::CheckTrash { .. }
@@ -4679,14 +4694,14 @@ impl Controller {
                     self.list(effect);
                 }
                 Effect::Follow { generation, link } => self.follow(generation, link),
-                Effect::OpenFile(file) => open_file(id, file),
+                Effect::OpenFile(file) => open_file(self.id, file),
                 Effect::Archive(work) => self.archive_work(work),
-                Effect::Shell(work) => ask_system(id, work, self.owner()),
+                Effect::Shell(work) => ask_system(self.id, work, self.owner()),
                 Effect::ReloadLater {
                     generation,
                     path,
                     after,
-                } => reload_later(id, generation, path, after),
+                } => reload_later(self.id, generation, path, after),
                 Effect::Notice(_)
                 | Effect::EditPath(_)
                 | Effect::FillPath { .. }
@@ -4967,6 +4982,7 @@ impl Controller {
             | Effect::ShowPdf(_)
             | Effect::Compare(..)
             | Effect::FindDups(_)
+            | Effect::ShowUsage(_)
             | Effect::Player(_)
             | Effect::AskQuit => {}
         }
@@ -5104,11 +5120,9 @@ impl Controller {
                     window.invoke_show_busy(text.into(), i32::try_from(token).unwrap_or(0));
                 }
             }
-            Effect::NotBusy(token) => {
-                if let Some(window) = self.window.upgrade() {
-                    window.invoke_end_busy(i32::try_from(token).unwrap_or(0));
-                }
-            }
+            Effect::NotBusy(token) => self.in_window(|window| {
+                window.invoke_end_busy(i32::try_from(token).unwrap_or(0));
+            }),
             Effect::ShowMenu(menu) => self.show_menu(menu),
             Effect::SystemMenu(ask) => self.ask_system_menu(ask),
             Effect::Share(paths) => self.ask_share(paths),
@@ -5167,6 +5181,7 @@ impl Controller {
             | Effect::ShowPdf(_)
             | Effect::Compare(..)
             | Effect::FindDups(_)
+            | Effect::ShowUsage(_)
             | Effect::Player(_)
             | Effect::AskQuit => {}
         }
@@ -5503,6 +5518,7 @@ impl Controller {
         self.reword_pdf();
         self.reword_compare();
         self.reword_dups();
+        self.reword_usage();
         self.tray.reword();
         for pane in &self.panes {
             pane.reword();
@@ -6105,8 +6121,7 @@ impl Controller {
         }
     }
 
-    /// The windows of the viewers, that of the comparison and that of the duplicates close, and what plays
-    /// ends.
+    /// The windows of the viewers and those about whole folders close, and what plays ends.
     fn close_viewers(&self) {
         self.player.close();
         self.close_photos();
@@ -6114,6 +6129,7 @@ impl Controller {
         self.close_pdf();
         self.close_compare();
         self.close_dups();
+        self.close_usage();
     }
 
     /// The window hides, as the app ends after its event loop, as it closes, and behind the tray

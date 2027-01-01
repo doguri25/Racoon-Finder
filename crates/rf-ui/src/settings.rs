@@ -133,6 +133,9 @@ pub const MIN_COMPARE_WINDOW: (u32, u32) = (760, 520);
 /// That of the window that finds duplicate files, likewise (`DupsWindow`).
 pub const MIN_DUPS_WINDOW: (u32, u32) = (760, 520);
 
+/// That of the window that shows what takes the room of a disk, likewise (`UsageWindow`).
+pub const MIN_USAGE_WINDOW: (u32, u32) = (760, 520);
+
 /// The theme the windows show (`theme::builtin` gives its tokens). The file tells it with two
 /// keys ([`KeptTheme`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1193,6 +1196,13 @@ pub struct Settings {
         deserialize_with = "or_default"
     )]
     pub dups_window: Option<WindowPlace>,
+    /// Where the window that shows what takes the room of a disk was last; absent in a file from a
+    /// version without it.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub usage_window: Option<WindowPlace>,
     /// The destination picker's recent targets, the last one chosen first, as `VPath::to_uri`.
     #[serde(deserialize_with = "or_default")]
     pub recent_targets: Vec<String>,
@@ -1391,6 +1401,7 @@ impl Default for Settings {
             pdf_window: None,
             compare_window: None,
             dups_window: None,
+            usage_window: None,
             recent_targets: Vec::new(),
             drag_default: DragDefault::default(),
             move_undo_toast: true,
@@ -2462,6 +2473,11 @@ impl Settings {
         WindowPlace::of(self.dups_window, MIN_DUPS_WINDOW)
     }
 
+    /// Where the window that shows what takes the room of a disk was, likewise.
+    pub fn usage_window_place(&self) -> SavedPlace {
+        WindowPlace::of(self.usage_window, MIN_USAGE_WINDOW)
+    }
+
     /// The text of `settings.toml` for these settings. Two settings are the same to save when
     /// their texts are: a newer version's `nan` is never equal to itself as a value.
     ///
@@ -2486,6 +2502,7 @@ impl Settings {
             pdf_window: self.pdf_window,
             compare_window: self.compare_window,
             dups_window: self.dups_window,
+            usage_window: self.usage_window,
             recent_targets: self.recent_targets.clone(),
             drag_default: self.drag_default,
             move_undo_toast: self.move_undo_toast,

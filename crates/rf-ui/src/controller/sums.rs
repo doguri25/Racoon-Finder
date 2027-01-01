@@ -27,6 +27,7 @@ use rf_vfs::Change;
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, TimerMode};
 
+use super::usage::changes_in;
 use super::{Controller, post, spawn_worker, with};
 use crate::collections::row_path;
 use crate::counting::desk::{Counted, Desk, Turn, Why};
@@ -477,11 +478,16 @@ impl Controller {
 
     /// Each of `items` is another one than it was, or has changed somewhere below: the sizes of these, of all
     /// they are in and of all that is in them are old ones.
-    fn sums_touched(&self, items: Vec<VPath>) {
+    pub(super) fn sums_touched(&self, items: Vec<VPath>) {
         if items.is_empty() {
             return;
         }
+        // What the windows of 디스크 사용량 are for.
+        let mut counted = Vec::new();
+        windows::for_each(|c| counted.extend(c.usage.folder()));
         if items.len() <= FOLLOWED {
+            counted.retain(|folder| changes_in(&items, folder));
+            windows::for_each(|c| c.usage_touched(&counted));
             self.counter.desk.changed(&items);
             let within: HashSet<VPath> = items.iter().cloned().collect();
             Controller::sums_changed(|tab| {
@@ -493,8 +499,10 @@ impl Controller {
         let (id, desk) = (self.id, self.counter.desk.clone());
         spawn_worker(id, "rf-ui-sums", move || {
             desk.changed(&items);
+            counted.retain(|folder| changes_in(&items, folder));
             // Any folder that was counted may be another one.
-            post(id, |_| {
+            post(id, move |_| {
+                windows::for_each(|c| c.usage_touched(&counted));
                 Controller::sums_changed(|tab| tab.changed_below(None));
             });
         });
@@ -522,6 +530,7 @@ impl Controller {
         if let Some(folder) = folder.filter(|folder| folder.as_local().is_some()) {
             let folder = [folder];
             Controller::sums_changed(|tab| tab.changed_below(Some(&folder)));
+            windows::for_each(|c| c.usage_touched(&folder));
         }
     }
 
@@ -564,6 +573,10 @@ impl Controller {
         let now = drives(now);
         for gone in drives(before).iter().filter(|it| !now.contains(it)) {
             self.counter.desk.leave(gone);
+            let gone = std::slice::from_ref(gone);
+            if self.usage.is_on(gone) {
+                self.close_usage();
+            }
         }
     }
 

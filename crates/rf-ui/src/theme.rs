@@ -14,12 +14,14 @@
 //! system asks for high contrast, else 어둡게 or 밝게 as the system's own colors are; 빛 takes
 //! 오로라 or 홀로그램 in their place.
 
+mod kinds;
 mod light;
 mod stain;
 
 use std::ops::RangeInclusive;
 use std::sync::OnceLock;
 
+pub use kinds::{kind_colors, kind_strength};
 pub use light::LightTokens;
 pub use stain::{label_color, stain_strength, stain_veil};
 

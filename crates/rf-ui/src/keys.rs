@@ -1036,6 +1036,53 @@ fn dups_bindings(os: Os) -> impl Iterator<Item = &'static (Chord, DupsKey)> {
     own.iter().chain(DUPS)
 }
 
+/// What a key does in the window that shows what takes the room of a disk ([`usage_key`]). None of
+/// them deletes anything: that is for the panes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UsageKey {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    First,
+    Last,
+    /// Into the folder that is chosen; a file shows in the pane.
+    Enter,
+    /// Back to the folder that the one that shows is in.
+    Leave,
+    /// The active pane of the main window shows what is chosen.
+    Show,
+    /// The menu of what is chosen.
+    Menu,
+    /// Counts all once more.
+    Again,
+    /// The window closes, and the count with it.
+    Close,
+}
+
+/// What `text`, held with `mods`, does on `os` in the window of 디스크 사용량; `None` for any other key,
+/// which does nothing there.
+pub fn usage_key(text: &str, mods: Mods, os: Os) -> Option<UsageKey> {
+    bound(usage_bindings(os), text, mods)
+}
+
+/// How `os` writes the key of `key` there, the first of them.
+pub fn usage_shortcut(key: UsageKey, os: Os) -> String {
+    usage_bindings(os)
+        .find(|(_, bound)| *bound == key)
+        .map(|(chord, _)| label(*chord, os))
+        .unwrap_or_default()
+}
+
+fn usage_bindings(os: Os) -> impl Iterator<Item = &'static (Chord, UsageKey)> {
+    let own = if os == Os::MacOs {
+        MACOS_USAGE
+    } else {
+        WINDOWS_USAGE
+    };
+    own.iter().chain(USAGE)
+}
+
 /// What a key does in the PDF viewer ([`pdf_key`], VIEW-05).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PdfKey {
@@ -1852,6 +1899,38 @@ static MACOS_DUPS: &[(Chord, DupsKey)] = &[
     (k(Key::Return, CTL), DupsKey::Menu),
     (c('r', CMD), DupsKey::Find),
     (c('w', CMD), DupsKey::Close),
+];
+
+/// The keys of the window of 디스크 사용량, on every system.
+static USAGE: &[(Chord, UsageKey)] = &[
+    (k(Key::UpArrow, NONE), UsageKey::Up),
+    (k(Key::DownArrow, NONE), UsageKey::Down),
+    (k(Key::PageUp, NONE), UsageKey::PageUp),
+    (k(Key::PageDown, NONE), UsageKey::PageDown),
+    (k(Key::Home, NONE), UsageKey::First),
+    (k(Key::End, NONE), UsageKey::Last),
+    (k(Key::Return, NONE), UsageKey::Enter),
+    (k(Key::Backspace, NONE), UsageKey::Leave),
+    (k(Key::Menu, NONE), UsageKey::Menu),
+    (k(Key::Escape, NONE), UsageKey::Close),
+];
+
+/// Its other keys on Windows and Linux: the folder above as in the lists.
+static WINDOWS_USAGE: &[(Chord, UsageKey)] = &[
+    (k(Key::UpArrow, ALT), UsageKey::Leave),
+    (k(Key::Return, CTRL), UsageKey::Show),
+    (k(Key::F10, SHIFT), UsageKey::Menu),
+    (k(Key::F5, NONE), UsageKey::Again),
+    (c('w', CTRL), UsageKey::Close),
+];
+
+/// Its other keys on macOS, those of the lists there.
+static MACOS_USAGE: &[(Chord, UsageKey)] = &[
+    (k(Key::UpArrow, CMD), UsageKey::Leave),
+    (k(Key::Return, CMD), UsageKey::Show),
+    (k(Key::Return, CTL), UsageKey::Menu),
+    (c('r', CMD), UsageKey::Again),
+    (c('w', CMD), UsageKey::Close),
 ];
 
 /// The PDF viewer's keys on every system.
@@ -3492,6 +3571,48 @@ mod tests {
         ] {
             assert_eq!(dups_shortcut(key, Os::Windows), windows);
             assert_eq!(dups_shortcut(key, Os::MacOs), macos);
+        }
+    }
+
+    #[test]
+    fn the_window_of_what_takes_the_room_has_keys_of_its_own() {
+        use UsageKey as U;
+        for os in [Os::Windows, Os::MacOs, Os::Other] {
+            for (text, mods, expected) in [
+                (key(Key::DownArrow), NONE, U::Down),
+                (key(Key::End), NONE, U::Last),
+                (key(Key::Return), NONE, U::Enter),
+                (key(Key::Backspace), NONE, U::Leave),
+                (key(Key::Escape), NONE, U::Close),
+            ] {
+                let does = usage_key(&text, mods, os);
+                assert_eq!(does, Some(expected), "{os:?} {text:?} {mods:?}");
+            }
+            // Nothing is deleted from here, and nothing starts with a letter alone.
+            for (text, mods) in [
+                (key(Key::Delete), NONE),
+                (key(Key::Delete), SHIFT),
+                (key(Key::Backspace), CTRL),
+                (text("a"), NONE),
+            ] {
+                assert_eq!(usage_key(&text, mods, os), None, "{os:?} {text:?}");
+            }
+        }
+        for (key, windows, macos) in [
+            (U::Leave, "Alt+↑", "⌘↑"),
+            (U::Show, "Ctrl+Enter", "⌘↩"),
+            (U::Again, "F5", "⌘R"),
+            (U::Menu, "Shift+F10", "⌃↩"),
+            (U::Close, "Ctrl+W", "⌘W"),
+        ] {
+            assert_eq!(usage_shortcut(key, Os::Windows), windows);
+            assert_eq!(usage_shortcut(key, Os::MacOs), macos);
+        }
+        // The same keys go to the folder above in a list.
+        for (os, mods) in [(Os::Windows, ALT), (Os::Other, ALT), (Os::MacOs, CMD)] {
+            let up = key(Key::UpArrow);
+            assert_eq!(command_for(&up, mods, os), Some(Command::Up));
+            assert_eq!(usage_key(&up, mods, os), Some(U::Leave));
         }
     }
 

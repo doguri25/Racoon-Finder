@@ -76,6 +76,8 @@ struct Slots<J> {
     waiting: VecDeque<(J, Instant)>,
     /// The slot of the job under way, and its token.
     running: Option<(u64, CancelToken)>,
+    /// The worker is in a job, which may be one that was stopped.
+    busy: bool,
     /// The worker runs.
     started: bool,
     /// The [`Newest`] is gone: the worker ends.
@@ -96,6 +98,7 @@ impl<J: Job, D: Send + 'static> Newest<J, D> {
                 slots: Mutex::new(Slots {
                     waiting: VecDeque::new(),
                     running: None,
+                    busy: false,
                     started: false,
                     closed: false,
                 }),
@@ -158,6 +161,12 @@ impl<J: Job, D: Send + 'static> Newest<J, D> {
         slots.waiting.clear();
     }
 
+    /// Whether the worker is in a job, be it one that was stopped and has not noticed yet: what is
+    /// submitted now waits until that ends.
+    pub fn is_busy(&self) -> bool {
+        self.lock().busy
+    }
+
     fn lock(&self) -> MutexGuard<'_, Slots<J>> {
         self.shared
             .slots
@@ -206,6 +215,7 @@ impl<J> Drop for Ended<'_, J> {
         let mut slots = self.0.slots.lock().unwrap_or_else(PoisonError::into_inner);
         slots.started = false;
         slots.running = None;
+        slots.busy = false;
     }
 }
 
@@ -241,6 +251,7 @@ fn run<J: Job, D>(shared: &Shared<J>, work: &Work<J, D>, deliver: &Deliver<J, D>
                         };
                         let token = CancelToken::new();
                         slots.running = Some((job.slot(), token.clone()));
+                        slots.busy = true;
                         break (job, token);
                     }
                 }
@@ -255,6 +266,7 @@ fn run<J: Job, D>(shared: &Shared<J>, work: &Work<J, D>, deliver: &Deliver<J, D>
         };
         let current = {
             let mut slots = shared.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            slots.busy = false;
             if !token.is_cancelled() {
                 slots.running = None;
             }
@@ -412,6 +424,41 @@ mod tests {
         assert_eq!(outcomes.recv_timeout(WAIT).ok(), Some(Outcome::Done(12)));
         assert_eq!(outcomes.recv_timeout(WAIT).ok(), Some(Outcome::Done(20)));
         assert_eq!(outcomes.recv_timeout(QUIET).ok(), None);
+    }
+
+    /// What was stopped may be in a call that does not come back: the worker is not free before it does.
+    #[test]
+    fn a_worker_is_busy_until_what_was_stopped_ends() {
+        let (go, hold) = mpsc::channel::<()>();
+        let hold = Mutex::new(hold);
+        let (started, starts) = mpsc::channel::<u64>();
+        let started = Mutex::new(started);
+        let (delivered, outcomes) = mpsc::channel();
+        let delivered = Mutex::new(delivered);
+        let worker = Newest::new(
+            "rf-ui-test",
+            Duration::ZERO,
+            move |job: Named, _: &CancelToken| {
+                let _ = started.lock().expect("one worker").send(job.name);
+                let _ = hold.lock().expect("one worker").recv_timeout(WAIT);
+                Some(job.name)
+            },
+            move |outcome: Outcome<u64, u64>| {
+                let _ = delivered.lock().expect("one worker").send(outcome);
+            },
+        );
+        assert!(!worker.is_busy(), "it has not begun");
+        worker.submit(Named { slot: 1, name: 1 }).expect("a worker");
+        assert_eq!(starts.recv_timeout(WAIT).ok(), Some(1));
+        assert!(worker.is_busy());
+        worker.stop();
+        assert!(worker.is_busy(), "it is in the call still");
+        worker.submit(Named { slot: 1, name: 2 }).expect("a worker");
+        for _ in 0..2 {
+            go.send(()).expect("the worker listens");
+        }
+        assert_eq!(outcomes.recv_timeout(WAIT).ok(), Some(Outcome::Done(2)));
+        assert!(!worker.is_busy(), "free by the time it is told");
     }
 
     #[test]

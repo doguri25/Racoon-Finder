@@ -2231,7 +2231,7 @@ mod tests {
 
     /// The window components and the function of `ui_bridge` that alone makes each, with its
     /// words: a global is per window, so a window made any other way would show no words.
-    const MADE_BY: [(&str, &str); 9] = [
+    const MADE_BY: [(&str, &str); 10] = [
         ("MainWindow", "new_main_window"),
         ("NoticeWindow", "new_notice_window"),
         ("JobWindow", "new_job_window"),
@@ -2240,6 +2240,7 @@ mod tests {
         ("PdfWindow", "new_pdf_window"),
         ("CompareWindow", "new_compare_window"),
         ("DupsWindow", "new_dups_window"),
+        ("UsageWindow", "new_usage_window"),
         ("JobTray", "new_job_tray"),
     ];
 
@@ -2289,7 +2290,8 @@ mod tests {
             found.is_empty(),
             "windows made without their words (call ui_bridge::{{new_main_window, \
              new_notice_window, new_job_window, new_photo_window, new_text_window, \
-             new_pdf_window, new_compare_window, new_dups_window, new_job_tray}}): {found:#?}"
+             new_pdf_window, new_compare_window, new_dups_window, new_usage_window, \
+             new_job_tray}}): {found:#?}"
         );
         assert_eq!(makers, MADE_BY.len());
     }

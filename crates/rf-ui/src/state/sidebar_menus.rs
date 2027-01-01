@@ -16,8 +16,8 @@
 //! - [`trash_menu`], the menu of 휴지통 (NAV-16; a right press on its row, the same keys on it): it
 //!   opens here or in the other pane, or it is emptied, after a question, while no pane shows it;
 //! - [`row_add_menu`], the menu of a row that is no favorite but a folder (a drive, a folder of
-//!   the tree, a recent folder; a right press on it): its folder joins the favorites, and a drive
-//!   that the user takes away is ejected (MACX-04).
+//!   the tree, a recent folder; a right press on it): its folder joins the favorites, a drive shows
+//!   what takes its room, and one that the user takes away is ejected (MACX-04).
 //!
 //! Each makes its items in the window's words (`word`, a key of `ui/tr.slint`) and with the
 //! keys the window shows (`key`, a property of the `Shortcuts` global). Each item's
@@ -26,7 +26,7 @@
 //! did: the favorite's `open`, `open-other`, `rename`, `remove`, `up`, `down`
 //! (`favorite-command`); the empty part's `add-current` and `new-collection`
 //! (`favorites-blank-command`); the row's
-//! `add-this` and `eject`, a collection's and a label's `open`, `open-other`, `rename` and `remove`, and the
+//! `add-this`, `usage` and `eject`, a collection's and a label's `open`, `open-other`, `rename` and `remove`, and the
 //! trash's `open`, `open-other` and `empty-trash` (`row-command`).
 
 use super::menu::MenuItem;
@@ -104,9 +104,15 @@ pub fn favorites_blank_menu(word: &dyn Fn(&str) -> String) -> Vec<MenuItem> {
 }
 
 /// The menu of a folder row of the sidebar that is no favorite, in the words of `word`: with
-/// 꺼내기 for a drive that the user takes away (`ejects`).
-pub fn row_add_menu(ejects: bool, word: &dyn Fn(&str) -> String) -> Vec<MenuItem> {
+/// 디스크 사용량 보기 for a `drive`, and 꺼내기 for one that the user takes away (`ejects`).
+pub fn row_add_menu(drive: bool, ejects: bool, word: &dyn Fn(&str) -> String) -> Vec<MenuItem> {
     let mut items = vec![MenuItem::item("add-this", word("sidebar-add-this"))];
+    if drive {
+        items.extend([
+            MenuItem::separator(),
+            MenuItem::item(super::USAGE_COMMAND, word("command-usage")),
+        ]);
+    }
     if ejects {
         items.extend([
             MenuItem::separator(),
@@ -146,7 +152,7 @@ pub fn sidebar_menus_words() -> Vec<String> {
     let _ = collection_menu(&word, &key);
     let _ = worn_menu(&word, &key);
     let _ = favorites_blank_menu(&word);
-    let _ = row_add_menu(true, &word);
+    let _ = row_add_menu(true, true, &word);
     let _ = trash_menu(&word, &key);
     for name in SIDEBAR_MENU_NAMES {
         let _ = word(name);

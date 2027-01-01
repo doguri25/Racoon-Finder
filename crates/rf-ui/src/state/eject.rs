@@ -52,7 +52,7 @@ fn runs_from(roots: &[VPath]) -> bool {
 impl AppState {
     /// The drives that the rows a command acts on in pane `side` stand for; none when the pane does
     /// not show 내 PC.
-    fn chosen_drives(&self, side: usize) -> Vec<&Place> {
+    pub(super) fn chosen_drives(&self, side: usize) -> Vec<&Place> {
         if self.shell_place_of(side) != Some(ShellPlace::Computer) {
             return Vec::new();
         }

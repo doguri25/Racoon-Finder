@@ -415,6 +415,48 @@ fn a_count_that_is_stopped_gives_nothing() {
 }
 
 #[test]
+fn what_is_being_counted_grows_in_the_list() {
+    let files = [
+        ("top/a/b/c/one.mp4", 50),
+        ("top/a/b/two.png", 30),
+        ("top/a/three.mp4", 7),
+        ("top/b/four.zip", 5),
+        ("top/five", 1),
+    ];
+    let (vfs, _) = vfs_of(Memory::of(&files));
+    let mut told = Vec::new();
+    let tree = grow(
+        &vfs,
+        &at("top"),
+        &CancelToken::new(),
+        Duration::ZERO,
+        &mut |growing| told.push(growing),
+    );
+    assert!(tree.is_some());
+    for Growing { found, items } in &told {
+        // What was found is in the list, in whichever folder the count is.
+        let listed = items.rows.iter().map(|row| row.sum.bytes).sum::<u64>();
+        assert_eq!(listed, found.bytes);
+        let mut names: Vec<_> = items.rows.iter().map(|row| &row.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), items.rows.len());
+    }
+    let first = told.iter().flat_map(|one| &one.items.rows);
+    let of_a: Vec<_> = first.filter(|row| row.name == "a").collect();
+    let begun = of_a.first().expect("it shows before it is done");
+    assert!(begun.dir && !begun.sum.whole && begun.sum.bytes < 87);
+    let mut before = 0;
+    for row in &of_a {
+        assert!(row.sum.bytes >= before);
+        before = row.sum.bytes;
+        assert!(!row.sum.whole || row.sum == sum(87, 3, 2), "{:?}", row.sum);
+    }
+    let last = of_a.last().expect("it is there");
+    assert_eq!((last.sum, last.hue), (sum(87, 3, 2), Hue::Video));
+}
+
+#[test]
 fn the_largest_are_the_same_in_whatever_order_they_come() {
     let picked = |numbers: &mut dyn Iterator<Item = u64>| {
         let mut largest = Largest::default();
@@ -713,8 +755,7 @@ fn a_folder_beyond_the_most_is_counted_when_entered() {
 
 #[test]
 fn a_drive_says_how_much_was_found() {
-    let drive = |used: u64| {
-        let mut memory = a_disk();
+    let with = |mut memory: Memory, used: u64| {
         memory.space = Some(DiskSpace {
             total: 5000,
             free: 5000 - used,
@@ -722,6 +763,7 @@ fn a_drive_says_how_much_was_found() {
         });
         memory
     };
+    let drive = |used: u64| with(a_disk(), used);
     let (mut window, effects) = Window::new(drive(2000), "top", true);
     assert_eq!(window.usage.progress(), None);
     let mut told = Vec::new();
@@ -746,6 +788,17 @@ fn a_drive_says_how_much_was_found() {
         let note = words::usage_note(&window.usage);
         assert_eq!(note, "사용 중 2 KB 가운데 1.9 KB를 찾았습니다");
     });
+    // It is the size that is said above it, but where that would read as all there is.
+    for (used, found) in [(3000, "Found 2 KB of"), (2010, "Found 1.9 KB of")] {
+        let memory = with(Memory::of(&[("top/a", 2000)]), used);
+        let window = Window::of(memory, "top", true);
+        speaking(Lang::En, || {
+            let sum = words::usage_sum(&window.usage);
+            let note = words::usage_note(&window.usage);
+            assert!(sum.starts_with("2 KB"), "{sum}");
+            assert!(note.starts_with(found), "{note}");
+        });
+    }
     // Of a folder in it that says nothing.
     window.act(Do::Enter(0));
     assert_eq!(window.usage.note().of_drive, None);
@@ -1303,6 +1356,88 @@ fn a_link_to_what_has_no_other_name_is_counted() {
     window.act(Do::CountAgain);
     assert_eq!(window.usage.folder(), &at("top/mnt/sub"));
     assert_eq!(window.usage.note(), Note::default());
+}
+
+/// What the worker tells on the way of where the folder is.
+fn told_at(vfs: &Vfs, desk: &Desk, errand: Errand) -> (Vec<VPath>, Answer) {
+    let mut places = Vec::new();
+    let mut tell = |_, answer| {
+        if let Answer::At(place) = answer {
+            places.push(place);
+        }
+    };
+    let done = errand.run(vfs, desk, &CancelToken::new(), NEVER, &mut tell);
+    (places, done.expect("not stopped").1)
+}
+
+/// The disk is known by where the links lead, and the folder stays what it was asked for as.
+#[test]
+fn where_the_folder_is_is_known_once_it_is_counted() {
+    let mut memory = Memory::of(&[("top/link/a", 5), ("top/link/sub/b", 70), ("top/else/c", 1)]);
+    memory.leads = Some((at("top/link"), at("stick/photos")));
+    let (vfs, _) = vfs_of(memory);
+    let desk = desk_of(&vfs);
+    let names = |usage: &Usage| usage.names().cloned().collect::<Vec<_>>();
+    let subject = |way: &str| Subject {
+        folder: at(way),
+        drive: false,
+    };
+    let (mut usage, effects) = Usage::new(subject("top/link"));
+    assert_eq!(names(&usage), [at("top/link")]);
+    let errand = the_errand(effects);
+    let number = errand.number;
+    assert_eq!(errand.names(), [at("top/link")]);
+    let (places, done) = told_at(&vfs, &desk, errand);
+    assert_eq!(places, [at("stick/photos")]);
+    for place in places {
+        usage.answer(number, Answer::At(place));
+    }
+    assert!(usage.is_busy(), "it goes on");
+    let both = [at("top/link"), at("stick/photos")];
+    assert_eq!(names(&usage), both);
+    usage.answer(number, done);
+    assert_eq!(names(&usage), both);
+    assert_eq!(usage.folder(), &at("top/link"));
+    // A folder in it is on the same disk, by both names.
+    let errand = the_errand(usage.act(Do::Enter(0)));
+    assert_eq!(
+        errand.names(),
+        [at("top/link/sub"), at("stick/photos")],
+        "the second tells the disk"
+    );
+    usage.act(Do::Up);
+    // A link may lead elsewhere by the next time, and another folder is no link.
+    usage.act(Do::CountAgain);
+    assert_eq!(names(&usage), [at("top/link")]);
+    usage.answer(number, Answer::At(at("stick/old")));
+    assert_eq!(names(&usage), [at("top/link")], "nobody waits for that one");
+    let errand = the_errand(usage.turn_to(subject("top/else")));
+    assert_eq!(names(&usage), [at("top/else")]);
+    assert_eq!(told_at(&vfs, &desk, errand).0, []);
+}
+
+/// The link may be further up in the path: the folder in the one it leads to is there all the same.
+#[cfg(unix)]
+#[test]
+fn a_folder_below_a_link_is_known_by_where_it_is() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let top = dir.path().canonicalize().expect("the folder");
+    std::fs::create_dir_all(top.join("stick/photos")).expect("the folders");
+    std::os::unix::fs::symlink("stick", top.join("link")).expect("a link");
+    let vfs = Vfs::with_local();
+    let desk = Desk::new(vfs.clone());
+    let path = |way: &str| VPath::local(top.join(way)).expect("a path");
+    let places = |way: &str| {
+        let folder = path(way);
+        let (_, effects) = Usage::new(Subject {
+            folder,
+            drive: false,
+        });
+        told_at(&vfs, &desk, the_errand(effects)).0
+    };
+    assert_eq!(places("link/photos"), [path("stick/photos")]);
+    assert_eq!(places("link"), [path("stick")]);
+    assert_eq!(places("stick/photos"), []);
 }
 
 /// A real disk is asked for what the link leads to.

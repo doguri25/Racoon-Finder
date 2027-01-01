@@ -48,7 +48,8 @@ use crate::i18n::{self, Localizer};
 use crate::icons::{self, IconOf, IconShelf, IconWant, Whereabouts};
 use crate::jobs::{JobRow, RecentRow, speed_points};
 use crate::keys::{
-    self, Command, CompareKey, DupsKey, PanelKey, PdfKey, QuickLookKey, TextKey, ViewerKey,
+    self, Command, CompareKey, DupsKey, PanelKey, PdfKey, QuickLookKey, TextKey, UsageKey,
+    ViewerKey,
 };
 use crate::light::hue::Hue;
 use crate::marks::{Rows, ShownLines, Tones};
@@ -83,7 +84,7 @@ use crate::{
     PhotoWindow, PickTarget, PickView, PlaceFit, PlayerView, PreflightView, PreviewKind,
     PreviewView, PropertiesView, RecentRowView, RecoveryView, RowKind, SearchView, SectionHead,
     Shortcuts, TabItem, TagChipView, TagsView, TextKeys, TextWindow, Theme, Tr, TrashView, TreeRow,
-    VisitEntry,
+    UsageKeys, UsageWindow, VisitEntry,
 };
 
 mod sizes;
@@ -2450,8 +2451,9 @@ pub fn tr_keys() -> impl Iterator<Item = &'static str> {
 /// from `ui.ftl`. A global is per window, so each window, the tray icon too, is given them right
 /// after it is made: [`new_main_window`], [`new_notice_window`], [`new_job_window`],
 /// [`new_photo_window`], [`new_text_window`], [`new_pdf_window`], [`new_compare_window`],
-/// [`new_dups_window`] and [`new_job_tray`] make them so, and nothing else makes them. When the language changes, the controller gives each window
-/// that is there its words again (`Controller::reword`).
+/// [`new_dups_window`], [`new_usage_window`] and [`new_job_tray`] make them so, and nothing else
+/// makes them. When the language changes, the controller gives each window that is there its words
+/// again (`Controller::reword`).
 pub fn speak<'a, W>(window: &'a W)
 where
     Tr<'a>: slint::Global<'a, W>,
@@ -2588,6 +2590,23 @@ pub fn dups_keys(os: Os) -> DupsKeys {
     DupsKeys {
         find: key(DupsKey::Find),
         trash: key(DupsKey::Trash),
+    }
+}
+
+/// The window that shows what takes the room of a disk, with its words ([`speak`]).
+pub fn new_usage_window() -> Result<UsageWindow, slint::PlatformError> {
+    let window = UsageWindow::new()?;
+    speak(&window);
+    Ok(window)
+}
+
+/// The keys on `os` of the buttons of that window.
+pub fn usage_keys(os: Os) -> UsageKeys {
+    let key = |key: UsageKey| SharedString::from(keys::usage_shortcut(key, os));
+    UsageKeys {
+        up: key(UsageKey::Leave),
+        again: key(UsageKey::Again),
+        show: key(UsageKey::Show),
     }
 }
 
@@ -2940,6 +2959,9 @@ where
     // Asked only for a light: a window that is asked draws each picture with more work from then on.
     let blended = light.is_some() && blends(window.window());
     show_glass(&shown, color, light.as_ref(), blended);
+    let kinds: Vec<slint::Color> = theme::kind_colors(tokens).into_iter().map(c).collect();
+    shown.set_kinds(ModelRc::new(VecModel::from(kinds)));
+    shown.set_kind_strength(theme::kind_strength(tokens));
     shown.set_stain(theme::stain_strength(tokens));
     shown.set_stain_veil(theme::stain_veil(tokens));
     shown.set_stain_fades(blended);
@@ -4419,6 +4441,8 @@ mod tests {
         all_said(&spoken(&compare), &korean, "comparison");
         let dups = new_dups_window().expect("the window that finds duplicate files");
         all_said(&spoken(&dups), &korean, "duplicates");
+        let usage = new_usage_window().expect("the window of what takes the room");
+        all_said(&spoken(&usage), &korean, "disk usage");
         let tray = new_job_tray().expect("the tray icon");
         all_said(&spoken(&tray), &korean, "tray icon");
         assert_eq!(
@@ -4523,6 +4547,7 @@ mod tests {
             "PdfWindow",
             "CompareWindow",
             "DupsWindow",
+            "UsageWindow",
         ] {
             assert!(
                 windows.iter().any(|name| name == made),

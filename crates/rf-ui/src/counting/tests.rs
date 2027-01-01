@@ -36,7 +36,7 @@ pub(crate) fn at(way: &str) -> VPath {
 
 /// Holds who comes to it until it is opened.
 #[derive(Debug, Default)]
-struct Gate {
+pub(crate) struct Gate {
     /// How many have come, and whether it is open.
     state: Mutex<(usize, bool)>,
     changed: Condvar,
@@ -51,17 +51,17 @@ impl Gate {
         drop(self.changed.wait_while(state, wait).expect("a gate"));
     }
 
-    fn open(&self) {
+    pub(crate) fn open(&self) {
         self.state.lock().expect("a gate").1 = true;
         self.changed.notify_all();
     }
 
-    fn came(&self) -> usize {
+    pub(crate) fn came(&self) -> usize {
         self.state.lock().expect("a gate").0
     }
 
     #[track_caller]
-    fn wait_for(&self) {
+    pub(crate) fn wait_for(&self) {
         let state = self.state.lock().expect("a gate");
         let none = |state: &mut (usize, bool)| state.0 == 0;
         let (_state, late) = self
@@ -98,6 +98,8 @@ pub(crate) struct Memory {
     reading: Mutex<(usize, usize)>,
     /// That of the disk they are on.
     pub(crate) space: Option<DiskSpace>,
+    /// A folder, and where it is without the links that lead there.
+    pub(crate) leads: Option<(VPath, VPath)>,
 }
 
 impl Memory {
@@ -141,7 +143,7 @@ impl Memory {
         self.items.get_mut(&at(way)).expect("an item")
     }
 
-    fn gate(&self, way: &str) -> Arc<Gate> {
+    pub(crate) fn gate(&self, way: &str) -> Arc<Gate> {
         let gate = Arc::new(Gate::default());
         let mut gates = self.gates.lock().expect("the gates");
         gates.insert(at(way), Arc::clone(&gate));
@@ -245,6 +247,11 @@ impl Provider for Memory {
 
     fn space(&self, _: &VPath) -> Result<Option<DiskSpace>> {
         Ok(self.space)
+    }
+
+    fn resolved(&self, path: &VPath) -> Option<VPath> {
+        let (_, real) = self.leads.as_ref().filter(|(link, _)| link == path)?;
+        Some(real.clone())
     }
 
     fn watch(&self, _: &VPath, _: WatchSink) -> Result<WatchHandle> {

@@ -31,7 +31,7 @@
 //!   `restore`, `restore-elsewhere`, `delete-from-trash`, about collections `collect:NAME` (모음에 담기),
 //!   `collect-new`, `trash-originals`, about labels and tags `label:KEY`, `label-off`, `tag:NAME`, `tags`,
 //!   `label-names` ([`StickerAsk`](super::StickerAsk)); and `new-folder`, `paste`,
-//!   `paste-move`, `undo`, `redo`, `refresh`, `folder-dups`, `folder-terminal`, `folder-properties`,
+//!   `paste-move`, `undo`, `redo`, `refresh`, `folder-dups`, `folder-usage`, `folder-terminal`, `folder-properties`,
 //!   `folder-more-options`, `toggle-toolbar`, in the trash `empty-trash` and `restore-all`, in a collection
 //!   `take-out-missing`. Each gives the keys to the panes once the menu has closed, as the menus Slint
 //!   drew did;
@@ -564,7 +564,12 @@ pub fn row_menu(
         ],
         // A drive of 내 PC opens at its top folder, and one that the user takes away is ejected.
         2 => {
-            let mut items = vec![m.command("open", "command-open", "open"), m.stickers()];
+            let mut items = vec![
+                m.command("open", "command-open", "open"),
+                m.command(super::USAGE_COMMAND, "command-usage", "")
+                    .enabled_if(facts.one_item),
+                m.stickers(),
+            ];
             if facts.can_eject {
                 items.extend([
                     MenuItem::separator(),
@@ -650,7 +655,10 @@ pub fn blank_menu(
     if folder {
         items.push(m.command("search", "command-search", "search"));
         if on_disk {
-            items.push(m.command("folder-dups", "command-dups", ""));
+            items.extend([
+                m.command("folder-dups", "command-dups", ""),
+                m.command("folder-usage", "command-usage", ""),
+            ]);
         }
         if let Some(encoding) = facts.encoding {
             items.push(encoding_menu(encoding, word, &str::to_owned));

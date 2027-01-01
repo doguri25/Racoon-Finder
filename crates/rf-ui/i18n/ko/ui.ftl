@@ -37,6 +37,7 @@ command-rename-many = 이름 한꺼번에 바꾸기…
 command-compose-names = 풀어진 이름 합치기…
 command-compare = 두 폴더 비교…
 command-dups = 중복 파일 찾기…
+command-usage = 디스크 사용량 보기
 command-undo = 되돌리기
 # 마지막으로 한 일이 라벨이나 태그를 바꾼 것일 때의 말.
 command-undo-label = 라벨 되돌리기
@@ -819,6 +820,12 @@ dups-pick = 자동으로 고르기
 dups-move = 옮기기…
 dups-link = 하드 링크로…
 dups-trash = 휴지통으로
+# 디스크 사용량을 보는 창. 진행과 결과, 메뉴는 usage.ftl에 있다.
+# 화면 낭독기가 읽는 이름: 보이는 폴더까지 이르는 폴더들, 그 폴더에 든 것의 목록.
+usage-way = 폴더 경로
+usage-list = 큰 순서로 본 항목
+usage-again = 다시 계산
+usage-stop = 중지
 # 처리하지 못한 항목의 창: 실패한 항목만 다시 한다(XFER-09).
 failures-retry = 다시 시도
 # 파일마다 묻는 창(XFER-09).
