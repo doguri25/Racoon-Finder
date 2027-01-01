@@ -1,0 +1,23 @@
+[
+{"status": 401, "after": null, "kind": "BadKey", "body": {"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}, "request_id": "req_1"}},
+{"status": 403, "after": null, "kind": "NoPermission", "body": {"type": "error", "error": {"type": "permission_error", "message": "Your API key does not have permission to use the specified resource."}, "request_id": "req_2"}},
+{"status": 400, "after": null, "kind": "NoCredit", "body": {"type": "error", "error": {"type": "invalid_request_error", "message": "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}, "request_id": "req_3"}},
+{"status": 402, "after": null, "kind": "NoCredit", "body": {"type": "error", "error": {"type": "billing_error", "message": "There is an issue with your billing."}, "request_id": "req_4"}},
+{"status": 400, "after": null, "kind": "SpendLimit", "body": {"type": "error", "error": {"type": "invalid_request_error", "message": "You have reached your specified API usage limits. You will regain access on 2027-02-01 at 00:00 UTC."}, "request_id": "req_5"}},
+{"status": 429, "after": null, "kind": "SpendLimit", "body": {"type": "error", "error": {"type": "rate_limit_error", "message": "You have reached your API usage limits: ... You will regain access on 2026-09-01 at 00:00 UTC.", "details": {"error_code": "enforced_spend_limit_reached"}}, "request_id": "req_6"}},
+{"status": 429, "after": 7, "kind": "TooFast { after: Some(7s) }", "body": {"type": "error", "error": {"type": "rate_limit_error", "message": "This request would exceed your rate limit."}, "request_id": "req_7"}},
+{"status": 413, "after": null, "kind": "TooLarge", "body": {"type": "error", "error": {"type": "request_too_large", "message": "Request exceeds the maximum size"}, "request_id": "req_8"}},
+{"status": 404, "after": null, "kind": "NoModel", "body": {"type": "error", "error": {"type": "not_found_error", "message": "The requested resource could not be found."}, "request_id": "req_9"}},
+{"status": 400, "after": null, "kind": "KeyScope", "body": {"type": "error", "error": {"type": "invalid_request_error", "message": "This API key is not scoped to a workspace, so this request must include the anthropic-workspace-id header with the ID of the workspace to use. Add the header, or use an API key that is scoped to a workspace."}, "request_id": "req_10"}},
+{"status": 529, "after": null, "kind": "Busy { again: true }", "body": {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}, "request_id": "req_11"}},
+{"status": 400, "after": null, "kind": "SpendLimit", "body": {"type": "error", "error": {"type": "invalid_request_error", "message": "You have reached your specified workspace API usage limits. You will regain access on 2027-02-01 at 00:00 UTC."}, "request_id": "req_x"}},
+{"status": 400, "after": null, "kind": "Retention", "body": {"type": "error", "error": {"type": "invalid_request_error", "message": "In order to access this model, your organization or workspace must have data retention enabled."}, "request_id": "req_x"}},
+{"status": 400, "after": null, "kind": "NoPermission", "body": {"type": "error", "error": {"type": "invalid_request_error", "message": "TEST on hold", "details": {"error_code": "organization_on_hold"}}, "request_id": "req_x"}},
+{"status": 429, "after": null, "kind": "SpendLimit", "body": {"type": "error", "error": {"type": "rate_limit_error", "message": "TEST", "details": {"error_code": "contract_spend_limit_reached"}}, "request_id": "req_x"}},
+{"status": 429, "after": 3, "kind": "TooFast { after: Some(3s) }", "body": {"type": "error", "error": {"type": "rate_limit_error", "message": "TEST", "details": {"error_code": "schema_compilation_rate_limit_exceeded"}}, "request_id": "req_x"}},
+{"status": 400, "after": null, "kind": "BadRequest", "body": {"type": "error", "error": {"type": "invalid_request_error", "message": "TEST: max_tokens: Field required"}, "request_id": "req_x"}},
+{"status": 500, "after": null, "kind": "Busy { again: false }", "body": {"type": "error", "error": {"type": "api_error", "message": "Internal server error"}, "request_id": "req_x"}},
+{"status": 503, "after": null, "kind": "Busy { again: true }", "body": {"type": "error", "error": {"type": "api_error", "message": "TEST"}, "request_id": "req_x"}},
+{"status": 504, "after": null, "kind": "Busy { again: false }", "body": {"type": "error", "error": {"type": "timeout_error", "message": "TEST"}, "request_id": "req_x"}},
+{"status": 418, "after": null, "kind": "BadRequest", "body": {"type": "error", "error": {"type": "of_a_new_kind", "message": "TEST"}, "request_id": "req_x"}}
+]

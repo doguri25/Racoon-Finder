@@ -6625,6 +6625,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rf-ai"
+version = "0.14.1"
+dependencies = [
+ "jiff",
+ "rf-core",
+ "rf-rename",
+ "rf-update",
+ "rf-vfs",
+ "serde",
+ "serde_json",
+ "unicode-properties",
+ "zeroize",
+]
+
+[[package]]
 name = "rf-archive"
 version = "0.14.1"
 dependencies = [

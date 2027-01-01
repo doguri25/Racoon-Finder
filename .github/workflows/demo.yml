@@ -69,6 +69,20 @@ jobs:
           RUSTFLAGS: >-
             ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
             ${{ runner.arch == 'X64' && '--cfg disable_dispatch_sse4_2 --cfg disable_dispatch_avx512' || '' }}
+      # The build for trying the AI by hand sends every question to a port of this computer. Its code is not
+      # in what people get: the name of its variable would be in the program.
+      - name: No trial build
+        shell: bash
+        run: |
+          set -euo pipefail
+          program=target/release/raccoon-finder
+          [ -f "$program" ] || program="$program.exe"
+          # Without this line a program that is not where it is looked for would pass.
+          [ -f "$program" ]
+          if grep -qaF AI_TRIAL_PORT "$program"; then
+            echo "::error::$program was built with the feature \`trial\`"
+            exit 1
+          fi
       # The launcher the Explorer replacement registers (apps/rf-open, PRD WINX-03): built with its
       # own small profile, and under 1 MB or the job fails.
       - name: Build the launcher (Windows)

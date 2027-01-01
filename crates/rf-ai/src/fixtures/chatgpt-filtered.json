@@ -1,0 +1,13 @@
+{
+ "id": "resp_test_filter",
+ "object": "response",
+ "created_at": 1798761600,
+ "status": "incomplete",
+ "error": null,
+ "incomplete_details": {
+  "reason": "content_filter"
+ },
+ "model": "gpt-6.2-sol",
+ "output": [],
+ "usage": null
+}

@@ -1,0 +1,29 @@
+{
+ "object": "list",
+ "first_id": "gpt-6.2-sol",
+ "last_id": "gpt-4o-mini",
+ "has_more": false,
+ "data": [
+  {
+   "id": "gpt-6.2-sol",
+   "object": "model",
+   "created": 1686935002,
+   "owned_by": "openai",
+   "shutdown_date": null
+  },
+  {
+   "id": "gpt-6-luna",
+   "object": "model",
+   "created": 1686935002,
+   "owned_by": "openai",
+   "shutdown_date": null
+  },
+  {
+   "id": "gpt-4o-mini",
+   "object": "model",
+   "created": 1686935002,
+   "owned_by": "openai",
+   "shutdown_date": "2027-01-14"
+  }
+ ]
+}

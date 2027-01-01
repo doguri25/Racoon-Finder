@@ -1,0 +1,23 @@
+{
+ "id": "v1_TEST",
+ "object": "interaction",
+ "status": "incomplete",
+ "model": "gemini-3.5-flash-lite",
+ "steps": [
+  {
+   "type": "model_output",
+   "content": [
+    {
+     "type": "text",
+     "text": "{\"items\":[{\"id\":1,\"new_na"
+    }
+   ]
+  }
+ ],
+ "usage": {
+  "total_input_tokens": 120,
+  "total_output_tokens": 16,
+  "total_thought_tokens": 0,
+  "total_tokens": 136
+ }
+}

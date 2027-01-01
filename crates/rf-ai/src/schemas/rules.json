@@ -1,0 +1,111 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["rules"],
+  "properties": {
+    "rules": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["do", "text"],
+            "properties": {
+              "do": {"type": "string", "enum": ["name"]},
+              "text": {"type": "string"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["do", "find", "with", "regex", "match_case", "first_only", "part"],
+            "properties": {
+              "do": {"type": "string", "enum": ["replace"]},
+              "find": {"type": "string"},
+              "with": {"type": "string"},
+              "regex": {"type": "boolean"},
+              "match_case": {"type": "boolean"},
+              "first_only": {"type": "boolean"},
+              "part": {"type": "string", "enum": ["stem", "extension", "whole"]}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["do", "start", "step", "digits", "between", "place", "at", "per_folder"],
+            "properties": {
+              "do": {"type": "string", "enum": ["number"]},
+              "start": {"type": "integer"},
+              "step": {"type": "integer"},
+              "digits": {"type": "integer"},
+              "between": {"type": "string"},
+              "place": {"type": "string", "enum": ["front", "back", "at"]},
+              "at": {"type": "integer"},
+              "per_folder": {"type": "boolean"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["do", "text", "place", "at"],
+            "properties": {
+              "do": {"type": "string", "enum": ["insert"]},
+              "text": {"type": "string"},
+              "place": {"type": "string", "enum": ["front", "back", "at"]},
+              "at": {"type": "integer"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["do", "from", "count", "back"],
+            "properties": {
+              "do": {"type": "string", "enum": ["remove"]},
+              "from": {"type": "integer"},
+              "count": {"type": "integer"},
+              "back": {"type": "boolean"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["do", "to", "part"],
+            "properties": {
+              "do": {"type": "string", "enum": ["case"]},
+              "to": {"type": "string", "enum": ["lower", "upper", "title", "sentence"]},
+              "part": {"type": "string", "enum": ["stem", "extension", "whole"]}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["do", "to"],
+            "properties": {
+              "do": {"type": "string", "enum": ["extension"]},
+              "to": {"type": "string"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["do", "spaces", "signs"],
+            "properties": {
+              "do": {"type": "string", "enum": ["tidy"]},
+              "spaces": {"type": "boolean"},
+              "signs": {"type": "boolean"}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["do"],
+            "properties": {
+              "do": {"type": "string", "enum": ["compose"]}
+            }
+          }
+        ]
+      }
+    }
+  }
+}

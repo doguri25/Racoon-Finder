@@ -1,0 +1,30 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name", "name_by", "content", "content_regex", "match_case", "kind", "size_min_bytes", "size_max_bytes",
+    "date_by", "from", "until", "readonly", "hidden", "system", "depth", "excluded", "cannot"
+  ],
+  "properties": {
+    "name": {"type": ["string", "null"]},
+    "name_by": {"type": "string", "enum": ["wildcards", "text", "regex"]},
+    "content": {"type": ["string", "null"]},
+    "content_regex": {"type": "boolean"},
+    "match_case": {"type": "boolean"},
+    "kind": {
+      "type": "string",
+      "enum": ["all", "files", "folders", "documents", "pictures", "videos", "audio", "archives"]
+    },
+    "size_min_bytes": {"type": ["integer", "null"]},
+    "size_max_bytes": {"type": ["integer", "null"]},
+    "date_by": {"type": "string", "enum": ["modified", "created"]},
+    "from": {"type": ["string", "null"]},
+    "until": {"type": ["string", "null"]},
+    "readonly": {"type": "boolean"},
+    "hidden": {"type": "boolean"},
+    "system": {"type": "boolean"},
+    "depth": {"type": ["integer", "null"]},
+    "excluded": {"type": "array", "items": {"type": "string"}},
+    "cannot": {"type": "array", "items": {"type": "string"}}
+  }
+}
