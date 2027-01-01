@@ -15,7 +15,7 @@ pub mod desk;
 mod kept;
 mod place;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod work;
 
 use std::collections::HashSet;
@@ -44,6 +44,7 @@ impl fmt::Debug for How<'_> {
         f.debug_struct("How")
             .field("until", &self.until)
             .field("online", &self.online)
+            .field("link", &self.link)
             .finish_non_exhaustive()
     }
 }
@@ -80,6 +81,8 @@ pub struct How<'a> {
     /// Folders that are online only are entered too, as the properties do: their drive gets their lists
     /// for that. The column and the usage do not.
     pub online: bool,
+    /// The folder that is asked for may be a link, and what that leads to is counted. No other is followed.
+    pub link: bool,
     /// Is asked of each folder that is met on the way, just before it would be read.
     pub look: &'a dyn Fn(&VPath) -> Look,
 }
@@ -101,11 +104,36 @@ pub enum Step<'a> {
     /// All below `folder` is counted. The folder that was asked for comes last. Not told of one that
     /// [`How::look`] had another answer for than [`Look::Enter`], nor of one on another volume.
     Done { folder: &'a VPath, sum: Sum },
+    /// `folder` is not entered. The sum of the one it is in tells that something was left out, but not what;
+    /// of one that is counted under another name ([`Apart::Twice`]) it tells nothing. One that is online
+    /// only is told of as done after this.
+    LeftOut { folder: &'a VPath, why: Apart },
 }
 
-/// Counts what is in `folder`, and tells `each` step. It stays on the volume and follows no link. One that
-/// is online only is not entered, unless `how` says so, nor is what is no folder (any more): the sum says
-/// that it was not read. `None` once `cancel` stopped it.
+/// Why a folder that could be read is not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Apart {
+    /// It is online only: its list would have to come from its drive's server.
+    Online,
+    /// It is on another volume.
+    Elsewhere,
+    /// It was met before by another name of it (a bind mount), and is counted there.
+    Twice,
+}
+
+/// What `entry`, which is no folder, adds to the size of the one it is in.
+pub fn bytes_of(entry: &Entry) -> u64 {
+    if entry.kind == EntryKind::File {
+        entry.size
+    } else {
+        0
+    }
+}
+
+/// Counts what is in `folder`, and tells `each` step. It stays on the volume and follows no link, but for
+/// the folder itself when [`How::link`] says so. One that is online only is not entered, unless `how` says
+/// so, nor is what is no folder (any more): the sum says that it was not read. `None` once `cancel` stopped
+/// it.
 ///
 /// With a limit ([`How::until`]) `cancel` has to be for this alone: the limit cancels it, since nothing
 /// else ends the list of a folder. What was counted until then is the sum, and is told as that of `folder`.
@@ -121,13 +149,15 @@ pub fn count(
     if cancel.is_cancelled() {
         return None;
     }
-    let entry = vfs
-        .provider(folder)
-        .and_then(|provider| provider.stat(folder));
-    let entry = entry
-        .ok()
-        .filter(|entry| entry.kind == EntryKind::Dir && (how.online || !is_online_only(entry)));
-    let Some(entry) = entry else {
+    let entry = entry_at(vfs, folder, how.link).ok();
+    let entry = entry.filter(|entry| entry.kind == EntryKind::Dir);
+    let is_apart = |entry: &Entry| !how.online && is_online_only(entry);
+    let apart = entry.as_ref().is_some_and(is_apart);
+    let Some(entry) = entry.filter(|_| !apart) else {
+        if apart {
+            let why = Apart::Online;
+            each(Step::LeftOut { folder, why });
+        }
         let sum = Sum::UNREAD;
         each(Step::Done { folder, sum });
         return Some(sum);
@@ -151,8 +181,19 @@ pub fn count(
     Some(walk.all)
 }
 
+/// What is at `folder`. Where `link` says so that may be a link, and it is what this leads to.
+pub(crate) fn entry_at(vfs: &Vfs, folder: &VPath, link: bool) -> Result<Entry> {
+    let provider = vfs.provider(folder)?;
+    let entry = provider.stat(folder)?;
+    // Not every provider knows links: it is only asked about one.
+    if link && entry.kind == EntryKind::Symlink {
+        return provider.stat_target(folder);
+    }
+    Ok(entry)
+}
+
 /// The list of such a folder would have to come from its drive's server.
-fn is_online_only(entry: &Entry) -> bool {
+pub(crate) fn is_online_only(entry: &Entry) -> bool {
     entry.attributes.contains(Attributes::OFFLINE)
 }
 
@@ -178,6 +219,10 @@ impl Watch for Told<'_> {
         (self.each)(Step::Done { folder, sum });
     }
 
+    fn left_out(&mut self, folder: &VPath, why: Apart) {
+        (self.each)(Step::LeftOut { folder, why });
+    }
+
     fn so_far(&mut self, _walk: &Walk) {
         let late = self.how.until.is_some_and(|until| Instant::now() >= until);
         if late && !self.cancel.is_cancelled() {
@@ -199,6 +244,9 @@ pub(crate) trait Watch {
 
     /// All below `folder` is counted.
     fn done(&mut self, _folder: &VPath, _sum: Sum) {}
+
+    /// `folder`, which was met on the way, is not entered.
+    fn left_out(&mut self, _folder: &VPath, _why: Apart) {}
 
     /// The folder that was given to the walk under the number `start` cannot be listed.
     fn unlisted(&mut self, _start: usize, _kind: ErrorKind) {}
@@ -342,9 +390,7 @@ impl Walk {
         for entry in batch {
             if entry.kind != EntryKind::Dir {
                 sum.files += 1;
-                if entry.kind == EntryKind::File {
-                    sum.bytes = sum.bytes.saturating_add(entry.size);
-                }
+                sum.bytes = sum.bytes.saturating_add(bytes_of(&entry));
                 watch.file(&dir.path, &entry);
                 continue;
             }
@@ -355,12 +401,18 @@ impl Walk {
             if elsewhere {
                 self.elsewhere += 1;
                 sum.whole = false;
+                if let Ok(path) = dir.path.join(&entry.name) {
+                    watch.left_out(&path, Apart::Elsewhere);
+                }
                 continue;
             }
             if let Some(identity) = entry.identity()
                 && !self.entered.insert(identity)
             {
                 // A folder seen already: a bind mount of a parent, or of another that is counted.
+                if let Ok(path) = dir.path.join(&entry.name) {
+                    watch.left_out(&path, Apart::Twice);
+                }
                 continue;
             }
             sum.folders += 1;
@@ -370,6 +422,7 @@ impl Walk {
             };
             if !self.online && is_online_only(&entry) {
                 sum.add(Sum::UNREAD);
+                watch.left_out(&path, Apart::Online);
                 watch.done(&path, Sum::UNREAD);
                 continue;
             }

@@ -28,7 +28,7 @@ const QUIET: Duration = Duration::from_millis(50);
 const LONG: Duration = Duration::from_secs(3600);
 
 /// The folder `way`, whose first name is the disk it is on ([`Made`]).
-fn at(way: &str) -> VPath {
+pub(crate) fn at(way: &str) -> VPath {
     let top = std::env::temp_dir().join("counted");
     let path = way.split('/').fold(top, |path, name| path.join(name));
     VPath::local(path).expect("a local path")
@@ -85,9 +85,10 @@ fn first_of(gates: [&Gate; 2]) -> usize {
     }
 }
 
-/// Folders in memory, listed two items at a time. One named `locked` cannot be listed.
+/// Folders in memory, listed two items at a time. One named `locked` cannot be listed. A link leads to
+/// what is below it, as a volume of Windows does that is mounted in a folder and has no other name.
 #[derive(Debug, Default)]
-struct Memory {
+pub(crate) struct Memory {
     items: BTreeMap<VPath, Entry>,
     /// The folders that were listed, in order.
     listed: Mutex<Vec<VPath>>,
@@ -95,12 +96,14 @@ struct Memory {
     gates: Mutex<HashMap<VPath, Arc<Gate>>>,
     /// How many lists are read now, and the most there were at once.
     reading: Mutex<(usize, usize)>,
+    /// That of the disk they are on.
+    pub(crate) space: Option<DiskSpace>,
 }
 
 impl Memory {
     /// The files `files` with their sizes, and the folders they are in; a way that ends in `/` is a
     /// folder.
-    fn of(files: &[(&str, u64)]) -> Memory {
+    pub(crate) fn of(files: &[(&str, u64)]) -> Memory {
         let mut memory = Memory::default();
         for (way, size) in files {
             let way = way.trim_end_matches('/');
@@ -121,8 +124,12 @@ impl Memory {
     }
 
     fn add(&mut self, way: &str, kind: EntryKind, size: u64) {
+        self.put(at(way), kind, size);
+    }
+
+    /// Adds an item whose name may be no text.
+    pub(crate) fn put(&mut self, path: VPath, kind: EntryKind, size: u64) {
         let id = FileId(self.items.len() as u128 + 1);
-        let path = at(way);
         let mut entry = Entry::new(path.file_name().expect("a name"), kind);
         entry.size = size;
         entry.volume_id = Some(VolumeId(1));
@@ -130,7 +137,7 @@ impl Memory {
         self.items.entry(path).or_insert(entry);
     }
 
-    fn item(&mut self, way: &str) -> &mut Entry {
+    pub(crate) fn item(&mut self, way: &str) -> &mut Entry {
         self.items.get_mut(&at(way)).expect("an item")
     }
 
@@ -142,7 +149,7 @@ impl Memory {
     }
 
     /// The folders listed since this was asked last.
-    fn listed(&self) -> Vec<VPath> {
+    pub(crate) fn listed(&self) -> Vec<VPath> {
         std::mem::take(&mut self.listed.lock().expect("the lists"))
     }
 }
@@ -204,6 +211,14 @@ impl Provider for Memory {
         found.ok_or_else(|| fails(path, io::ErrorKind::NotFound))
     }
 
+    fn stat_target(&self, path: &VPath) -> Result<Entry> {
+        let mut entry = self.stat(path)?;
+        if entry.kind == EntryKind::Symlink {
+            entry.kind = EntryKind::Dir;
+        }
+        Ok(entry)
+    }
+
     fn create_dir(&self, _: &VPath) -> Result<()> {
         Err(no("create_dir"))
     }
@@ -229,7 +244,7 @@ impl Provider for Memory {
     }
 
     fn space(&self, _: &VPath) -> Result<Option<DiskSpace>> {
-        Ok(None)
+        Ok(self.space)
     }
 
     fn watch(&self, _: &VPath, _: WatchSink) -> Result<WatchHandle> {
@@ -237,14 +252,14 @@ impl Provider for Memory {
     }
 }
 
-fn vfs_of(memory: Memory) -> (Vfs, Arc<Memory>) {
+pub(crate) fn vfs_of(memory: Memory) -> (Vfs, Arc<Memory>) {
     let memory = Arc::new(memory);
     let mut vfs = Vfs::new();
     vfs.register(Arc::clone(&memory) as Arc<dyn Provider>);
     (vfs, memory)
 }
 
-fn sum(bytes: u64, files: u64, folders: u64) -> Sum {
+pub(crate) fn sum(bytes: u64, files: u64, folders: u64) -> Sum {
     Sum {
         bytes,
         files,
@@ -258,6 +273,7 @@ fn sum(bytes: u64, files: u64, folders: u64) -> Sum {
 const ALL: How<'static> = How {
     until: None,
     online: false,
+    link: false,
     look: &|_| Look::Enter,
 };
 
@@ -270,6 +286,11 @@ fn counted(vfs: &Vfs, way: &str, how: &How<'_>) -> (Option<Sum>, Vec<(VPath, Sum
         }
     });
     (sum, done)
+}
+
+/// A desk that counts what `vfs` lists, on the disks [`Made`] up here.
+pub(crate) fn desk_of(vfs: &Vfs) -> Desk {
+    Desk::with(vfs.clone(), Arc::new(Made::default()), PACE)
 }
 
 #[test]
@@ -290,6 +311,7 @@ fn every_folder_below_has_its_sum() {
         &mut |step| match step {
             Step::File { folder, entry } => files.push(folder.join(&entry.name).expect("a name")),
             Step::Done { folder, sum } => done.push((folder.clone(), sum)),
+            Step::LeftOut { .. } => panic!("nothing is left out"),
         },
     );
     assert_eq!(whole, Some(sum(18, 3, 3)));
@@ -381,6 +403,33 @@ fn a_link_is_not_followed_and_another_volume_not_entered() {
 }
 
 #[test]
+fn the_link_that_is_asked_for_is_followed_when_that_is_wanted() {
+    let mut memory = Memory::of(&[
+        ("top/mnt/a", 5),
+        ("top/mnt/sub/b", 7),
+        ("top/mnt/sub/link/c", 9),
+    ]);
+    memory.item("top/mnt").kind = EntryKind::Symlink;
+    memory.item("top/mnt/sub/link").kind = EntryKind::Symlink;
+    let (vfs, memory) = vfs_of(memory);
+    let unread = Sum {
+        unreadable: 1,
+        whole: false,
+        ..Sum::NONE
+    };
+    assert_eq!(counted(&vfs, "top/mnt", &ALL).0, Some(unread));
+    assert_eq!(memory.listed(), []);
+    let how = How { link: true, ..ALL };
+    let (all, done) = counted(&vfs, "top/mnt", &how);
+    // The one in it is an item as any.
+    assert_eq!(all, Some(sum(12, 3, 1)));
+    assert_eq!(done[0].0, at("top/mnt/sub"));
+    assert_eq!(memory.listed(), ["top/mnt", "top/mnt/sub"].map(at));
+    // A folder that is no link is what it was.
+    assert_eq!(counted(&vfs, "top/mnt/sub", &how).0, Some(sum(7, 2, 0)));
+}
+
+#[test]
 fn an_online_folder_is_not_entered_and_the_sum_says_so() {
     let mut memory = Memory::of(&[("top/cloud/a", 5), ("top/b", 7)]);
     memory.item("top/cloud").attributes |= Attributes::OFFLINE;
@@ -404,6 +453,58 @@ fn an_online_folder_is_not_entered_and_the_sum_says_so() {
         ..ALL
     };
     assert_eq!(counted(&vfs, "top", &how).0, Some(sum(12, 2, 1)));
+}
+
+#[test]
+fn it_tells_what_it_leaves_out_and_why() {
+    let mut memory = Memory::of(&[
+        ("top/cloud/a", 5),
+        ("top/disk/b", 7),
+        ("top/locked/c", 1),
+        ("top/sub/d", 2),
+        ("top/sub/back/", 0),
+    ]);
+    memory.item("top/cloud").attributes |= Attributes::OFFLINE;
+    memory.item("top/disk").volume_id = Some(VolumeId(2));
+    memory.item("top/sub/back").file_id = memory.item("top").file_id;
+    let (vfs, _) = vfs_of(memory);
+    let told = |way: &str| {
+        let mut told = Vec::new();
+        count(
+            &vfs,
+            &at(way),
+            &ALL,
+            &CancelToken::new(),
+            &mut |step| match step {
+                Step::LeftOut { folder, why } => told.push((folder.clone(), Some(why))),
+                Step::Done { folder, .. } => told.push((folder.clone(), None)),
+                Step::File { .. } => {}
+            },
+        );
+        told.retain(|(folder, _)| *folder != at("top"));
+        told.sort_by(|one, other| one.0.cmp(&other.0));
+        told
+    };
+    assert_eq!(
+        told("top"),
+        [
+            (at("top/cloud"), Some(Apart::Online)),
+            (at("top/cloud"), None),
+            (at("top/disk"), Some(Apart::Elsewhere)),
+            (at("top/locked"), None),
+            (at("top/sub"), None),
+            (at("top/sub/back"), Some(Apart::Twice)),
+        ]
+    );
+    // So it does of the one that is asked for.
+    assert_eq!(
+        told("top/cloud"),
+        [
+            (at("top/cloud"), Some(Apart::Online)),
+            (at("top/cloud"), None)
+        ]
+    );
+    assert_eq!(told("top/locked"), [(at("top/locked"), None)]);
 }
 
 #[test]

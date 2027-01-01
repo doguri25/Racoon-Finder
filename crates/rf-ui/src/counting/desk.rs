@@ -657,6 +657,7 @@ impl Shared {
                 .limit
                 .and_then(|limit| Instant::now().checked_add(limit)),
             online: false,
+            link: false,
             look: &look,
         };
         let keep = |found: &mut Vec<(Arc<str>, Sum)>| {
@@ -687,6 +688,7 @@ impl Shared {
                         keep(&mut found);
                     }
                 }
+                Step::LeftOut { .. } => {}
             },
         );
         let mut kept = self.kept();

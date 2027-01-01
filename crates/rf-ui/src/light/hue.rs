@@ -230,6 +230,34 @@ impl Tally {
     }
 }
 
+/// How many bytes of each kind a folder holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Weights([u64; Hue::ALL.len()]);
+
+impl Weights {
+    /// Adds `bytes` of `hue`.
+    pub fn add(&mut self, hue: Hue, bytes: u64) {
+        let weight = &mut self.0[hue as usize];
+        *weight = weight.saturating_add(bytes);
+    }
+
+    /// Adds what `other` holds.
+    pub fn add_all(&mut self, other: &Weights) {
+        for hue in Hue::ALL {
+            self.add(hue, other.0[hue as usize]);
+        }
+    }
+
+    /// The kind with the most bytes, or the first of such in [`Hue::ALL`]. `None` when there are no bytes.
+    #[must_use]
+    pub fn heaviest(&self) -> Option<Hue> {
+        let weight = |hue: &Hue| self.0[*hue as usize];
+        // The last of the largest is taken: it is the first of all from behind.
+        let heaviest = Hue::ALL.into_iter().rev().max_by_key(weight);
+        heaviest.filter(|hue| weight(hue) > 0)
+    }
+}
+
 impl FromIterator<Hue> for Tally {
     fn from_iter<T: IntoIterator<Item = Hue>>(hues: T) -> Tally {
         let mut tally = Tally::default();
@@ -279,5 +307,24 @@ mod tests {
             [(Hue::Picture, 2), (Hue::Folder, 1), (Hue::Code, 1)]
         );
         assert_eq!(Tally::default().ranked(), []);
+    }
+
+    #[test]
+    fn the_heaviest_kind_is_that_with_the_most_bytes() {
+        let mut weights = Weights::default();
+        assert_eq!(weights.heaviest(), None);
+        weights.add(Hue::Code, 0);
+        assert_eq!(weights.heaviest(), None);
+        weights.add(Hue::Code, 5);
+        weights.add(Hue::Picture, 3);
+        assert_eq!(weights.heaviest(), Some(Hue::Code));
+        let mut more = Weights::default();
+        more.add(Hue::Picture, 2);
+        weights.add_all(&more);
+        // As much of both: always the same one.
+        assert_eq!(weights.heaviest(), Some(Hue::Picture));
+        weights.add(Hue::Other, u64::MAX);
+        weights.add(Hue::Other, 1);
+        assert_eq!(weights.heaviest(), Some(Hue::Other));
     }
 }

@@ -61,6 +61,7 @@ pub mod tree;
 pub mod ui_bridge;
 pub mod unpack;
 pub mod update;
+pub mod usage;
 pub mod viewer;
 pub mod windows;
 pub mod winx;

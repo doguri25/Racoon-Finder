@@ -175,7 +175,7 @@ macro_rules! area {
 }
 
 /// The areas, each a file in every language's folder (a test holds the folders to this list).
-const AREAS: [(&str, &str, &str); 34] = [
+const AREAS: [(&str, &str, &str); 35] = [
     area!("appmenu"),
     area!("archive"),
     area!("batch"),
@@ -210,6 +210,7 @@ const AREAS: [(&str, &str, &str); 34] = [
     area!("trash"),
     area!("ui"),
     area!("update"),
+    area!("usage"),
 ];
 
 type Bundle = FluentBundle<FluentResource>;
@@ -1634,6 +1635,7 @@ mod tests {
             "words/batch.rs",
             "words/compare.rs",
             "words/dups.rs",
+            "words/usage.rs",
             "format.rs",
         ] {
             let source = std::fs::read_to_string(src.join(file)).expect("a Rust file");

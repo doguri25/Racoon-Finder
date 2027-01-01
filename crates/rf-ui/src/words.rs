@@ -36,11 +36,13 @@ mod batch;
 mod compare;
 mod dups;
 mod stickers;
+mod usage;
 
 pub use batch::*;
 pub use compare::*;
 pub use dups::*;
 pub use stickers::*;
+pub use usage::*;
 
 use crate::collections::{Added, BadName, LONGEST_NAME, MOST_COLLECTIONS, MOST_IN_ALL, MOST_ITEMS};
 use crate::convert::ConvertProblem;

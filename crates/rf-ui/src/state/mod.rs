@@ -129,6 +129,7 @@ mod tray;
 mod undo_list;
 mod unpack;
 mod update;
+mod usage;
 mod view;
 pub mod view_menu;
 pub mod viewer;

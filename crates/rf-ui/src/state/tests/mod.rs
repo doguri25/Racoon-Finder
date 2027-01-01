@@ -77,6 +77,7 @@ mod trees;
 mod undo_list;
 mod unpack;
 mod update;
+mod usage;
 mod view;
 mod viewer;
 mod windows;
