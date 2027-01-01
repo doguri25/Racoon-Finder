@@ -64,7 +64,11 @@ jobs:
         run: cargo build --release --locked -p raccoon-finder
         env:
           # Windows: link the C runtime into the .exe so it runs without the Visual C++ redistributable.
-          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+          # Intel and AMD: what draws (fearless_simd) is there once for every processor and once more for
+          # those with AVX2, and not in the two forms between and above them, which are as large.
+          RUSTFLAGS: >-
+            ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+            ${{ runner.arch == 'X64' && '--cfg disable_dispatch_sse4_2 --cfg disable_dispatch_avx512' || '' }}
       # The launcher the Explorer replacement registers (apps/rf-open, PRD WINX-03): built with its
       # own small profile, and under 1 MB or the job fails.
       - name: Build the launcher (Windows)

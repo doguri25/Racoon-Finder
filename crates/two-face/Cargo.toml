@@ -1,0 +1,19 @@
+[package]
+name = "two-face"
+description = "Takes the place of the crate of this name, the syntaxes of programming languages, for the coloured code of Typst that nothing here sets."
+# The version of the one it stands for: what asks for that one is given this (`[patch.crates-io]`).
+version = "0.4.5"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+syntect-fancy = []
+
+[dependencies]
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "ravif"
+description = "Takes the place of the crate of this name, the encoder of AVIF, which nothing here calls."
+# The version of the one it stands for: what asks for that one is given this (`[patch.crates-io]`).
+version = "0.13.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+asm = []
+threading = []
+
+[dependencies]
+imgref = "1.12.3"
+rgb = { version = "0.8.53", default-features = false }
+
+[lints]
+workspace = true
