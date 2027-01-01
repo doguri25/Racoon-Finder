@@ -1,5 +1,6 @@
 //! The pictures of a file, as far as they can be drawn smaller and look the same.
 
+use std::collections::HashSet;
 use std::io::Cursor;
 
 use image::codecs::jpeg::{JpegDecoder, JpegEncoder};
@@ -29,6 +30,32 @@ pub(super) struct Drawn {
     pub jpeg: Vec<u8>,
     pub width: u32,
     pub height: u32,
+}
+
+/// How many pictures are in `document`, those that are only the shape of another one aside.
+pub(super) fn count(document: &Document) -> usize {
+    let streams = document.objects.values();
+    let streams = streams.filter_map(|object| object.as_stream().ok());
+    let pictures = streams.filter(|stream| {
+        let says = |key: &[u8]| entry(document, &stream.dict, key);
+        says(b"Subtype") == &"Image".into() && says(b"ImageMask") != &Object::Boolean(true)
+    });
+    let (mut count, mut masks) = (0, HashSet::new());
+    for picture in pictures {
+        count += 1;
+        for mask in [b"SMask".as_slice(), b"Mask"] {
+            let mask = picture.dict.get(mask).and_then(Object::as_reference);
+            masks.extend(mask.ok());
+        }
+    }
+    let masks = masks.into_iter().filter(|mask| {
+        let mask = document
+            .objects
+            .get(mask)
+            .and_then(|it| it.as_stream().ok());
+        mask.is_some_and(|mask| entry(document, &mask.dict, b"ImageMask") != &Object::Boolean(true))
+    });
+    count - masks.count().min(count)
 }
 
 impl Scan<'_> {

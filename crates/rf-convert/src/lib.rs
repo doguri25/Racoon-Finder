@@ -8,6 +8,7 @@
 //!
 //! - [`Kind`] tells what a file is by its name, and [`Kind::becomes`] what it can be made into.
 //! - [`convert`] does it. It blocks: call it on a worker thread.
+//! - [`TextReader`] tells what is written in a document ([`DocumentText`]), in such a program too.
 //!
 //! Archives are packed again by the jobs that pack and unpack: here they only have a kind.
 
@@ -35,6 +36,7 @@ mod picture;
 mod run;
 mod smaller;
 mod table;
+mod text;
 mod whole;
 mod work;
 
@@ -44,6 +46,7 @@ pub use rf_vfs::convert::{
 };
 pub use rf_vfs::{CancelToken, Password};
 pub use run::begin;
+pub use text::{DocumentText, NoText, Part, Piece, Place, TextKind, TextReader, text_kind};
 use work::Task;
 
 /// What a file is, as far as it matters for what it can become.

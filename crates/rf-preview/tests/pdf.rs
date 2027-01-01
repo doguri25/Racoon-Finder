@@ -187,6 +187,23 @@ fn words_come_in_reading_order() {
 }
 
 #[test]
+fn what_is_no_word_of_the_page_is_told() {
+    let mut make = Make::new();
+    let (font, write) = make.font("onbeside", false);
+    let (on, beside) = (write("on"), write("beside"));
+    // Two letters that the font has no name for, which are on the page, and one that is not.
+    let content = format!(
+        "BT /F 11 Tf 50 700 Td {on} Tj 0 -14 Td <0fff0ffe> Tj 0 300 Td {beside} Tj <0fff> Tj ET"
+    );
+    make.page(&content, &format!("/Font << /F {font} 0 R >>"), "");
+    let words = words_of(&open(make.done()), 0);
+    assert_eq!(text(&words), "on");
+    assert_eq!(words.beyond, "beside");
+    assert_eq!(words.nameless, 2);
+    assert!(!words.is_cut);
+}
+
+#[test]
 fn letters_are_put_together_as_they_are_read() {
     // A heading whose letters stand apart, a sign of two letters, Hangul in its parts, an accent,
     // and what is drawn twice to look bold.

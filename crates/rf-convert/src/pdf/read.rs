@@ -1,12 +1,17 @@
 //! What pages say and show.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
 use std::sync::Arc;
 
 use rf_preview::pdf::{Document, NoPage, NoPdf, PageSize, read};
+use rf_vfs::CancelToken;
 
+use super::beside::Beside;
+use super::layers::Layers;
 use super::open::LARGEST;
+use crate::text::{Gathered, Part, Place, number};
 use crate::work::{self, Work, share};
 use crate::{Made, NotMade, Password, PictureFormat, picture, whole};
 
@@ -65,6 +70,106 @@ pub(super) fn text(work: &mut Work<'_>) -> Result<Vec<Made>, NotMade> {
     }
     let name = work.named(".txt");
     whole::one(work, name, |file| Ok(file.write_all(text.as_bytes())?))
+}
+
+/// See [`words`](super::words).
+pub(super) fn words(
+    bytes: Vec<u8>,
+    gathered: &mut Gathered,
+    cancel: &CancelToken,
+) -> Result<(), NotMade> {
+    let mut beside = Beside::of(&bytes);
+    let layers = beside.as_mut().ok().and_then(|beside| beside.layers.take());
+    let document = opened(bytes, &[])?;
+    let count = document.pages().len();
+    gathered.set_pages(count);
+    let (mut on_pages, mut beyond) = (String::new(), String::new());
+    // The lines of each page, where there are more on layers that are not shown.
+    let mut lines = Vec::new();
+    let mut painter = document.painter();
+    for index in 0..count {
+        if cancel.is_cancelled() {
+            return Err(NotMade::Cancelled);
+        }
+        if gathered.is_full() {
+            gathered.is_cut();
+            break;
+        }
+        let page = number(index + 1);
+        // One may be damaged, where the others are not.
+        let words = painter.words(index).unwrap_or_default();
+        let text = words.text(0..words.len());
+        gathered.put(Place::Page(page), false, &text);
+        gathered.add_strange(words.nameless);
+        if words.is_cut {
+            gathered.is_cut();
+        }
+        if !words.beyond.trim().is_empty() {
+            beyond.push_str(&words.beyond);
+            beyond.push('\n');
+        }
+        if text.trim().is_empty() && words.nameless == 0 {
+            gathered.no_text_on(page);
+        }
+        if beside
+            .as_ref()
+            .is_ok_and(|beside| !beside.values.is_empty())
+        {
+            on_pages.extend(text.chars().filter(|letter| !letter.is_whitespace()));
+        }
+        if layers.is_some() {
+            lines.push(text.lines().map(str::to_owned).collect());
+        }
+    }
+    drop(painter);
+    drop(document);
+    gathered.put(Place::HiddenText, true, &beyond);
+    if let Some(mut layers) = layers {
+        let read = on_layers(&mut layers, &mut lines, gathered, cancel);
+        match read {
+            Err(why @ (NotMade::Cancelled | NotMade::TooLarge)) => return Err(why),
+            Err(_) => gathered.not_read(Part::HeadsAndNotes),
+            Ok(()) => {}
+        }
+    }
+    match beside {
+        Ok(beside) => beside.put(&on_pages, gathered),
+        Err(_) => gathered.not_read(Part::HeadsAndNotes),
+    }
+    Ok(())
+}
+
+/// Keeps what is on `layers`, which are not shown, and is none of the `lines` of its page.
+fn on_layers(
+    layers: &mut Layers,
+    lines: &mut [HashSet<String>],
+    gathered: &mut Gathered,
+    cancel: &CancelToken,
+) -> Result<(), NotMade> {
+    let mut hidden = String::new();
+    for alone in [true, false] {
+        let bytes = layers.shown(alone).ok_or(NotMade::Broken)?;
+        let document = opened(bytes, &[])?;
+        let mut painter = document.painter();
+        for (index, lines) in lines.iter_mut().enumerate() {
+            if cancel.is_cancelled() {
+                return Err(NotMade::Cancelled);
+            }
+            let words = painter.words(index).unwrap_or_default();
+            if words.is_cut {
+                gathered.is_cut();
+            }
+            for line in words.text(0..words.len()).lines() {
+                if !lines.contains(line) {
+                    hidden.push_str(line);
+                    hidden.push('\n');
+                    lines.insert(line.to_owned());
+                }
+            }
+        }
+    }
+    gathered.put(Place::HiddenText, true, &hidden);
+    Ok(())
 }
 
 /// See [`pages`](super::pages).

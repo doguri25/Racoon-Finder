@@ -79,6 +79,12 @@ pub struct PageWords {
     /// The first letter of each line, and whether the line runs down the page.
     lines: Vec<(usize, bool)>,
     pub links: Vec<Link>,
+    /// How many letters the page shows beside these, whose fonts do not say which they are.
+    pub nameless: usize,
+    /// What is written beside the page, where nobody sees it.
+    pub beyond: String,
+    /// The page took too long, or has more letters than are kept.
+    pub is_cut: bool,
 }
 
 impl PageWords {
@@ -361,24 +367,41 @@ pub fn read(
     let shown = Rect::new(0.0, 0.0, f64::from(size.width), f64::from(size.height));
     let mut context = Context::new(upright, shown, &cache, page.xref(), settings.clone());
     let mut reader = Reader {
-        lines: Vec::new(),
-        last: 0,
+        on_page: Lines::default(),
+        beyond: Lines::default(),
         shown,
         letters: 0,
+        nameless: 0,
+        is_cut: false,
         begun: Instant::now(),
         fonts: finding_fonts(),
     };
     interpret_page(page, &mut context, &mut reader);
-    written(joined(reader.lines))
+    let beyond = written(joined(reader.beyond.lines));
+    PageWords {
+        nameless: reader.nameless,
+        beyond: beyond.text(0..beyond.len()),
+        is_cut: reader.is_cut,
+        ..written(joined(reader.on_page.lines))
+    }
+}
+
+/// The lines that letters have been put into so far.
+#[derive(Default)]
+struct Lines {
+    lines: Vec<Line>,
+    /// The line the last letter went to.
+    last: usize,
 }
 
 /// A device that draws nothing and keeps the letters.
 struct Reader {
-    lines: Vec<Line>,
-    /// The line the last letter went to.
-    last: usize,
+    on_page: Lines,
+    beyond: Lines,
     shown: Rect,
     letters: usize,
+    nameless: usize,
+    is_cut: bool,
     begun: Instant,
     /// How long the fonts of the system took to find before that.
     fonts: Duration,
@@ -392,9 +415,6 @@ impl Reader {
     }
 
     fn letter(&mut self, glyph: &Glyph<'_>, at: Affine, down: bool) {
-        let Some(text) = glyph.as_unicode() else {
-            return;
-        };
         let advance = match glyph {
             Glyph::Outline(glyph) => glyph.advance_width(),
             Glyph::Type3(glyph) => glyph.advance_width(),
@@ -405,10 +425,11 @@ impl Reader {
         let Some(place) = bounds(&corners) else {
             return;
         };
-        // What stands off the page is not on it.
-        if !self.shown.inflate(1.0, 1.0).contains(place.center()) {
+        let is_on_page = self.shown.inflate(1.0, 1.0).contains(place.center());
+        let Some(text) = glyph.as_unicode() else {
+            self.nameless += usize::from(is_on_page);
             return;
-        }
+        };
         let up = (corners[1] - corners[0]).hypot() / (ABOVE - BELOW) * 1000.0;
         let (from, to, side) = if down {
             // From the middle of its head to that of its foot.
@@ -429,7 +450,12 @@ impl Reader {
         let along = along / length;
         let far = |point: Point| point.to_vec2().dot(along);
         self.letters += 1;
-        self.put(
+        let lines = if is_on_page {
+            &mut self.on_page
+        } else {
+            &mut self.beyond
+        };
+        lines.put(
             along,
             down,
             Mark {
@@ -447,7 +473,9 @@ impl Reader {
             },
         );
     }
+}
 
+impl Lines {
     /// Puts `mark` into the line it stands on, the nearest when there are two, or begins one.
     fn put(&mut self, along: Vec2, down: bool, mark: Mark) {
         let gap = |line: &Line| {
@@ -498,6 +526,7 @@ impl<'a> Device<'a> for Reader {
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, _: &DrawMode) {
         // What was read by then is better than nothing.
         if self.is_late() || self.letters > MOST_LETTERS {
+            self.is_cut = true;
             return;
         }
         let down = run.writing_mode() == WritingMode::Vertical;

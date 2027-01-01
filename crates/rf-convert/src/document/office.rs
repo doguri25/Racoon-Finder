@@ -16,7 +16,7 @@ use zip::ZipArchive;
 
 use super::Drawn;
 use super::fonts::{self, HANGUL};
-use crate::parts::{Parts, each, said, said_as};
+use crate::parts::{Parts, said, slides_in};
 use crate::whole::going;
 use crate::{NotMade, table};
 
@@ -116,18 +116,11 @@ fn slides_of(bytes: &[u8], cancel: &CancelToken) -> Result<Slides, NotMade> {
     const LIST: &str = "ppt/presentation.xml";
     let mut parts = Parts::of(bytes)?;
     let links = parts.links(LIST)?;
-    let mut listed = Vec::new();
-    each(&mut parts.reader(LIST)?, |tag| {
-        if tag.local_name().as_ref() == b"sldId" {
-            let id = said(tag, "r:id").or_else(|| said_as(tag, "id"));
-            let link = id.and_then(|id| links.get(&id));
-            listed.push(link.ok_or(NotMade::Broken)?.part.clone());
-        }
-        Ok(())
-    })?;
+    let listed = slides_in(&mut parts.reader(LIST)?, &links)?;
     let mut slides = Slides::default();
     for part in listed {
         going(cancel)?;
+        let part = part.ok_or(NotMade::Broken)?;
         let mut reader = parts.reader(&part)?;
         let mut held = Vec::new();
         let mut is_hidden = None;
@@ -238,7 +231,7 @@ mod tests {
     use zip::ZipWriter;
     use zip::write::SimpleFileOptions;
 
-    use super::super::files::{docx, packed, pptx, slide, slides, xlsx, xlsx_with};
+    use super::super::files::{docx, packed, pptx, sectioned, slide, slides, xlsx, xlsx_with};
     use super::*;
 
     fn made(bytes: &[u8]) -> Result<Drawn, NotMade> {
@@ -307,6 +300,8 @@ mod tests {
         assert!(!is_partial(&xlsx("1")));
         let one = slide("one", "");
         assert!(!is_partial(&slides(&[&one, &one])));
+        // A section names its slides once more, and they are not there twice.
+        assert_eq!(drawn(&sectioned(&[&one, &one])), [true, true]);
         // One that is not to be shown is not, as in the program it is from.
         let hidden = slides(&[&one, &slide("two", "show=\"0\"")]);
         assert_eq!(drawn(&hidden), [true]);

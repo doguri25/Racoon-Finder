@@ -4,9 +4,11 @@
 //! numbered anew ([`copy`]); nothing is changed in a file as it is. What pages say and show is read by
 //! `rf_preview::pdf`, as everywhere else in the app.
 
+mod beside;
 mod book;
 mod copy;
 mod form;
+mod layers;
 mod lock;
 mod open;
 mod outline;
@@ -16,14 +18,16 @@ mod scan;
 mod smaller;
 mod target;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 mod tree;
 
 use std::ffi::OsString;
 
 use lopdf::Document;
 use rf_preview::guarded;
+use rf_vfs::CancelToken;
 
+use crate::text::{Gathered, NoText};
 use crate::work::{Work, share};
 use crate::{Made, NotMade, Password, PictureFormat, What, whole};
 use book::Book;
@@ -67,6 +71,15 @@ pub(crate) fn pages(
     format: PictureFormat,
 ) -> Result<Vec<Made>, NotMade> {
     read::pages(work, bytes, format)
+}
+
+/// Keeps what is written on the pages of the PDF file in `bytes`, and what it has beside them.
+pub(crate) fn words(
+    bytes: Vec<u8>,
+    gathered: &mut Gathered,
+    cancel: &CancelToken,
+) -> Result<(), NoText> {
+    Ok(read::words(bytes, gathered, cancel)?)
 }
 
 /// A file with the pages that `list` asks for: `1-3, 5`.

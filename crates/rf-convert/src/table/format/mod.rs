@@ -15,6 +15,8 @@ use parse::Token;
 pub(super) struct Format {
     /// For what is above nothing, below and nothing itself, or as each says.
     sections: Vec<Section>,
+    /// A cell with a text shows nothing: `;;;`, with which somebody hides what is in it.
+    pub hides_texts: bool,
 }
 
 #[derive(Debug)]
@@ -149,6 +151,12 @@ impl Format {
             }
             Kind::Unknown => digits::plain(value),
         }
+    }
+
+    /// Whether `value` is shown as a day or a time.
+    pub fn is_of_time(&self, value: f64) -> bool {
+        let section = self.section(value);
+        section.is_some_and(|(section, _)| section.kind == Kind::Date)
     }
 
     /// The section for `value`, and whether it is one for what is below nothing alone.

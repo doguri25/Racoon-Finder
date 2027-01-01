@@ -145,7 +145,7 @@ pub(super) fn to_text(
     Ok(text.into_bytes())
 }
 
-fn open(bytes: &[u8], passwords: &[Password]) -> Result<DocumentCore, NotMade> {
+pub(super) fn open(bytes: &[u8], passwords: &[Password]) -> Result<DocumentCore, NotMade> {
     work::opened(passwords, |password| open_with(bytes, password))
 }
 
@@ -171,7 +171,7 @@ fn readable(made: Vec<u8>) -> Result<Vec<u8>, NotMade> {
 }
 
 /// What `work` gives. The reason of an error is for those who write the library.
-fn worked<T, E>(work: impl FnOnce() -> Result<T, E>) -> Result<T, NotMade> {
+pub(super) fn worked<T, E>(work: impl FnOnce() -> Result<T, E>) -> Result<T, NotMade> {
     guarded(work).and_then(Result::ok).ok_or(NotMade::Broken)
 }
 

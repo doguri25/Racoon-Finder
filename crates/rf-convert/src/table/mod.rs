@@ -3,7 +3,7 @@
 //! A workbook is a zip of XML files. The little of it that a table needs is written here ([`sheet`]),
 //! and the little that is shown of one is read here ([`book`], [`format`](mod@format)).
 
-mod book;
+pub(crate) mod book;
 mod format;
 mod sheet;
 #[cfg(test)]

@@ -59,6 +59,14 @@ rf-search = { version = "0.14.1", path = "../rf-search" }
 rf-vfs = { version = "0.14.1", path = "../rf-vfs" }
 
 [dev-dependencies]
+# With these a 한글 document is made that is locked as one to be handed out. The versions rhwp has.
+aes = "0.9.4"
+cfb = "0.17.0"
 flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
 kamadak-exif = "0.6.2"
 tempfile = "3.27.0"
+
+# Is the program that reads documents too, so it begins as the app does.
+[[test]]
+name = "reader"
+harness = false

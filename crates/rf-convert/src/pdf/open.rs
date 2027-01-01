@@ -88,20 +88,7 @@ impl Found {
         password: Option<&Password>,
         listed: Option<HashSet<u32>>,
     ) -> Result<Found, NotMade> {
-        let options = LoadOptions {
-            password: password.map(|password| password.text().to_owned()),
-            max_decompressed_size: Some(UNPACKED),
-            force_reconstruct: listed.is_some(),
-            ..LoadOptions::default()
-        };
-        let loaded = guarded(|| Document::load_mem_with_options(bytes, options));
-        let mut document = loaded
-            .ok_or(NotMade::Broken)?
-            .map_err(|error| refused(&error))?;
-        // Without a password, one that needs it opens too, but is empty.
-        if document.trailer.has(b"Encrypt") {
-            return Err(NotMade::Password);
-        }
+        let mut document = loaded(bytes, password, listed.is_some())?;
         let mut lost = missing(&document);
         // Where the file has no list that can be read, nothing says that they never were there.
         if listed.is_some() || !is_rebuilt(&document) {
@@ -125,6 +112,30 @@ impl Found {
     fn is_rebuilt(&self) -> bool {
         is_rebuilt(&self.document)
     }
+}
+
+/// The file in `bytes` as it is. When it is to be `rebuilt`, what it says about the places of its objects is
+/// not believed.
+pub(super) fn loaded(
+    bytes: &[u8],
+    password: Option<&Password>,
+    rebuilt: bool,
+) -> Result<Document, NotMade> {
+    let options = LoadOptions {
+        password: password.map(|password| password.text().to_owned()),
+        max_decompressed_size: Some(UNPACKED),
+        force_reconstruct: rebuilt,
+        ..LoadOptions::default()
+    };
+    let loaded = guarded(|| Document::load_mem_with_options(bytes, options));
+    let document = loaded
+        .ok_or(NotMade::Broken)?
+        .map_err(|error| refused(&error))?;
+    // Without a password, one that needs it opens too, but is empty.
+    if document.trailer.has(b"Encrypt") {
+        return Err(NotMade::Password);
+    }
+    Ok(document)
 }
 
 fn is_rebuilt(document: &Document) -> bool {

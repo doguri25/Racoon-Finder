@@ -1,7 +1,7 @@
 //! What is made of PDF files.
 
 #[path = "../../../../rf-preview/tests/pdf/make.rs"]
-mod make;
+pub(crate) mod make;
 
 mod books;
 mod hostile;

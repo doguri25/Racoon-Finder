@@ -28,7 +28,7 @@ use rf_vfs::CancelToken;
 use serde::{Deserialize, Serialize};
 
 use crate::work::{self, Came, Task};
-use crate::{Kind, NotMade, Order, Password, Progress, Results, What};
+use crate::{Kind, NotMade, Order, Password, Progress, Results, What, text};
 
 /// What the program is started with to convert files, followed by its version.
 const OPTION: &str = "--convert-files";
@@ -68,19 +68,24 @@ enum Said {
     Came(usize, Came),
 }
 
-/// Does what the program was started for, when `args` say that it is to convert files: it ends with what
-/// this gives.
+/// Does what the program was started for, when `args` say that it is to convert files, or to read what is
+/// written in documents ([`TextReader`](crate::TextReader)): it ends with what this gives.
 ///
 /// Call it right after [`rf_preview::apart::begin`], which has the drawings among the files read by yet
 /// another program.
 pub fn begin(args: &[OsString]) -> Option<ExitCode> {
-    if args.first().is_none_or(|first| first != OPTION) {
+    let first = args.first()?;
+    let (memory, serve): (u64, fn() -> io::Result<()>) = if first == OPTION {
+        (MEMORY, serve)
+    } else if first == text::OPTION {
+        (text::MEMORY, text::serve)
+    } else {
         return None;
-    }
+    };
     if args.get(1).is_none_or(|version| version != apart::VERSION) {
         return Some(ExitCode::from(apart::NOT_ME));
     }
-    bounded::bind(MEMORY);
+    bounded::bind(memory);
     let works = thread::Builder::new().stack_size(apart::STACK).spawn(serve);
     let worked = works.ok().and_then(|thread| thread.join().ok());
     Some(match worked {

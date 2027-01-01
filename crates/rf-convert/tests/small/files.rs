@@ -124,6 +124,26 @@ fn spaces() -> String {
 
 /// A PPTX file of `slides`. One that is empty is not there, though the file says that it is.
 pub fn slides(slides: &[&str]) -> Vec<u8> {
+    deck(slides, "")
+}
+
+/// A PPTX file of `slides` that are all in one section, which names them once more.
+pub fn sectioned(slides: &[&str]) -> Vec<u8> {
+    let main = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+    let mut named = String::new();
+    for index in 0..slides.len() {
+        let _ = write!(named, "<p14:sldId id=\"{}\"/>", 256 + index);
+    }
+    let sections = format!(
+        "<p:extLst><p:ext uri=\"{{521415D9-36F7-43E2-AB2F-B90AF26B5E84}}\">\
+         <p14:sectionLst xmlns:p14=\"{main}\"><p14:section name=\"a\" id=\"{{0}}\">\
+         <p14:sldIdLst>{named}</p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst>"
+    );
+    deck(slides, &sections)
+}
+
+/// A PPTX file of `slides`, whose list of them has `more` behind it.
+fn deck(slides: &[&str], more: &str) -> Vec<u8> {
     let (mut list, mut links) = (String::new(), String::new());
     let mut parts = Vec::new();
     for (index, slide) in slides.iter().enumerate() {
@@ -140,7 +160,7 @@ pub fn slides(slides: &[&str]) -> Vec<u8> {
     }
     let presentation = format!(
         "<p:presentation {}><p:sldIdLst>{list}</p:sldIdLst><p:sldSz cx=\"9144000\" cy=\"6858000\"/>\
-         </p:presentation>",
+         {more}</p:presentation>",
         spaces()
     );
     let types = types("/ppt/presentation.xml", "presentationml.presentation");

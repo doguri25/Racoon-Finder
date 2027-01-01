@@ -49,12 +49,16 @@ pub(super) fn format(code: &str) -> Format {
         sections.push(reading.section());
     }
     // The last of four is for texts, which are not changed, and so is one of fewer that says so.
+    let hides_texts = sections.len() == SECTIONS && sections[SECTIONS - 1].tokens.is_empty();
     sections.truncate(SECTIONS - 1);
     let is_for_texts = |section: &Section| section.tokens.contains(&Token::Typed);
     if sections.len() > 1 && sections.last().is_some_and(is_for_texts) {
         sections.pop();
     }
-    Format { sections }
+    Format {
+        sections,
+        hides_texts,
+    }
 }
 
 struct Reading {

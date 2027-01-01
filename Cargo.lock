@@ -6670,8 +6670,10 @@ dependencies = [
 name = "rf-convert"
 version = "0.14.1"
 dependencies = [
+ "aes 0.9.4",
  "blake3",
  "bytemuck",
+ "cfb 0.17.0",
  "data-url",
  "encoding_rs",
  "flate2",

@@ -2,17 +2,23 @@
 
 use std::io::Write as _;
 
+use rf_vfs::CancelToken;
+
+use crate::text::{Gathered, NoText};
 use crate::work::Work;
 use crate::{Kind, Made, NotMade, What, pdf, whole};
 
 mod closed;
 #[cfg(test)]
 #[path = "../tests/small/files.rs"]
-mod files;
+pub(crate) mod files;
 mod fonts;
 mod hangul;
 mod office;
+mod reading;
+mod tracked;
 mod words;
+mod written;
 
 /// The largest file that is read, in bytes.
 const LARGEST: u64 = 256 * 1024 * 1024;
@@ -57,6 +63,17 @@ pub(crate) fn make(work: &mut Work<'_>) -> Result<Vec<Made>, NotMade> {
     Ok(marked(made, is_partial))
 }
 
+/// Keeps what is written in the 한글 document in `bytes`; with `pages`, by its pages, which are laid out for
+/// that.
+pub(crate) fn words_of_hangul(
+    bytes: &[u8],
+    pages: bool,
+    gathered: &mut Gathered,
+    cancel: &CancelToken,
+) -> Result<(), NoText> {
+    reading::words(bytes, pages, gathered, cancel)
+}
+
 fn marked(mut made: Vec<Made>, is_partial: bool) -> Vec<Made> {
     for made in &mut made {
         made.is_partial = is_partial;
@@ -79,7 +96,6 @@ mod tests {
     use std::ffi::OsStr;
     use std::fs;
 
-    use rf_vfs::CancelToken;
     use tempfile::TempDir;
 
     use super::*;
