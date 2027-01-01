@@ -64,7 +64,7 @@ x11rb = { version = "0.13.2", default-features = false }
 # already in the lock file, with no feature that they do not turn on: `blocking-api` would have every
 # `#[zbus::proxy]` of theirs made twice.
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "5.19.2", default-features = false, features = ["async-io"] }
+zbus = { version = "5.19.3", default-features = false, features = ["async-io"] }
 
 # The tests make a folder that Windows takes for a cloud drive's.
 [target."cfg(windows)".dev-dependencies]
