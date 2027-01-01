@@ -127,6 +127,8 @@ impl Controller {
             .as_ref()
             .map(|state| state.panes()[side].active_tab().view().mode);
         self.facts.shows(side, range.0, range.1);
+        self.counter.shows(side, range.0, range.1);
+        self.schedule_sums();
         self.schedule_facts();
         self.schedule_icons();
         if mode != Some(ViewMode::Details) {

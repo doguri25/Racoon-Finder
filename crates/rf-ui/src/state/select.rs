@@ -147,7 +147,7 @@ impl AppState {
         self.pictures.refreshes += 1;
         let tab = self.tab_mut(side);
         let old = tab.generation();
-        let request = tab.reload();
+        let request = tab.refresh();
         self.relisted(old, request.generation);
         let mut effects = vec![Effect::Load(request)];
         effects.extend(self.look_again_at_document());

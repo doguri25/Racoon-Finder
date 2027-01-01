@@ -232,6 +232,18 @@ view-column-order = Column Order
 view-column-left = Move Left
 view-column-right = Move Right
 view-fit-columns = Size All Columns to Fit
+# A sub-menu: how large the folders of the list are, in the size column. The first three are where that is
+# calculated without being asked for (META-06).
+sizes-menu = Folder Sizes
+sizes-local = Calculate Automatically: Local Drives Only
+sizes-everywhere = Calculate Automatically: Everywhere
+sizes-off = Calculate Automatically: Never
+sizes-chosen = Calculate Selected Folders
+sizes-again = Calculate This List Again
+# Screen readers hear this for the button Stop of the status line too.
+sizes-stop = Stop Calculating
+# The bars below the sizes: how large each item is beside the largest of the list.
+sizes-bars = Show Size Bars
 # The name screen readers hear for the menu of the column heads.
 head-menu-name = Column Header Menu
 view-theme = Theme

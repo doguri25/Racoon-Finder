@@ -89,19 +89,26 @@ export struct FileRow {
     // The way from the listed folder to the one that a head is of, which shows for its name.
     way: string,
     // In a theme of light: the color of its kind (`Theme.trails`), and how large it is beside the largest
-    // file of the list (0..1; 0 for a folder), which the line at its foot is as long as.
+    // item of the list (0..1; 0 for a folder of no known size), which the line at its foot is as long as.
     hue: int,
     share: float,
+    // How large it is beside the largest item, as long as the bar below its size is (0..1), where the
+    // theme has no such lines; 0 for no bar (META-06).
+    part: float,
+    // The size of the folder is one of before: it is being counted again, or will be.
+    size-stale: bool,
+    // What a screen reader hears of the size of a folder; "" while nothing is known of it, and for a file.
+    size-spoken: string,
 }
 
 // What a screen reader hears of an item besides its name: that it was cut, what its tag says, where a
-// cloud drive has its content, and the tags that Finder gave it.
+// cloud drive has its content, the tags that Finder gave it, and how large a folder is.
 export global RowWords {
     pure function joined(first: string, second: string) -> string {
         return first == "" ? second : second == "" ? first : first + ", " + second;
     }
     public pure function description(row: FileRow) -> string {
-        return self.joined(self.joined(self.joined(row.cut ? Tr.row-cut : "", TagWords.long(row.tag)), CloudWords.long(row.cloud)), row.tags);
+        return self.joined(self.joined(self.joined(self.joined(row.cut ? Tr.row-cut : "", TagWords.long(row.tag)), CloudWords.long(row.cloud)), row.tags), row.size-spoken);
     }
 }
 
@@ -213,6 +220,8 @@ export component FileList inherits Rectangle {
     // Which of the columns has the folder of each row, from 1 on, in a list of many folders; 0 in
     // any other.
     in property <int> path-column;
+    // Which of them has the sizes, from 1 on, and the bars below them; 0 for none.
+    in property <int> size-column;
 
     // A click on the head of column `column` (with Shift: `then`).
     callback sort(column: int, then: bool);
@@ -633,6 +642,7 @@ export component FileList inherits Rectangle {
                                     horizontal-alignment: column.align-end ? right : left;
                                     vertical-alignment: center;
                                     overflow: elide;
+                                    opacity: column.id == 1 && row.size-stale ? Theme.dim-hidden : 1;
                                 }
                                 if root.path-column > 0: FolderText {
                                     x: head.col-x(root.path-column - 1);
@@ -640,10 +650,26 @@ export component FileList inherits Rectangle {
                                     height: parent.height;
                                     text: row.path;
                                 }
+                                // How large it is beside the largest item, which its size says too.
+                                if root.size-column > 0 && row.part > 0 && row.group != 1: Rectangle {
+                                    x: head.col-x(root.size-column - 1);
+                                    y: parent.height - 4px;
+                                    width: head.w(root.size-column - 1);
+                                    height: 3px;
+                                    border-radius: 1.5px;
+                                    background: Theme.border;
+
+                                    Rectangle {
+                                        x: 0;
+                                        width: max(2px, parent.width * row.part);
+                                        border-radius: 1.5px;
+                                        background: Theme.accent;
+                                    }
+                                }
                             }
 
-                            // The trail of a file in a theme of light: the larger the file is, the
-                            // longer. The size is in its column too, for who does not see it.
+                            // The trail of an item in a theme of light: the larger it is, the longer.
+                            // The size is in its column too, for who does not see it.
                             if Theme.trailed && row.share > 0: Rectangle {
                                 x: head.pad;
                                 y: parent.height - 2px;

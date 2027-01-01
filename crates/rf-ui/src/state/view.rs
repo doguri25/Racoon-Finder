@@ -27,6 +27,7 @@ use rf_vfs::{ShellPlace, SortBy, SortKey, SortOrder, SortSpec};
 
 use super::{AppState, Effect};
 use crate::collections::collection_at;
+use crate::counting::desk::Counted;
 use crate::dialogs::{Confirm, Modal};
 use crate::format::folder_label;
 use crate::pane::Pane;
@@ -1018,6 +1019,14 @@ impl AppState {
             tab.learn(generation, told);
         }
         Vec::new()
+    }
+
+    /// Folders were told of that were asked for with `turn`: the tab that waits for them takes their sizes,
+    /// also when it has listed its folder again since. `false` when none does any more.
+    pub fn folders_counted(&mut self, turn: u64, told: Vec<Counted>) -> bool {
+        let mut tabs = self.panes.iter_mut().flat_map(Pane::tabs_mut);
+        let tab = tabs.find(|tab| tab.sums().has(turn));
+        tab.is_some_and(|tab| tab.counted(turn, told))
     }
 
     /// The tags of items of the listing `generation` were read: the tab that shows it takes them.

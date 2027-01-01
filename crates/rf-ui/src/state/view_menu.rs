@@ -34,7 +34,8 @@
 //!   look now;
 //! - `sort:N`, `then:N` (−1 for none), `ascending`, `descending`, `then-ascending` and
 //!   `then-descending` (each only when the direction is not that already), `column:N`,
-//!   `move-column:FROM:SLOT`: the active pane's order and columns;
+//!   `move-column:FROM:SLOT`, `sums:NAME`: the active pane's order, its columns and the sizes of
+//!   its folders;
 //! - `even-split` and `divider:STEP`: the divider between the panes;
 //! - and `;done` after any of them: the keys go to the panes once the menu has closed (an item
 //!   of a sub-menu), with the window's `app-menu-keys-later("back")`.
@@ -45,7 +46,7 @@ use rf_jobs::Scheduling;
 use super::Column;
 use super::archive::encoding_menu;
 use super::menu::MenuItem;
-use super::pane_menus::{FILE_COLUMNS, HeadMenuFacts, column_items};
+use super::pane_menus::{FILE_COLUMNS, HeadMenuFacts, SumFacts, SumList, column_items};
 use crate::settings::{
     ArchiveSettings, DateStyle, FormatSettings, PhotoSettings, SizeStyle, TransferSettings,
     Verified, VerifyWith,
@@ -86,6 +87,8 @@ pub struct ViewMenuFacts {
     pub shows: Vec<bool>,
     /// The titles of the columns after the name, in their order.
     pub columns: Vec<String>,
+    /// The sizes of its folders: `None` in a window without the app's controller, in the tests.
+    pub sums: Option<SumFacts>,
     /// How many tabs the active pane has, which one shows, and what can be done to it.
     pub tabs: usize,
     pub active_tab: usize,
@@ -175,6 +178,7 @@ impl Default for ViewMenuFacts {
             folders_first: true,
             shows: vec![true; Column::COUNT],
             columns: Vec::new(),
+            sums: None,
             tabs: 1,
             active_tab: 0,
             tab_pinned: false,
@@ -320,7 +324,9 @@ pub fn view_menu(
         // 내 PC shows its drives as tiles, in their order, and nothing else (NAV-16).
         MenuItem::submenu(word("view-mode"), m.view_mode()).enabled_if(f.place != 2),
         MenuItem::submenu(word("view-sort"), m.sort()).enabled_if(f.place != 2),
-        MenuItem::submenu(word("view-columns"), m.columns()).enabled_if(f.mode == 0),
+        // An order by size counts the folders in the other views too, which can be stopped here.
+        MenuItem::submenu(word("view-columns"), m.columns())
+            .enabled_if(f.mode == 0 || f.sums.is_some_and(|sums| sums.list == SumList::Counting)),
         MenuItem::separator(),
         MenuItem::submenu(word("view-theme"), m.theme()),
         MenuItem::separator(),
@@ -534,6 +540,7 @@ impl Maker<'_> {
             place: f.place,
             shows: f.shows.clone(),
             columns: f.columns.clone(),
+            sums: f.sums,
         };
         column_items(&facts, self.word, self.key, &|id| format!("{id};done"))
     }
@@ -1124,6 +1131,7 @@ pub fn view_menu_words() -> Vec<String> {
                 place,
                 stacked: flipped,
                 encoding: flipped.then_some(NameEncoding::Auto),
+                sums: Some(SumFacts::default()),
                 tab_pinned: flipped,
                 system_menu_offered: true,
                 system_files: true,

@@ -123,6 +123,11 @@ impl AppState {
         self.jobs.active()
     }
 
+    /// Whether a job is at work now ([`JobRows::at_work`](crate::jobs::JobRows::at_work)).
+    pub fn jobs_at_work(&self) -> bool {
+        self.jobs.at_work()
+    }
+
     /// Takes the speed samples of the running jobs that are due at `now`, for the graphs of
     /// their rows ([`crate::jobs::SpeedSamples`]); the window calls it about every second while
     /// jobs are under way. `true` if a graph has a new sample to show.
@@ -1961,6 +1966,23 @@ pub(super) fn touched_folders(report: &JobReport) -> Vec<VPath> {
         .chain(touched_paths(report).into_iter().filter_map(VPath::parent))
         .filter(|folder| seen.insert(folder.clone()))
         .collect()
+}
+
+/// The items the job of `report` may have changed with all that is in them, each once: those it made or took
+/// away, and those it put others into, but for what a copy only read.
+pub(crate) fn changed_items(report: &JobReport) -> Vec<VPath> {
+    let mut items: Vec<VPath> = touched_items(report)
+        .into_iter()
+        .map(|(item, _)| item)
+        .collect();
+    if let JobSpec::Transfer(transfer) = &report.spec {
+        // A target may be among what the same copy read, as one of two that come together.
+        let into = transfer.items.iter().filter(|it| it.target != it.source);
+        items.extend(into.map(|it| it.target.clone()));
+    }
+    let mut seen = HashSet::new();
+    items.retain(|item| seen.insert(item.clone()));
+    items
 }
 
 /// The items the job of `report` touched, as [`touched_paths`] names them but for what a copy only

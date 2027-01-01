@@ -35,12 +35,14 @@ use rf_vfs::{PackFormat, ShellPlace};
 mod batch;
 mod compare;
 mod dups;
+mod sizes;
 mod stickers;
 mod usage;
 
 pub use batch::*;
 pub use compare::*;
 pub use dups::*;
+pub use sizes::*;
 pub use stickers::*;
 pub use usage::*;
 

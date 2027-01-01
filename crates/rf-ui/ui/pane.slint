@@ -16,7 +16,7 @@ import { Icon } from "icons.slint";
 import { FileList, FileRow, ColumnView } from "file-list.slint";
 import { FileGrid } from "file-grid.slint";
 import { Shortcuts } from "shortcuts.slint";
-import { ScrollCue, EdgeScroll, OutlineButton } from "widgets.slint";
+import { ScrollCue, EdgeScroll, OutlineButton, TextButton } from "widgets.slint";
 import { DeepStrip } from "deep-strip.slint";
 import { TrashStrip, TrashView } from "trash-strip.slint";
 import { DragPointer, DropPlace, DropAt } from "list-parts.slint";
@@ -245,6 +245,8 @@ export struct PaneView {
     // Which of `columns` has the folder of each row, from 1 on, in a list of many folders; 0 in any
     // other.
     path-column: int,
+    // Which of them has the sizes, from 1 on; 0 for none.
+    size-column: int,
     // The column the rows are sorted by first and its direction, the column of the second key
     // (-1 for none) and its direction, and whether folders come first.
     sort-key: int,
@@ -256,6 +258,9 @@ export struct PaneView {
     own-view: bool,
     // The parts of the status line, the most worth first, one to a line (`StatusFit`).
     status: string,
+    // How far the count of the folders of the list is, at the end of the status line; empty while nobody
+    // waits for one.
+    counting: string,
     // How many items the list has, behind it in a theme of light (`Theme.number`); empty when
     // there is nothing to count.
     count: string,
@@ -1517,6 +1522,7 @@ export component Pane inherits Rectangle {
                 cursor: root.view.cursor;
                 columns: root.view.columns;
                 path-column: root.view.path-column;
+                size-column: root.view.size-column;
                 shows: root.view.shows;
                 sort-key: root.view.sort-key;
                 sort-ascending: root.view.sort-ascending;
@@ -1733,7 +1739,7 @@ export component Pane inherits Rectangle {
             Text {
                 x: 16px;
                 // The thumbnails' slider takes the right end in the thumbnail view.
-                width: parent.width - 32px - (root.thumbs ? size-slider-keys.width + 8px : 0px);
+                width: parent.width - 32px - (root.thumbs ? size-slider-keys.width + 8px : 0px) - (root.view.counting == "" ? 0px : counting.width + Theme.gap-m);
                 // A cell is half the font's size: a Hangul syllable (two cells) is a little
                 // narrower than the font's size and a digit a little wider than half of it, so a
                 // line made of both fits by its pixels as it does by its cells; `elide` is for
@@ -1743,6 +1749,34 @@ export component Pane inherits Rectangle {
                 color: Theme.muted;
                 vertical-alignment: center;
                 overflow: elide;
+            }
+
+            // How far the count of the folders is, and its end, which the menu of the columns has too.
+            counting := HorizontalLayout {
+                x: size-slider-keys.x - (root.thumbs ? 8px : 0px) - self.width;
+                width: root.view.counting == "" ? 0px : min(self.preferred-width, parent.width * 0.6);
+                height: parent.height;
+                spacing: Theme.gap-s;
+
+                if root.view.counting != "": Text {
+                    text: root.view.counting;
+                    font-size: Theme.font-small;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.view.counting != "": VerticalLayout {
+                    alignment: center;
+
+                    TextButton {
+                        height: 26px;
+                        text: Tr.deep-stop;
+                        accessible-label: Tr.sizes-stop;
+                        clicked => {
+                            root.deep-command("sizes-stop");
+                        }
+                    }
+                }
             }
 
             size-slider-keys := SizeSlider {

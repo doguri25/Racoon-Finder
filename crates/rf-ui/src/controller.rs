@@ -180,6 +180,7 @@ mod resident;
 mod sorter;
 mod spring;
 pub mod stickers;
+mod sums;
 mod system_menu;
 #[doc(hidden)]
 pub mod testkit;
@@ -223,6 +224,7 @@ use sorter::Sorter;
 use spring::Spring;
 use stickers::KeptStickers;
 pub use stickers::LastStickers;
+use sums::Counter;
 use text::TextPlace;
 use thumber::Thumber;
 use told::FactsReader;
@@ -247,6 +249,7 @@ pub fn with<R>(id: WindowId, f: impl FnOnce(&Controller) -> R) -> Option<R> {
 /// journal goes to the window that was active last only, which tells it once.
 pub fn job_event(event: JobEvent) {
     if let JobEvent::Finished { report, .. } = &event {
+        sums::follow_job(report);
         // Before the windows list anew what the job has touched. They have the labels in common.
         let (report, heard) = (Arc::clone(report), SystemTime::now());
         windows::post_active(move |c| c.labels_follow(report, heard));
@@ -330,6 +333,7 @@ pub fn window_shown(window: &MainWindow, id: WindowId) {
             with(id, |c| {
                 c.follow_window();
                 c.light_shown();
+                c.sums_wake();
                 c.maximize_as_placed();
                 c.focus_as_started();
             });
@@ -1461,6 +1465,8 @@ fn connect_view(window: &MainWindow, id: WindowId) {
             "deep-by-folder" => c.update(|state| state.deep_by_folder(side)),
             "deep-close" => c.update(|state| state.deep_close(side)),
             "deep-change" => c.update(|state| state.deep_change(side)),
+            // The button of the status line.
+            "sizes-stop" => c.sums_chosen(side, "stop"),
             // "focus-size" (the slider takes the keys) is the window's alone.
             _ => {}
         });
@@ -2534,8 +2540,8 @@ pub struct Controller {
     stickers: Rc<KeptStickers>,
     /// The disks that are being ejected: the state reads them too.
     ejects: Ejects,
-    /// What counts folders.
-    desk: Desk,
+    /// What has the folders of the lists counted.
+    counter: Counter,
     /// The row of the sidebar that its menu opened for last.
     menu_row: RefCell<Option<SideRow>>,
     /// The id of the drag whose payload the window holds.
@@ -2868,7 +2874,7 @@ impl Controller {
             collections: shared.collections,
             stickers: shared.stickers,
             ejects: shared.ejects,
-            desk: shared.desk,
+            counter: Counter::new(shared.desk),
             shown_drag: Cell::new(0),
             shown_links: Cell::new(LinkFacts::default()),
             spring: Spring::new(move |spot| {
@@ -2937,7 +2943,7 @@ impl Controller {
             collections: Rc::clone(&self.collections),
             stickers: Rc::clone(&self.stickers),
             ejects: self.ejects.clone(),
-            desk: self.desk.clone(),
+            desk: self.counter.desk.clone(),
             notifier: self.notifier.clone(),
             tray: Rc::clone(&self.tray),
             request_stop: Rc::clone(&self.request_stop),
@@ -3081,7 +3087,7 @@ impl Controller {
             effects.extend(state.start_hidden());
         }
         *self.state.borrow_mut() = Some(state);
-        self.light_joins();
+        self.join_others();
         self.apply(effects);
         self.fit_preview();
         // In the order they came, now that the window shows its folders.
@@ -3116,6 +3122,7 @@ impl Controller {
                 Some(state) => state.job_event(event),
                 None => return,
             };
+            self.sums_rest();
             if effects.is_empty() {
                 self.redraw_jobs(history);
             } else {
@@ -3136,6 +3143,7 @@ impl Controller {
             state.set_window_active(active);
             state.job_event(event)
         });
+        self.sums_rest();
         if let Some((id, report)) = ended {
             self.compare_ended(&report);
             self.dups_job_ended(&report);
@@ -3282,6 +3290,7 @@ impl Controller {
     /// Makes `found` the places of the sidebar: the roots of the tree, now or once the panes'
     /// folders are known.
     fn set_places(&self, found: &[Place]) {
+        self.sums_leave(&self.places.borrow(), found);
         found.clone_into(&mut self.places.borrow_mut());
         // The same places found again keep the trees, whose rows show the new spaces.
         for rows in &self.tree_rows {
@@ -4547,6 +4556,7 @@ impl Controller {
             state.drop_stale_address();
             effects.extend(state.follow_active());
             state.note_visits();
+            self.ask_sums_of_new(state);
             state.settle_views(&mut effects);
             effects.extend(state.follow_preview());
             effects.extend(state.follow_properties());
@@ -5274,6 +5284,21 @@ impl Controller {
         }
     }
 
+    /// The window shows its folders from now on, and follows what the windows have in common: the jobs that
+    /// run already, and the count of the folders.
+    fn join_others(&self) {
+        self.light_joins();
+        self.sums_join();
+    }
+
+    /// What the rows on screen still wait for is read once they have been drawn.
+    fn schedule_reads(&self) {
+        self.schedule_thumbs();
+        self.schedule_facts();
+        self.schedule_icons();
+        self.schedule_sums();
+    }
+
     /// Shows the state: both panes, the toolbar's buttons for the active one, and the tree.
     fn redraw(&self) {
         let Some(window) = self.window.upgrade() else {
@@ -5376,9 +5401,7 @@ impl Controller {
         for (side, row) in scrolls {
             self.scroll_to(side, row);
         }
-        self.schedule_thumbs();
-        self.schedule_facts();
-        self.schedule_icons();
+        self.schedule_reads();
         self.follow_light();
     }
 
@@ -6157,6 +6180,11 @@ impl Controller {
             Effect::Load(_) if self.folders_rest() => return,
             Effect::Load(mut request) => {
                 request.stickers = Snapshot(self.stickers.all());
+                let (desk, folder) = (self.counter.desk.clone(), request.path.clone());
+                let loaded = move |event: LoadEvent| {
+                    sums::follow_disk(&desk, &folder, &event);
+                    loaded(event);
+                };
                 (request.generation, self.loader.request(request, loaded))
             }
             Effect::LoadChildren(request) => (
@@ -6365,6 +6393,7 @@ fn window_focused(id: WindowId) {
         c.update(AppState::window_focused);
         c.look_at_system_theme();
         c.light_in_front(true);
+        c.sums_wake();
     });
 }
 

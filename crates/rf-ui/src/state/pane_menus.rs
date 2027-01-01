@@ -25,9 +25,10 @@
 //! glue (`controller::menus`) carries out with the window's own callbacks, as the menus Slint
 //! drew did:
 //!
-//! - the heads': `column:N` (`column-toggled`), `move-column:FROM:SLOT` (`column-moved`), and
-//!   `command:fit-columns` (`fit-columns`), each for the pane the menu is of; the keys go to the
-//!   panes then;
+//! - the heads': `column:N` (`column-toggled`), `move-column:FROM:SLOT` (`column-moved`),
+//!   `command:fit-columns` (`fit-columns`) and `sums:NAME` (how large the folders are, META-06:
+//!   `local`, `everywhere` and `off` for what is counted by itself, `chosen`, `again`, `stop` and
+//!   `bars`), each for the pane the menu is of; the keys go to the panes then;
 //! - the tab's: the name of the tab's command for the tab the menu is of (`tab-command`):
 //!   `close`, `close-others`, `close-right`, `duplicate`, `pin`, `move-other`, `reopen`; the
 //!   keys go to the panes then;
@@ -40,6 +41,7 @@
 use super::Column;
 use super::menu::MenuItem;
 use super::worn::WornMenu;
+use crate::settings::AutoSizes;
 
 /// What the menu of a pane's column heads shows, as the pane has it as the menu opens.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -50,6 +52,32 @@ pub struct HeadMenuFacts {
     pub shows: Vec<bool>,
     /// The heads of the columns after the name, in their order (`PaneView.columns`).
     pub columns: Vec<String>,
+    /// 폴더 크기 ▸, where the list may have folders with a size: `None` in the others.
+    pub sums: Option<SumFacts>,
+}
+
+/// What 폴더 크기 ▸ shows of the folders of a pane's list, and offers for them (META-06).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SumFacts {
+    /// Where folders are counted by themselves.
+    pub auto: AutoSizes,
+    /// The items show how large they are as bars.
+    pub bars: bool,
+    /// A folder is selected that can be counted.
+    pub chosen: bool,
+    pub list: SumList,
+}
+
+/// Whether the folders of a list are counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SumList {
+    /// They cannot be: it is a list of what is below a folder, or in an archive.
+    #[default]
+    Never,
+    /// They can be.
+    Idle,
+    /// Some are being counted, or wait for it.
+    Counting,
 }
 
 /// What the menu of a tab offers, as the pane has it as the menu opens.
@@ -162,7 +190,35 @@ pub fn column_items(
             .with_shortcut(key("fit-columns"))
             .enabled_if(count > 0),
     ]);
+    if let Some(sums) = facts.sums.filter(|_| matches!(facts.place, 0 | 3)) {
+        items.extend([
+            MenuItem::separator(),
+            MenuItem::submenu(word("sizes-menu"), sum_items(sums, word, id)),
+        ]);
+    }
     items
+}
+
+/// 폴더 크기 ▸: where they are counted by themselves, what is counted now, and the bars.
+fn sum_items(
+    facts: SumFacts,
+    word: &dyn Fn(&str) -> String,
+    id: &dyn Fn(&str) -> String,
+) -> Vec<MenuItem> {
+    let item = |name: &str, title: &str| MenuItem::item(id(&format!("sums:{name}")), word(title));
+    let by_itself =
+        |name: &str, title: &str, auto: AutoSizes| item(name, title).checked_if(facts.auto == auto);
+    vec![
+        by_itself("local", "sizes-local", AutoSizes::Local),
+        by_itself("everywhere", "sizes-everywhere", AutoSizes::Everywhere),
+        by_itself("off", "sizes-off", AutoSizes::Off),
+        MenuItem::separator(),
+        item("chosen", "sizes-chosen").enabled_if(facts.chosen),
+        item("again", "sizes-again").enabled_if(facts.list != SumList::Never),
+        item("stop", "sizes-stop").enabled_if(facts.list == SumList::Counting),
+        MenuItem::separator(),
+        item("bars", "sizes-bars").checked_if(facts.bars),
+    ]
 }
 
 /// The menu of a pane's column heads, in the words of `word` and with the keys of `key`.
@@ -287,6 +343,7 @@ pub fn pane_menus_words() -> Vec<String> {
             place,
             shows: vec![true; Column::COUNT],
             columns: vec!["a".to_owned(), "b".to_owned()],
+            sums: Some(SumFacts::default()),
         };
         let _ = head_menu(&facts, &word, &key);
     }

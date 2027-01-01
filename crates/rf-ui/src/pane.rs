@@ -17,7 +17,8 @@
 //! A long listing is put in a new order on a worker thread ([`Tab::take_sort_request`]), which
 //! hands it back with the tab's generation and the number of that sort: the rows stay in the
 //! old order until it comes, and a sort the tab no longer waits for is dropped. An order by what is
-//! in the files waits until all of them were read (`pane/told.rs`). What the rows wear, and the filter by
+//! in the files waits until all of them were read (`pane/told.rs`). How large the folders are is in
+//! `pane/sums.rs`. What the rows wear, and the filter by
 //! it, is in `pane/worn.rs`.
 
 use std::cell::Cell;
@@ -42,7 +43,8 @@ mod worn;
 
 pub(crate) use deep::found_in;
 pub use deep::{Asked, Deep, DeepRequest, Flat, Paths, Recheck, TabPlace, Touched, Walk};
-pub use sums::{Cell as SizeCell, Sums};
+use sums::looks_at_sizes;
+pub use sums::{Cell as SizeCell, Sums, ToCount};
 use told::Gathering;
 pub(crate) use worn::Wearers;
 use worn::placed::Placed;
@@ -95,10 +97,7 @@ impl Beside for Aside {
     }
 
     fn folder_size(&self, entry: &Entry) -> Option<u64> {
-        match self.sums.of(entry)? {
-            SizeCell::Counted { sum, .. } => Some(sum.bytes),
-            SizeCell::Counting(_) => None,
-        }
+        self.sums.placed(entry)
     }
 
     fn label(&self, entry: &Entry) -> Option<u8> {
@@ -308,6 +307,8 @@ pub struct Tab {
     tagged: Known,
     /// How much was known when `all` was put in its order ([`Known::times`]).
     ordered: u64,
+    /// The places its folders had then by their sizes ([`Sums::settled`]).
+    sized: u64,
     /// What they wore then, for an order that looks at it.
     placed: Placed,
     /// What the rows were given last to wear: which content of the store, and for which listing. A worker
@@ -355,6 +356,7 @@ pub struct Tab {
     /// wear there.
     requested_sort: SortSpec,
     requested_known: u64,
+    requested_sized: u64,
     requested_placed: Placed,
     /// The names [`Tab::select_names`] waits for: each is selected when it shows.
     pending_select: Vec<OsString>,
@@ -396,6 +398,7 @@ struct Sorting {
     sort: SortSpec,
     /// How much was known when it was asked for, and what the rows wore.
     known: u64,
+    sized: u64,
     placed: Placed,
 }
 
@@ -456,6 +459,7 @@ impl Tab {
             aside: Aside::default(),
             tagged: Known::default(),
             ordered: 0,
+            sized: 0,
             placed: Placed::default(),
             dressed: None,
             dressing: false,
@@ -480,6 +484,7 @@ impl Tab {
             pending: Vec::new(),
             requested_sort: sort,
             requested_known: 0,
+            requested_sized: 0,
             requested_placed: Placed::default(),
             pending_select: Vec::new(),
             pending_joins: false,
@@ -606,20 +611,16 @@ impl Tab {
     /// are still to be read ([`Tab::reading`]), and few rows are put in it here.
     pub fn take_sort_request(&mut self) -> Option<SortRequest> {
         let sort = self.order();
-        let waits_for_files = self.gather();
+        self.gather();
         let asked = self
             .sorting
             .as_ref()
             .is_some_and(|asked| asked.sort == sort);
-        // The worker of a walk keeps the rows it brings in order itself.
-        let waits = self.status != LoadStatus::Ready
-            || self.walking()
-            || waits_for_files
-            || self.waits_for_worn();
-        if waits || self.in_order() || asked {
+        if self.waits_to_sort() || self.in_order() || asked {
             return None;
         }
-        if waits_for_others(sort) && self.all.len() <= INLINE_SORT_ROWS {
+        let is_told_later = waits_for_others(sort) || looks_at_sizes(sort);
+        if is_told_later && self.all.len() <= INLINE_SORT_ROWS {
             self.sort_now();
             return None;
         }
@@ -628,6 +629,7 @@ impl Tab {
             serial,
             sort,
             known: self.aside.known.times(),
+            sized: self.aside.sums.settled(),
             placed: Placed::by(&self.aside.worn),
         });
         self.since_sort.clear();
@@ -641,12 +643,23 @@ impl Tab {
         })
     }
 
+    /// Whether the rows cannot be put in another order yet: they are still to come, or what the order looks
+    /// at is, as far as [`Tab::gather`] has seen.
+    fn waits_to_sort(&self) -> bool {
+        // The worker of a walk keeps the rows it brings in order itself.
+        self.status != LoadStatus::Ready
+            || self.walking()
+            || self.reading().is_some()
+            || self.waits_for_worn()
+    }
+
     /// Whether the rows are in the order of the view, as far as the files are known and the disks were
     /// seen.
     fn in_order(&self) -> bool {
         let sort = self.order();
         self.shown_sort == sort
             && (!sort.needs_facts() || self.ordered == self.aside.known.times())
+            && (!looks_at_sizes(sort) || self.sized == self.aside.sums.settled())
             && !self.is_worn_anew()
     }
 
@@ -654,6 +667,7 @@ impl Tab {
     fn note_order(&mut self) {
         self.shown_sort = self.order();
         self.ordered = self.aside.known.times();
+        self.sized = self.aside.sums.settled();
         self.place_by(Placed::by(&self.aside.worn));
     }
 
@@ -678,6 +692,7 @@ impl Tab {
         self.all = sorted.entries;
         self.shown_sort = asked.sort;
         self.ordered = asked.known;
+        self.sized = asked.sized;
         self.place_by(asked.placed);
         let since = std::mem::take(&mut self.since_sort);
         self.merge(since);
@@ -706,6 +721,7 @@ impl Tab {
             ..self.shown_sort
         };
         self.ordered = self.aside.known.times();
+        self.sized = self.aside.sums.settled();
         self.placed.settle(&self.aside.worn);
         true
     }
@@ -719,6 +735,9 @@ impl Tab {
             self.sorting = None;
             self.since_sort.clear();
             return;
+        }
+        if looks_at_sizes(sort) {
+            self.aside.sums.settle();
         }
         if self.status == LoadStatus::Loading || waits_for_others(sort) {
             return;
@@ -829,7 +848,7 @@ impl Tab {
             }
             // Chosen again: it is the folder the tab shows now, not a stand-in.
             self.stands_in_for = None;
-            return self.reload();
+            return self.refresh();
         }
         self.history.visit(self.place());
         self.load(to.into())
@@ -837,10 +856,17 @@ impl Tab {
 
     /// Lists the folder again. The rows and the selection stay until the new listing
     /// replaces them, which keeps the selection of the rows still there. The files that said nothing
-    /// of what is in them are asked again.
+    /// of what is in them are asked again. This is for the app itself, which does it whenever it may have
+    /// missed something: how large the folders are that are as they were is not found out again.
     pub fn reload(&mut self) -> LoadRequest {
         self.aside.known.forget_silent();
         self.start_request()
+    }
+
+    /// The user has the folder listed again (F5): as [`Tab::reload`], and its folders are counted once more.
+    pub fn refresh(&mut self) -> LoadRequest {
+        self.aside.sums.renew();
+        self.reload()
     }
 
     /// Goes to the folder before this one; `None` when there is none.
@@ -875,7 +901,11 @@ impl Tab {
         if let Some((folder, _)) = &mut self.view_for {
             moved.apply(folder);
         }
-        moved.apply(&mut self.location).then(|| self.reload())
+        moved.apply(&mut self.location).then(|| {
+            // What is still told of its folders goes by where they were.
+            self.aside.sums.let_go();
+            self.reload()
+        })
     }
 
     /// The places `gone` are no more: the tab keeps none of them. When it shows one, the request for
@@ -1005,6 +1035,7 @@ impl Tab {
         }
         self.shown_sort = self.requested_sort;
         self.ordered = self.requested_known;
+        self.sized = self.requested_sized;
         let placed = std::mem::take(&mut self.requested_placed);
         self.place_by(placed);
         let is_other = self.requested_sort != self.order();
@@ -1038,6 +1069,7 @@ impl Tab {
                 Change::Upsert(entry) => self.tagged.touched(&entry.name),
                 Change::Removed(_) => {}
             }
+            self.aside.sums.follow(change);
         }
         if self.walking() {
             self.change_while_walking(changes);
@@ -1120,6 +1152,7 @@ impl Tab {
     /// Shows or hides the hidden items. The selection keeps the rows that still show.
     pub fn set_show_hidden(&mut self, show: bool) {
         self.filter.show_hidden = show;
+        self.aside.sums.want_all();
         self.refresh_visible();
     }
 
@@ -1348,6 +1381,7 @@ impl Tab {
         self.dressing = false;
         self.tagged = Known::default();
         self.ordered = 0;
+        self.sized = 0;
         self.placed = Placed::default();
         self.gathering = Gathering::default();
         self.visible.clear();
@@ -1382,6 +1416,7 @@ impl Tab {
         self.pending.clear();
         self.requested_sort = self.order();
         self.requested_known = self.aside.known.times();
+        self.requested_sized = self.aside.sums.settled();
         self.requested_placed = Placed::by(&self.aside.worn);
         self.sorting = None;
         self.since_sort.clear();
@@ -1403,7 +1438,7 @@ impl Tab {
     /// that the keys start from there; that row is not chosen by the user, and no command that
     /// changes files acts on it ([`Selection::place_cursor`]).
     fn show_listing(&mut self, entries: Vec<Entry>) {
-        self.all = shared(entries);
+        let before = std::mem::replace(&mut self.all, shared(entries));
         // The rows of the trash and their records come of one listing.
         if let Some(trash) = self.incoming_trash.take() {
             self.trash_sum = Some(TrashSum::of(&trash));
@@ -1414,6 +1449,8 @@ impl Tab {
         self.place_arrived();
         self.status = LoadStatus::Ready;
         self.was_listed = true;
+        self.aside.sums.relisted(&before, &self.all);
+        self.aside.sums.forget_others(&self.all);
         self.refresh_visible();
         if self.selection.cursor().is_none() && self.pending_select.is_empty() {
             self.looks_new();
@@ -1558,7 +1595,10 @@ pub enum Handled {
     Applied { tab: usize },
     /// Tab `tab` may have missed changes and lists its folder again: the caller hands
     /// `request` to the loader and drops the ticket of the event's generation.
-    Reload { tab: usize, request: LoadRequest },
+    Reload {
+        tab: usize,
+        request: Box<LoadRequest>,
+    },
     /// The watch of tab `tab` ended at `path` and no change follows: the folder was removed,
     /// moved or replaced by another one, or the watch failed while it is still there. The tab
     /// is left as it is, and the caller:
@@ -1883,7 +1923,7 @@ impl Pane {
             LoadEvent::Rescan { .. } => {
                 return Handled::Reload {
                     tab,
-                    request: target.reload(),
+                    request: Box::new(target.reload()),
                 };
             }
             LoadEvent::Vanished { .. } => {

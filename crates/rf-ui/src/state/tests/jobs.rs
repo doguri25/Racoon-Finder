@@ -11,7 +11,7 @@ use crate::dialogs::{ConfirmPurpose, ConflictChoice, ErrorChoice, Modal};
 use crate::jobs::{History, JobEffect, Started};
 use crate::resolver::{Asked, Question, SKIP_ERROR};
 use crate::settings::{OnError, Settings, TransferSettings, Verified, VerifyWith};
-use crate::state::jobs::touched_folders;
+use crate::state::jobs::{changed_items, touched_folders};
 use crate::words::JobWork;
 
 /// The one job `effects` submit, and the pane that asked for it.
@@ -40,6 +40,29 @@ fn delete(paths: Vec<VPath>, method: DeleteMethod) -> JobSpec {
         errors: ErrorPolicy::Continue,
         retried: false,
     })
+}
+
+/// A transfer changes what it merges a folder into all the way down, and a copy leaves what it read alone.
+#[test]
+fn a_job_changes_what_it_wrote_to_and_not_what_it_read() {
+    let changed = |mode, sources: &[VPath], to: &VPath| {
+        let spec = TransferSpec::into_dir(mode, sources, to, TransferOptions::default());
+        let spec = JobSpec::Transfer(spec.expect("a transfer"));
+        let mut all = changed_items(&JobReport::new(JobId(1), &spec));
+        all.sort();
+        all
+    };
+    let in_b = |name: &str| folder("b").join(name).expect("a plain name");
+    let copied = changed(TransferMode::Copy, &[in_a("x")], &folder("b"));
+    assert_eq!(copied, [in_b("x")]);
+    let moved = changed(TransferMode::Move, &[in_a("x")], &folder("b"));
+    assert_eq!(moved, [in_a("x"), in_b("x")]);
+    // One of a collection is read, and gets the items of another of its name.
+    let both = changed(TransferMode::Copy, &[in_a("x"), in_b("x")], &folder("b"));
+    assert_eq!(both, [in_b("x")]);
+    let gone = delete(vec![in_a("x")], DeleteMethod::Trash);
+    let gone = changed_items(&JobReport::new(JobId(1), &gone));
+    assert_eq!(gone, [in_a("x")]);
 }
 
 #[test]

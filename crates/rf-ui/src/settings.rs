@@ -27,7 +27,8 @@
 //! (`win_e`, WINX-07), with the key that escapes to File Explorer (`escape_key`, WINX-08), and
 //! what Win+E opens (`win_e_opens`, WINX-07), whether the app starts at sign-in and waits in the
 //! tray (`resident`, WINX-04), whether it is the file viewer of macOS (`file_viewer`, MACX-01), and whether it looks for a newer version by itself
-//! (`check_updates`); the language the app speaks (`language`, I18N-01), which takes effect at
+//! (`check_updates`), whether the folders of a list are counted for the column of the sizes and whether
+//! bars show there (`[sizes]`, META-06); the language the app speaks (`language`, I18N-01), which takes effect at
 //! the next start; and the sidebar's favorites the user
 //! keeps (`[[favorites]]`, NAV-05: none until the user first edits the list, then the whole list),
 //! the last ten folders visited (`recent_folders`) and whether their group is folded
@@ -456,6 +457,39 @@ impl Default for SizeStyle {
             SizeStyle::Kb
         }
     }
+}
+
+/// What the column of the sizes has for folders (폴더 크기 ▸ of the menu of the columns, META-06): the table
+/// `sizes` of the file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SizeSettings {
+    /// Where the folders of a list are counted by themselves.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub auto: AutoSizes,
+    /// Whether a bar below each size shows how large the item is beside the others. `None`: as the theme has
+    /// it, which is on unless the theme has a trail that says the same.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub bars: Option<bool>,
+    /// The keys of a newer version.
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+/// Where folders are counted without being asked to: `"local"`, `"everywhere"` or `"off"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AutoSizes {
+    /// On the disks of this machine.
+    #[default]
+    Local,
+    /// On servers and the like too.
+    Everywhere,
+    /// Nowhere.
+    Off,
 }
 
 /// What a drop does when no modifier key says (보기 ▸ 설정 ▸ 끌어 놓기, DND-02).
@@ -1109,6 +1143,11 @@ pub struct Settings {
     /// values this version cannot read, has the defaults; not written while they are.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub format: FormatSettings,
+    /// Which folders are counted by themselves, and whether bars show (META-06). A file without the table
+    /// (0.14.1 and before), or with values this version cannot read, has the defaults; not written while
+    /// they are.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub sizes: SizeSettings,
     /// The window of [`Settings::windows`] that was active last (LAY-07), by its place in the
     /// list: the one that shows in front at the next start, which a folder the app is asked to
     /// open shows in. Not written while it is the first.
@@ -1341,6 +1380,7 @@ impl Default for Settings {
             font_scale: FontScale::default(),
             language: LanguageChoice::default(),
             format: FormatSettings::default(),
+            sizes: SizeSettings::default(),
             active_window: 0,
             job_window: None,
             photo_window: None,
@@ -2434,6 +2474,7 @@ impl Settings {
             font_scale: self.font_scale,
             language: self.language,
             format: self.format,
+            sizes: self.sizes.clone(),
             active_window: self.active_window,
             job_window: self.job_window,
             photo_window: self.photo_window,
@@ -3297,6 +3338,52 @@ mod tests {
             ..FormatSettings::default()
         };
         assert_eq!(load(dir.path()).settings.format, expected);
+    }
+
+    #[test]
+    fn a_file_without_the_table_counts_local_disks() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join(FILE_NAME);
+        // Nothing of it is written while it is as at first: an older version's file saves as it did.
+        let text = Settings::default().to_text().expect("the text");
+        assert!(!text.contains("[sizes]"), "{text}");
+        std::fs::write(&file, "theme = \"dark\"\n").expect("written");
+        let sizes = load(dir.path()).settings.sizes;
+        assert_eq!((sizes.auto, sizes.bars), (AutoSizes::Local, None));
+
+        for (auto, name) in [
+            (AutoSizes::Everywhere, "everywhere"),
+            (AutoSizes::Off, "off"),
+        ] {
+            for bars in [false, true] {
+                let settings = Settings {
+                    sizes: SizeSettings {
+                        auto,
+                        bars: Some(bars),
+                        ..SizeSettings::default()
+                    },
+                    ..Settings::default()
+                };
+                settings.save(dir.path()).expect("saved");
+                let text = std::fs::read_to_string(&file).expect("read");
+                let table = format!("[sizes]\nauto = \"{name}\"\nbars = {bars}\n");
+                assert!(text.contains(&table), "{text}");
+                assert_eq!(load(dir.path()), writable(settings));
+            }
+        }
+
+        // One value this version cannot read costs no other, and the keys of a newer one are written back.
+        std::fs::write(&file, "[sizes]\nauto = \"moon\"\nbars = false\nunit = 3\n")
+            .expect("written");
+        let read = load(dir.path()).settings;
+        assert_eq!(
+            (read.sizes.auto, read.sizes.bars),
+            (AutoSizes::Local, Some(false))
+        );
+        let text = read.to_text().expect("the text");
+        assert!(text.contains("[sizes]\nbars = false\nunit = 3\n"), "{text}");
+        std::fs::write(&file, "sizes = 7\n").expect("written");
+        assert_eq!(load(dir.path()).settings.sizes, SizeSettings::default());
     }
 
     /// Every version before wrote the width of each column, those nobody touched too.

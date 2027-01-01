@@ -1128,6 +1128,13 @@ impl JobRows {
         self.jobs.len()
     }
 
+    /// Whether a job is at work now: one that waits for its turn, for an answer or for a drive is not, nor is
+    /// one that is paused.
+    pub fn at_work(&self) -> bool {
+        let works = |state| matches!(state, JobState::Planning | JobState::Running);
+        self.jobs.iter().any(|job| works(job.state))
+    }
+
     /// Whether a job that has not ended works on something in `folder`.
     pub fn work_in(&self, folder: &VPath) -> bool {
         let specs = self.jobs.iter().filter_map(|job| job.spec.as_deref());

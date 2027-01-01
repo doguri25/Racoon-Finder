@@ -100,13 +100,13 @@ impl Tab {
         &self.aside.known
     }
 
-    /// Sees which files the order of the view needs; whether it waits for any.
-    pub(super) fn gather(&mut self) -> bool {
+    /// Sees which files the order of the view needs, and whether it waits for any ([`Tab::reading`]).
+    pub(super) fn gather(&mut self) {
         let sort = self.order();
         let is_listed = self.status == LoadStatus::Ready && !self.walking();
         if !sort.needs_facts() || !is_listed {
             self.gathering = Gathering::default();
-            return false;
+            return;
         }
         let first = self.gathering.sort.replace(sort) != Some(sort);
         if !std::mem::replace(&mut self.gathering.seen, true) || first {
@@ -119,7 +119,6 @@ impl Tab {
             };
             self.gathering.need(&missing, first, &self.aside.known);
         }
-        self.gathering.held > 0
     }
 
     /// How many of how many files were read, while the order of the view waits for them.

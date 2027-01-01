@@ -515,7 +515,11 @@ impl Controller {
             },
             event => {
                 let came = matches!(event, LoadEvent::Listed { .. });
+                let changed = matches!(event, LoadEvent::Changes { .. });
                 self.loaded(event);
+                if changed {
+                    self.sums_follow_list(generation);
+                }
                 if came && !since.read && self.stickers.is_read() {
                     self.look_up_stickers(Some(generation));
                 }

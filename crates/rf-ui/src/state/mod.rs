@@ -160,6 +160,7 @@ pub use ejects::{Answer, Ejects};
 pub use favorites::{RECENT_FOLDERS, RecentAt, Unkept};
 pub(crate) use follow::{Moved, now_of};
 pub use jobs::by_trash;
+pub(crate) use jobs::changed_items;
 use layout::Step;
 pub use layout::{
     BOTTOM_EDGE, DEFAULT_JOB_WINDOW, DEFAULT_VIEWER_WINDOW, DEFAULT_WINDOW, EVEN_SHARE, FRAME,
@@ -1651,7 +1652,7 @@ impl AppState {
             }
             Handled::Reload { request, .. } => {
                 self.relisted(generation, request.generation);
-                vec![Effect::Load(request)]
+                vec![Effect::Load(*request)]
             }
             Handled::Vanished {
                 generation, path, ..

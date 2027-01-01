@@ -546,6 +546,7 @@ impl Tab {
         self.all = entries;
         self.shown_sort = sort;
         self.ordered = self.requested_known;
+        self.sized = self.requested_sized;
         self.place_by(self.requested_placed.clone());
         let since = if done.is_some() {
             std::mem::take(&mut self.pending)

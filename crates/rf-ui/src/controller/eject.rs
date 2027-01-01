@@ -97,7 +97,7 @@ impl Controller {
             if c.stays(disk, &roots, &name) {
                 return;
             }
-            let desk = c.desk.clone();
+            let desk = c.counter.desk.clone();
             c.eject_worker(disk, move || {
                 end_counts(&desk, &roots);
                 let result = eject(&roots);
@@ -192,7 +192,7 @@ impl Controller {
     pub(super) fn let_go_of(&self, roots: &[VPath]) {
         for root in roots {
             // What is being read there stops soon: the eject sees to it that it has.
-            self.desk.leave(root);
+            self.counter.desk.leave(root);
         }
         let is_there = |path: &VPath| is_on(path, roots);
         if self.text_file().is_some_and(|path| is_there(&path)) {
@@ -212,9 +212,7 @@ impl Controller {
             self.close_dups();
         }
         self.update(|state| state.let_go_of(roots));
-        self.schedule_facts();
-        self.schedule_thumbs();
-        self.schedule_icons();
+        self.schedule_reads();
     }
 }
 
@@ -323,12 +321,15 @@ mod tests {
         let usb = VPath::local(dir.path().join("usb")).expect("a local path");
         let folder = usb.join("a").expect("a name");
         // A job works, so that it does not begin.
-        c.desk.rest(true);
+        c.counter.desk.rest(true);
         let (tell, told) = mpsc::channel();
         let tell = std::sync::Mutex::new(tell);
-        let _turn = c.desk.ask(vec![folder.clone()], Why::Shown, move |one| {
-            let _ = tell.lock().expect("one teller").send(one);
-        });
+        let _turn = c
+            .counter
+            .desk
+            .ask(vec![folder.clone()], Why::Shown, move |one| {
+                let _ = tell.lock().expect("one teller").send(one);
+            });
         c.eject(vec![usb], "usb".to_owned());
         windows::run_posted();
         let wait = Duration::from_secs(20);

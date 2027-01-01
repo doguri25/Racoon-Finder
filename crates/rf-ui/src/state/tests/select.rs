@@ -2,8 +2,9 @@
 //! (NAV-11), from the keys and the pattern window as the controller drives them.
 
 use super::*;
+use crate::counting::desk::Counted;
 use crate::dialogs::{Counting, PatternDialog};
-use crate::pane::INLINE_SORT_ROWS;
+use crate::pane::{INLINE_SORT_ROWS, SizeCell};
 use rf_search::{PatternError, PatternSyntax};
 
 fn hidden(mut entry: Entry) -> Entry {
@@ -404,6 +405,42 @@ fn the_pattern_window_matches_again_when_its_rows_change() {
         changes: vec![rf_vfs::Change::Upsert(file("y.txt"))],
     });
     assert_eq!(effects, []);
+}
+
+/// What was counted of the folders is good until the user asks for it anew, however often the app itself
+/// lists the folder again.
+#[test]
+fn only_f5_has_the_folders_counted_anew() {
+    let mut state = ready(vec![dir("sub")], vec![]);
+    let asked = state.tab(LEFT).to_count(0, 9).expect("one to count");
+    assert!(asked.begin(1));
+    let sum = crate::counting::tests::sum(5, 1, 0);
+    let told = vec![
+        Counted::Done(folder("a").join("sub").expect("a name"), sum),
+        Counted::Ended,
+    ];
+    assert!(state.folders_counted(asked.turn(), told));
+    let is_stale = |state: &AppState| match state.tab(LEFT).sums().of(&dir("sub")) {
+        Some(SizeCell::Counted { stale, .. }) => stale,
+        other => panic!("it was counted: {other:?}"),
+    };
+    let lists = |state: &mut AppState, effects: Vec<Effect>| {
+        let generation = the_load(&effects).generation;
+        let entries = vec![dir("sub")];
+        let _ = state.loaded(LoadEvent::Listed {
+            generation,
+            entries,
+        });
+    };
+    let generation = state.tab(LEFT).generation();
+    let effects = state.loaded(LoadEvent::Rescan { generation });
+    lists(&mut state, effects);
+    assert!(!is_stale(&state));
+    assert!(state.tab(LEFT).to_count(0, 9).is_none());
+    let effects = press(&mut state, &special(Key::F5), NONE).expect("used");
+    assert!(is_stale(&state));
+    lists(&mut state, effects);
+    assert!(state.tab(LEFT).to_count(0, 9).is_some());
 }
 
 #[test]

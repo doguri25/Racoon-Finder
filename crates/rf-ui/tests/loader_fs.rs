@@ -137,7 +137,7 @@ impl Live {
                 Err(RecvTimeoutError::Disconnected) => unreachable!("the test holds a sender"),
             };
             match self.pane.handle(event) {
-                Handled::Reload { request, .. } => self.load(request),
+                Handled::Reload { request, .. } => self.load(*request),
                 Handled::Vanished {
                     generation, path, ..
                 } => {

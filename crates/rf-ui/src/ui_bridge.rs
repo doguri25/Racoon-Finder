@@ -83,6 +83,10 @@ use crate::{
     TabItem, TextKeys, TextWindow, Theme, Tr, TrashView, TreeRow, VisitEntry,
 };
 
+mod sizes;
+
+use sizes::RowSizes;
+
 /// What separates the parts of a pane's status line in `PaneView.status`:
 /// the window picks as many of them as the pane's width takes ([`fit_status`]).
 pub const STATUS_SEPARATOR: &str = "\n";
@@ -158,9 +162,15 @@ impl PaneModels {
         self.rows.set_time_zone(tz);
     }
 
-    /// The theme shows a trail under each file, or none ([`FileRows::show_trails`]).
-    pub fn show_trails(&self, shown: bool) {
-        self.rows.show_trails(shown);
+    /// The items show how large they are as bars, or not ([`FileRows::show_bars`]).
+    pub fn show_bars(&self, shown: bool) {
+        self.rows.show_bars(shown);
+    }
+
+    /// Shows what the tab `tab` of the pane knows of the sizes of its folders by now, in the rows on screen.
+    pub fn show_sums(&self, tab: &Tab) {
+        self.rows.follow_sizes(tab);
+        self.rows.tell_sizes();
     }
 
     /// Shows the extensions of the files' names or not ([`FileRows::set_show_extensions`]).
@@ -290,8 +300,10 @@ impl PaneModels {
         self.rows.set_by_folder(tab.by_folder());
         self.rows.know(tab.known(), tab.tagged());
         self.rows.wear(tab.worn());
+        self.rows.follow_sizes(tab);
         self.rows.sync_look(tab);
         self.rows.tell_known();
+        self.rows.tell_sizes();
         self.sync_tabs(pane);
         set_rows(&self.crumbs, crumbs(&ancestors(tab.location())));
         let view = tab.view();
@@ -313,6 +325,8 @@ impl PaneModels {
             columns: ModelRc::from(Rc::clone(&self.columns)),
             shows: ModelRc::from(Rc::clone(&self.shows)),
             path_column: path_column(tab),
+            size_column: size_column(tab),
+            counting: counting_text(tab),
             sort_key: sort_column(sort.primary.key),
             sort_ascending: sort.primary.order == SortOrder::Ascending,
             then_key: sort.secondary.map_or(-1, |by| sort_column(by.key)),
@@ -553,11 +567,8 @@ pub struct FileRows {
     icon_scale: Cell<f32>,
     /// The rows are the drives of 내 PC.
     computer: Cell<bool>,
-    /// The size of the largest file of the rows, beside which each one's trail is as long as it is
-    /// large.
-    largest: Cell<u64>,
-    /// The theme shows the trails.
-    trails: Cell<bool>,
+    /// How large the folders are, and every item beside the largest.
+    sizes: RowSizes,
 }
 
 /// What is known of the rows, and how much of it those on screen show: `None` when that has to be
@@ -694,8 +705,7 @@ impl Default for FileRows {
             icon_size: Cell::new(0),
             icon_scale: Cell::new(1.0),
             computer: Cell::new(false),
-            largest: Cell::new(0),
-            trails: Cell::new(false),
+            sizes: RowSizes::default(),
         }
     }
 }
@@ -822,13 +832,11 @@ impl FileRows {
                 Added::NotOnly => diff_rows(&old, &new, |row| &row.entry.name),
             }
         };
-        let files = entries.iter().filter(|row| row.kind == EntryKind::File);
-        let largest = files.map(|row| row.size).max().unwrap_or(0);
-        let others = self.largest.replace(largest) != largest && changes.is_some();
+        let others = self.sizes.measure(entries.iter()) && changes.is_some();
         *self.rows.borrow_mut() = new;
         tell(&self.notify, changes);
-        if others && self.trails.get() {
-            // Beside another largest file every trail has another length.
+        if others {
+            // Beside another largest item every bar and every trail has another length.
             self.tell_near(|_| true);
         }
     }
@@ -999,14 +1007,6 @@ impl FileRows {
         }
     }
 
-    /// The theme shows a trail under each file (`shown`), or none.
-    fn show_trails(&self, shown: bool) {
-        if !self.trails.replace(shown) && shown {
-            // The rows were told of no other largest file meanwhile.
-            self.tell_near(|_| true);
-        }
-    }
-
     /// The rows show the icons of `shelf` from now on.
     fn set_icons(&self, shelf: Rc<IconShelf>) {
         *self.icons.borrow_mut() = shelf;
@@ -1114,6 +1114,7 @@ impl FileRows {
                 row.path = self.folder_of(&shown.entry);
                 self.tell_facts(&mut row, &shown.entry);
                 self.tell_worn(&mut row, &shown.entry);
+                self.sizes.tell(&mut row, &shown.entry);
                 cell_text(&row, column)
             })
             .collect();
@@ -1189,7 +1190,7 @@ impl Model for FileRows {
             self.extensions.get(),
         );
         file.cut = shown.cut;
-        file.share = share_of(&shown.entry, self.largest.get());
+        self.sizes.tell(&mut file, &shown.entry);
         if file.tag == 0 && self.marks_split.get() && crate::state::is_split(&shown.entry) {
             file.tag = 1;
         }
@@ -1496,6 +1497,39 @@ fn path_column(tab: &Tab) -> i32 {
         .unwrap_or(0)
 }
 
+/// Which of the columns that `tab` shows after the name has the sizes, likewise.
+fn size_column(tab: &Tab) -> i32 {
+    let mut columns = tab.view().columns.iter();
+    let at = columns.position(|shown| shown.column == Column::Size);
+    at.and_then(|at| i32::try_from(at + 1).ok()).unwrap_or(0)
+}
+
+/// What the status line of pane `side`, which shows `tab`, says of the count of its folders, apart from the
+/// rest of the window: it says something else again and again.
+pub fn show_counting(window: &MainWindow, side: usize, tab: &Tab) {
+    let counting = counting_text(tab);
+    let mut view = if side == LEFT {
+        window.get_left_pane()
+    } else {
+        window.get_right_pane()
+    };
+    if view.counting == counting {
+        return;
+    }
+    view.counting = counting;
+    if side == LEFT {
+        window.set_left_pane(view);
+    } else {
+        window.set_right_pane(view);
+    }
+}
+
+fn counting_text(tab: &Tab) -> SharedString {
+    let progress = tab.sums().progress();
+    let text = progress.map(|(done, of)| words::folders_counting(done, of));
+    text.unwrap_or_default().into()
+}
+
 /// What the list of `tab` says in the place of its rows when it has none: a list of what is below a
 /// folder, and a collection. Nothing in a folder.
 fn empty_text(tab: &Tab) -> &'static str {
@@ -1773,7 +1807,7 @@ fn rows_added<T: PartialEq>(old: &[T], new: &[T], same: impl Fn(&T, &T) -> bool)
     Added::Steps(steps)
 }
 
-/// The row the list shows for `entry`, not dimmed. Only a file has a size; a time that is not
+/// The row the list shows for `entry`, not dimmed. Only a file has a size here; a time that is not
 /// known (the creation time on a file system that keeps none) or beyond what can be shown shows
 /// nothing.
 pub fn file_row(entry: &Entry, selected: bool, tz: &TimeZone, show_extensions: bool) -> FileRow {
@@ -1850,21 +1884,12 @@ pub fn file_row(entry: &Entry, selected: bool, tz: &TimeZone, show_extensions: b
         group: 0,
         way: SharedString::new(),
         hue: i32::try_from(Hue::of_entry(entry) as usize).unwrap_or(0),
-        // The list knows its largest file.
+        // The list knows its largest item, and the sizes of its folders.
         share: 0.0,
+        part: 0.0,
+        size_stale: false,
+        size_spoken: SharedString::new(),
     }
-}
-
-/// How long the trail of `entry` is in a list whose largest file has `largest` bytes: a file's, as
-/// the cube root of its share of them, so that one a thousand times smaller still has a tenth. What
-/// is no file, and an empty one, have none.
-fn share_of(entry: &Entry, largest: u64) -> f32 {
-    if entry.kind != EntryKind::File || largest == 0 {
-        return 0.0;
-    }
-    #[expect(clippy::cast_precision_loss, reason = "a line of a thousand pixels")]
-    let share = entry.size as f32 / largest as f32;
-    share.cbrt().min(1.0)
 }
 
 /// The dots of `tags` as the list takes them (`TagDots`): the colors of the first three that have

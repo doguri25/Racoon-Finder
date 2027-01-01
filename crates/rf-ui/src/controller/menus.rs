@@ -42,7 +42,7 @@ use crate::state::menu::{
     MAX_DEPTH, MenuId, MenuItem, MenuMetrics, MenuModel, MenuOutcome, ShownLevel,
 };
 use crate::state::pane_menus::{
-    HeadMenuFacts, TabMenuFacts, filter_menu, head_menu, select_menu, tab_menu,
+    HeadMenuFacts, SumFacts, TabMenuFacts, filter_menu, head_menu, select_menu, tab_menu,
 };
 use crate::state::sidebar_menus::{
     FavoriteMenuFacts, collection_menu, favorite_menu, favorites_blank_menu, row_add_menu,
@@ -574,6 +574,7 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
                     .iter()
                     .map(|column| column.title.to_string())
                     .collect(),
+                sums: sum_facts(window, side),
             };
             (word("head-menu-name"), head_menu(&facts, &word, &key))
         }
@@ -845,6 +846,16 @@ fn active_view(window: &MainWindow) -> PaneView {
     }
 }
 
+/// What 폴더 크기 ▸ shows for pane `side`.
+fn sum_facts(window: &MainWindow, side: i32) -> Option<SumFacts> {
+    crate::windows::with_window(window, |c| c.sum_facts(super::side(side)))
+}
+
+/// The item `what` of 폴더 크기 ▸ was chosen for pane `side`.
+fn sums_chosen(window: &MainWindow, side: i32, what: &str) {
+    crate::windows::with_window(window, |c| c.sums_chosen(super::side(side), what));
+}
+
 /// What the 보기 menu shows, from the window as it is now.
 fn view_facts(window: &MainWindow) -> ViewMenuFacts {
     let view = active_view(window);
@@ -875,6 +886,7 @@ fn view_facts(window: &MainWindow) -> ViewMenuFacts {
             .iter()
             .map(|column| column.title.to_string())
             .collect(),
+        sums: sum_facts(window, active_side(window)),
         tabs,
         active_tab: usize::try_from(view.active_tab).unwrap_or(0),
         tab_pinned: tab.pinned,
@@ -1007,6 +1019,10 @@ fn carry_out_heads(window: &MainWindow, side: i32, id: &MenuId) {
             window.invoke_focus_panes();
         }
         "command" if arg == "fit-columns" => window.invoke_fit_columns(side),
+        "sums" => {
+            sums_chosen(window, side, arg);
+            window.invoke_focus_panes();
+        }
         _ => {}
     }
 }
@@ -1054,6 +1070,7 @@ fn carry_out_view(window: &MainWindow, id: &MenuId) {
             let tab = active_view(window).active_tab;
             window.invoke_tab_command(side, tab, arg.into());
         }
+        "sums" => sums_chosen(window, side, arg),
         "theme" => window.invoke_theme_chosen(number()),
         "theme-file" => {
             crate::windows::with_window(window, |c| c.theme_file_chosen(arg));

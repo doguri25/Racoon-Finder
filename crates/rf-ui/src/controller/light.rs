@@ -207,15 +207,14 @@ impl Controller {
         self.lamp.system_dark.set(system_dark);
         let lit = window.global::<Theme<'_>>().get_lit();
         if !lit && !self.lamp.lit() {
+            self.dress_bars(false);
             return;
         }
         let look = self.look.get();
         let high_contrast = rf_platform::desktop::high_contrast();
         let tokens = own_theme::tokens(look.theme, system_dark, high_contrast);
         let trails = tokens.light.as_ref().is_some_and(|light| light.trail > 0.0);
-        for pane in &self.panes {
-            pane.show_trails(trails);
-        }
+        self.dress_bars(trails);
         let newly_lit = {
             let mut stage = self.lamp.stage.borrow_mut();
             let dark = !stage.lit();

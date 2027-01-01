@@ -251,6 +251,7 @@ component Tile inherits Rectangle {
                 color: root.item.selected || touch.has-hover ? Theme.on-band : Theme.muted;
                 font-size: Theme.font-small;
                 overflow: elide;
+                opacity: root.item.size-stale ? Theme.dim-hidden : 1;
             }
         }
         if root.big: Text {

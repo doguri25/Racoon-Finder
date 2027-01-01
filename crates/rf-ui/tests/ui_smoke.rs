@@ -13280,6 +13280,54 @@ fn the_status_line_shows_as_many_parts_as_its_pane_holds() {
     assert_eq!(status_shown(&window, "왼쪽 패널", &parts), full);
 }
 
+/// How far the folders of a list are counted is at the right end of its status line, with the button that
+/// ends it (META-06). The rest keeps its place, and a row says how large its folder is.
+#[test]
+fn the_status_line_ends_with_the_count_of_the_folders() {
+    let window = window();
+    let pane = listed_pane(vec![
+        entry("docs", EntryKind::Dir, 0),
+        entry("notes.txt", EntryKind::File, 3100),
+    ]);
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let noted = Rc::clone(&asked);
+    window.on_view_command(move |side, name| noted.borrow_mut().push(format!("{side} {name}")));
+    let models = PaneModels::default();
+    let mut view = models.view(&pane, true);
+    assert_eq!(view.counting, "");
+    window.set_left_pane(view.clone());
+    let text = |label: &str| {
+        let found = labelled(&window, label, AccessibleRole::Text);
+        assert_eq!(found.len(), 1, "{label}");
+        (found[0].absolute_position(), found[0].size())
+    };
+    let (before, _) = text("항목 2개");
+
+    view.counting = rf_ui::words::folders_counting(3, 12).into();
+    let mut rows: Vec<FileRow> = view.rows.iter().collect();
+    rows[0].size = "1.2 GB+".into();
+    rows[0].size_spoken = "크기 1.2 GB 이상".into();
+    rows[0].size_stale = true;
+    rows[0].part = 1.0;
+    view.rows = ModelRc::new(slint::VecModel::from(rows));
+    window.set_left_pane(view);
+    assert_eq!(text("항목 2개").0, before);
+    let (at, size) = text("폴더 크기 계산 중 3/12");
+    let stop = labelled(&window, "계산 멈추기", AccessibleRole::Button);
+    assert_eq!(stop.len(), 1);
+    let (shown_at, shown) = shown_pane(&window, "왼쪽 패널");
+    let (stop_at, stop_size) = (stop[0].absolute_position(), stop[0].size());
+    assert!(at.x > before.x && at.x + size.width <= stop_at.x);
+    assert!(stop_at.x + stop_size.width <= shown_at.x + shown.width);
+    stop[0].invoke_accessible_default_action();
+    assert_eq!(*asked.borrow(), ["0 sizes-stop"]);
+    let rows = labelled(&window, "docs", AccessibleRole::ListItem);
+    assert_eq!(
+        rows[0].accessible_description().as_deref(),
+        Some("크기 1.2 GB 이상")
+    );
+}
+
 /// A row of 되돌리기 기록.
 fn history_row(
     title: &str,

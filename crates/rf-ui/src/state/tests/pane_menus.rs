@@ -3,10 +3,11 @@
 //! can be chosen, and their keys, as the menus Slint drew had them.
 
 use crate::i18n::{Lang, Localizer};
+use crate::settings::AutoSizes;
 use crate::state::menu::{MAX_DEPTH, MenuItem, depth_of};
 use crate::state::pane_menus::{
-    HeadMenuFacts, PANE_MENU_NAMES, TabMenuFacts, filter_menu, head_menu, pane_menus_words,
-    select_menu, tab_menu,
+    HeadMenuFacts, PANE_MENU_NAMES, SumFacts, SumList, TabMenuFacts, filter_menu, head_menu,
+    pane_menus_words, select_menu, tab_menu,
 };
 use crate::state::view_menu::{ViewMenuFacts, view_menu};
 use crate::state::{WornLine, WornMenu};
@@ -76,7 +77,103 @@ fn folder_heads() -> HeadMenuFacts {
         place: 0,
         shows,
         columns: vec!["크기".into(), "수정한 날짜".into()],
+        sums: None,
     }
+}
+
+/// 폴더 크기 ▸ of `items`, its last one.
+fn sums_of(items: &[MenuItem]) -> &[MenuItem] {
+    let last = items.last().expect("an item");
+    assert_eq!(last.title, "폴더 크기");
+    last.children().expect("a sub-menu")
+}
+
+/// How large the folders are (META-06): what is counted by itself has one mark, and only what can be done
+/// can be chosen.
+#[test]
+fn the_heads_menu_counts_the_folders() {
+    let menu = |place, sums| {
+        let facts = HeadMenuFacts {
+            place,
+            sums: Some(sums),
+            ..folder_heads()
+        };
+        head_menu(&facts, &ko, &key)
+    };
+    let items = menu(0, SumFacts::default());
+    let sums = sums_of(&items);
+    assert_eq!(
+        titles(sums),
+        [
+            "자동 계산: 로컬 드라이브만",
+            "자동 계산: 어디서나",
+            "자동 계산: 하지 않음",
+            "-",
+            "선택한 폴더 계산",
+            "이 목록 다시 계산",
+            "계산 멈추기",
+            "-",
+            "크기 막대 보이기",
+        ]
+    );
+    assert_eq!(
+        ids(sums),
+        [
+            "local",
+            "everywhere",
+            "off",
+            "chosen",
+            "again",
+            "stop",
+            "bars"
+        ]
+        .map(|name| format!("sums:{name}"))
+    );
+    assert_eq!(checks(sums)[..3], [true, false, false].map(Some));
+    assert_eq!(enabled(sums)[3..], [false, false, false, true]);
+
+    let sums = SumFacts {
+        auto: AutoSizes::Off,
+        bars: true,
+        chosen: true,
+        list: SumList::Counting,
+    };
+    let items = menu(3, sums);
+    let sums = sums_of(&items);
+    assert_eq!(checks(sums)[..3], [false, false, true].map(Some));
+    assert_eq!(checks(sums)[6], Some(true));
+    assert!(enabled(sums).iter().all(|on| *on));
+    assert!(depth_of(&items) < MAX_DEPTH);
+
+    // Neither the trash nor 내 PC has folders to count.
+    for place in [1, 2] {
+        let items = menu(place, SumFacts::default());
+        assert!(items.iter().all(|item| item.title != "폴더 크기"));
+    }
+}
+
+/// An order by size has the folders counted in every view: the 보기 menu can stop that in each.
+#[test]
+fn the_view_menu_stops_the_count_in_every_view() {
+    let columns = |mode, list| {
+        let facts = ViewMenuFacts {
+            mode,
+            sums: Some(SumFacts {
+                list,
+                ..SumFacts::default()
+            }),
+            ..ViewMenuFacts::default()
+        };
+        let items = view_menu(&facts, &ko, &|_| String::new());
+        let mut items = items.into_iter();
+        items.find(|item| item.title == "열").expect("the columns")
+    };
+    assert!(columns(0, SumList::Idle).enabled);
+    assert!(!columns(4, SumList::Idle).enabled);
+    let counting = columns(4, SumList::Counting);
+    assert!(counting.enabled);
+    let items = counting.children().expect("a sub-menu");
+    assert_eq!(ids(sums_of(items))[5], "sums:stop;done");
 }
 
 #[test]
@@ -605,6 +702,8 @@ fn the_pane_menus_take_the_window_s_words() {
         "column-path",
         "view-column-left",
         "view-fit-columns",
+        "sizes-menu",
+        "sizes-stop",
         "common-close",
         "tab-pin",
         "tab-unpin",

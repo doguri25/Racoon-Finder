@@ -207,6 +207,17 @@ view-column-order = 열 순서
 view-column-left = 왼쪽으로
 view-column-right = 오른쪽으로
 view-fit-columns = 모든 열 너비 맞추기
+# 하위 메뉴: 목록의 폴더가 얼마나 큰지 세어 크기 열에 보이기. 앞의 셋은 저절로 세는 곳이다 (META-06).
+sizes-menu = 폴더 크기
+sizes-local = 자동 계산: 로컬 드라이브만
+sizes-everywhere = 자동 계산: 어디서나
+sizes-off = 자동 계산: 하지 않음
+sizes-chosen = 선택한 폴더 계산
+sizes-again = 이 목록 다시 계산
+# 상태 줄의 '멈추기' 단추도 화면 낭독기에는 이렇게 읽힌다.
+sizes-stop = 계산 멈추기
+# 크기 아래의 막대: 목록에서 가장 큰 항목에 견준 크기.
+sizes-bars = 크기 막대 보이기
 # 화면 낭독기가 듣는 열 머리 메뉴의 이름.
 head-menu-name = 열 머리 메뉴
 view-theme = 테마
