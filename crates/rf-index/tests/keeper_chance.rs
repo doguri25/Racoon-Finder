@@ -303,10 +303,15 @@ fn on_disk(folder: &Path, found: &mut Vec<(PathBuf, ItemKind)>) {
     }
 }
 
+/// So many items are left at the end, or more: below that nothing is deleted.
+const ENOUGH: usize = 40;
+
 /// Changes something in `root`, and tells which paths were concerned.
 fn change_on_disk(root: &Path, chance: &mut Chance, number: usize) -> Vec<PathBuf> {
     let mut there = Vec::new();
     on_disk(root, &mut there);
+    // Each system lists a folder in an order of its own, and chance takes them by their number.
+    there.sort_by(|(one, _), (other, _)| one.cmp(other));
     let folders = there
         .iter()
         .filter(|(_, kind)| *kind == ItemKind::Folder)
@@ -332,7 +337,7 @@ fn change_on_disk(root: &Path, chance: &mut Chance, number: usize) -> Vec<PathBu
             vec![to]
         }
         _ if there.is_empty() => Vec::new(),
-        6..8 if there.len() > 40 => {
+        6..8 if there.len() > ENOUGH => {
             let (path, kind) = chance.of(&there).clone();
             // On Windows neither this nor a new name is always possible while a folder in it is read. Then
             // it stays as it is, or goes in part: what counts is what is there at the end.
@@ -380,7 +385,13 @@ fn random_changes_on_a_disk_leave_no_difference() {
         changed: Box::new(|| ()),
     });
     let mut chance = Chance(7);
-    for number in 0..2_000 {
+    let count = || {
+        let mut there = Vec::new();
+        on_disk(&root, &mut there);
+        there.len()
+    };
+    // The last change may have been a folder with nearly all in it.
+    for number in (0..).take_while(|number| *number < 2_000 || count() <= ENOUGH) {
         let concerned = change_on_disk(&root, &mut chance, number);
         if let Some(tell) = ears.lock().unwrap().as_mut() {
             tell(
@@ -393,7 +404,6 @@ fn random_changes_on_a_disk_leave_no_difference() {
     on_disk(&root, &mut there);
     let mut there: Vec<PathBuf> = there.into_iter().map(|(path, _)| path).collect();
     there.sort();
-    assert!(there.len() > 40);
     until("the index is as the disk", || {
         world::paths(&keeper.index()) == there
     });
