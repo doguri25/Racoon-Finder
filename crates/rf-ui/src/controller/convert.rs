@@ -62,8 +62,20 @@ impl Controller {
     /// program for sounds and videos, one is looked for again: it may have been installed since, and the
     /// next menu knows, whichever window it is in.
     pub(super) fn convert_offer(&self, side: usize) -> Option<ConvertOffer> {
+        self.offer_from(|state, media| state.convert_offer(side, media))
+    }
+
+    /// What the menu under the toolbar's button offers, in the same way.
+    pub(super) fn convert_menu_offer(&self) -> Option<ConvertOffer> {
+        self.offer_from(AppState::convert_menu_offer)
+    }
+
+    fn offer_from(
+        &self,
+        ask: impl FnOnce(&AppState, bool) -> Option<ConvertOffer>,
+    ) -> Option<ConvertOffer> {
         let media = self.converts_media.get();
-        let offer = self.state.borrow().as_ref()?.convert_offer(side, media)?;
+        let offer = ask(self.state.borrow().as_ref()?, media)?;
         if offer.ways.is_empty() {
             let ids = crate::windows::in_order();
             spawn_worker(self.id, "rf-ui-media", move || tell_media(&ids));
@@ -71,8 +83,26 @@ impl Controller {
         Some(offer)
     }
 
-    /// The items of 바꾸기 ▸: true when `name` was one of them.
+    /// The item `name` of the menu under the toolbar's button was chosen.
+    pub(super) fn convert_menu_chosen(&self, name: &str) {
+        let media = self.converts_media.get();
+        self.update(|state| state.convert_menu_chosen(name, media));
+    }
+
+    /// That menu closed with nothing chosen.
+    pub(super) fn convert_menu_closed(&self) {
+        self.update(|state| {
+            state.convert_menu_closed();
+            Vec::new()
+        });
+    }
+
+    /// The toolbar's button (`convert`), and the items of 바꾸기 ▸: true when `name` was one of them.
     pub(super) fn convert_command(&self, name: &str) -> bool {
+        if name == "convert" {
+            self.update(AppState::convert_pressed);
+            return true;
+        }
         let is_one = name.starts_with("convert:");
         if is_one {
             let media = self.converts_media.get();

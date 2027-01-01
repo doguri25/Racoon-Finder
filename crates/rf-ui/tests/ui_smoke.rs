@@ -5763,6 +5763,105 @@ fn the_toolbar_and_the_tabs_say_the_keys_of_their_commands() {
     }
 }
 
+/// The toolbar fits the window at every width, in both languages, a plain theme and one of light, every
+/// density and the largest text: its filter box ends inside its edge, and nothing lies over another. 파일
+/// 바꾸기, on which files are dropped, keeps its words longest, and says what it is for without them too.
+#[test]
+fn the_toolbar_fits_every_width_with_the_words_of_its_drop_place() {
+    let window = window();
+    let asked = Calls::default();
+    let record = asked.clone();
+    window.on_command(move |name| record.note(name.as_str()));
+    let looks = [
+        (Lang::Ko, 2, 1, 100),
+        (Lang::En, 2, 2, 100),
+        (Lang::Ko, 4, 2, 130),
+        (Lang::En, 4, 1, 130),
+        (Lang::En, 4, 0, 90),
+    ];
+    for (lang, theme, density, scale) in looks {
+        let words = Localizer::new(lang);
+        ui_bridge::speak_in(&window, &words);
+        window.set_theme_choice(theme);
+        window.set_density(density);
+        window.set_font_scale(scale);
+        let say = |key: &str| words.text(key, &[]);
+        let button = |key: &str| labelled(&window, &say(key), AccessibleRole::Button).remove(0);
+        let shows = |key: &str| {
+            let (_, left, right, _) = edges(&button(key));
+            let inside = |text: &ElementHandle| {
+                let (_, x, to, _) = edges(text);
+                x >= left && to <= right
+            };
+            (labelled(&window, &say(key), AccessibleRole::Text).iter()).any(inside)
+        };
+        let mut words_before = 0;
+        for width in (900_u16..=2400).step_by(125) {
+            window
+                .window()
+                .set_size(LogicalSize::new(f32::from(width), 800.0));
+            for _ in 0..3 {
+                slint::platform::update_timers_and_animations();
+            }
+            let case = format!("{lang:?} theme {theme} density {density} {scale}% {width}");
+            let filter =
+                labelled(&window, &say("toolbar-filter"), AccessibleRole::TextInput).remove(0);
+            let mut before = 0.0;
+            for place in [
+                "toolbar-up",
+                "command-new-folder",
+                "command-rename",
+                "command-undo",
+                "toolbar-convert",
+                "toolbar-select",
+                "toolbar-view",
+            ] {
+                let (_, left, right, _) = edges(&button(place));
+                assert!(
+                    left >= before,
+                    "{case}: {place} starts at {left}, before {before}"
+                );
+                before = right;
+            }
+            let (_, left, right, _) = edges(&filter);
+            assert!(
+                left >= before && right < f32::from(width),
+                "{case}: the filter is at {left}..{right}"
+            );
+            // What goes first comes back last.
+            let texts = ["toolbar-convert", "command-rename", "command-undo"].map(shows);
+            assert!(texts.is_sorted_by(|a, b| a >= b), "{case}: {texts:?}");
+            let count = texts.iter().filter(|shown| **shown).count();
+            assert!(count >= words_before, "{case}: {texts:?}");
+            words_before = count;
+            let convert = button("toolbar-convert");
+            let note = convert
+                .accessible_description()
+                .map(|text| text.to_string());
+            assert_eq!(note, Some(say("toolbar-convert-note")), "{case}");
+            convert.invoke_accessible_default_action();
+            assert_eq!(asked.take(), ["convert"], "{case}");
+        }
+        assert_eq!(
+            words_before, 3,
+            "{lang:?} {theme} {scale}: a wide window has every word"
+        );
+    }
+}
+
+/// A drag of rows lights the edge of 파일 바꾸기 from its start, and drops there as on a folder.
+#[test]
+fn a_row_dragged_onto_the_button_that_converts_drops_there() {
+    let (window, calls, _models, _tree) = drag_window();
+    let x_txt = centre_of(&window, "x.txt", AccessibleRole::ListItem);
+    let convert = centre_of(&window, "파일 바꾸기", AccessibleRole::Button);
+    let over_it = (42, DropPlace::Convert, 0, 0);
+    drag_to(&window, x_txt, convert);
+    assert_eq!(calls.checks.borrow().last(), Some(&over_it));
+    pointer(&window, "release", convert);
+    assert_eq!(calls.drops.take(), [over_it]);
+}
+
 #[test]
 fn the_shortcuts_reach_the_filter_box_and_the_view_menu() {
     let window = window();
@@ -12121,6 +12220,7 @@ fn spot_at_finds_where_a_drag_of_rows_would_drop() {
         .map(|label| centre_of(&window, label, AccessibleRole::ListItem))
         .collect();
     let toolbar = centre_of(&window, "새 폴더", AccessibleRole::Button);
+    let convert = centre_of(&window, "파일 바꾸기", AccessibleRole::Button);
     let below = |at: LogicalPosition| LogicalPosition::new(at.x, at.y + 200.0);
     let head = |at: LogicalPosition| LogicalPosition::new(at.x, at.y - 40.0);
     let points = [
@@ -12149,6 +12249,7 @@ fn spot_at_finds_where_a_drag_of_rows_would_drop() {
         // The margin of the tree, which takes nothing.
         LogicalPosition::new(tree[0].x - 100.0, tree[0].y),
         toolbar,
+        convert,
     ];
     let compare = |what: &str| {
         for at in points {
@@ -12174,6 +12275,7 @@ fn spot_at_finds_where_a_drag_of_rows_would_drop() {
     assert_eq!(spot(tree[0]), Some(DropSpot::Tree { tree: 0, row: 0 }));
     assert_eq!(spot(tree[3]), Some(DropSpot::Tree { tree: 0, row: 3 }));
     assert_eq!(spot(toolbar), None);
+    assert_eq!(spot(convert), Some(DropSpot::Convert));
     // One pane: the hidden one takes nothing, the one that shows takes its whole room. The tree
     // put away: its room is the panes'.
     window.set_dual_pane(false);

@@ -15,6 +15,13 @@ pack-nothing = Select the items to pack
 
 # Convert (CONV): with nothing to convert, and why the button of the window that asks for pages or a password is off.
 convert-nothing = Select files that can be converted
+# Convert in the toolbar: pressed with no file selected, and why what was dragged or selected can't be converted.
+convert-how = Select files and press Convert, or drop them on it
+convert-not-here = Items in the trash and drives can't be converted
+convert-not-files = Only files can be converted: leave out folders and links
+convert-in-archive = Unpack the archive before you convert its items
+convert-not-kind = Only pictures, PDF, HWP, HWPX, DOCX, PPTX, XLSX, CSV, sound and video can be converted
+convert-mixed = These files are of different kinds, with no format in common
 convert-wrong-no-pages = Enter the pages to extract
 convert-wrong-pages = Enter pages like ‘1-3, 5’
 convert-wrong-no-password = Enter the password to lock with

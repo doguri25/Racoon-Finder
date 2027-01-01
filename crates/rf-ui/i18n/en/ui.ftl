@@ -12,6 +12,9 @@ toolbar-up = Up
 # After Back's and Forward's tooltip, with its key.
 toolbar-visits = Recent Locations
 toolbar-delete = Delete
+# The button that makes files into other kinds (CONV). Files are dropped on it, or chosen before it is pressed.
+toolbar-convert = Convert
+toolbar-convert-note = drop files here, or select them and press
 toolbar-select = Select
 toolbar-view = View
 toolbar-filter = Filter

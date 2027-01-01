@@ -10,19 +10,20 @@ import { Theme } from "theme.slint";
 import { Icon } from "icons.slint";
 import { Tr } from "tr.slint";
 
-// What a drag is over: a pane's list, a pane's tab, a row of the tree, or the list of favorites
-// between its items (or its empty part).
+// What a drag is over: a pane's list, a pane's tab, a row of the tree, the list of favorites
+// between its items (or its empty part), or the toolbar's button that makes files into other kinds.
 export enum DropPlace {
     list,
     tab,
     tree,
     favorites,
+    convert,
 }
 
 // The place under a point of the window, as a drag there names it (`MainWindow.spot-at`): row
 // `index` of pane `side`'s list (-1 below the rows), tab `index` of pane `side`, row `index` of the
 // tree (`side` 0), or the gap `index` of the list of favorites (`side` 0; -1 for its empty part,
-// where the heads, the margins and the room under the rows are). `found` is
+// where the heads, the margins and the room under the rows are), or the button (both 0). `found` is
 // false where nothing takes drops: `DropPlace` gets no value for nothing, so its default stays
 // what it was.
 export struct DropAt {

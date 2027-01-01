@@ -44,7 +44,7 @@ use rf_platform::dnd::{DragMods, DropEffect, DroppedItems, Effects};
 use super::clipboard::local_paths;
 use super::drag::{AskedDrop, DropOffer, Hover, allowed_at, ask_menu, asked, dropped_effect};
 use super::drop_rule::DropChoice;
-use super::{AppState, Collecting, DropSource, DropSpot, Effect};
+use super::{AppState, Collecting, DropSource, DropSpot, Effect, NoConvert};
 use crate::collections::{collection_at, collection_path};
 use crate::dialogs::stem_end;
 use crate::pick::{Validity, goes_into_itself};
@@ -68,13 +68,15 @@ pub(super) struct Outside {
     /// What it carries: a drag that carries other items is another drag.
     items: DroppedItems,
     /// Its paths that the app takes, as local addresses.
-    sources: Vec<VPath>,
+    pub(super) sources: Vec<VPath>,
     /// The keys held and what it allows at the last hover, which a rest checks again with.
     mods: DragMods,
     allowed: Effects,
     /// The folder the last hover showed the items would go into; `None` after a hover where
     /// nothing takes them. This app's own drag keeps it in its [`Drag`](super::Drag).
     shown: Option<VPath>,
+    /// What the button of 바꾸기 makes of them; `None` before the drag was over it.
+    pub(super) converts: Option<Result<(), NoConvert>>,
 }
 
 impl AppState {
@@ -125,6 +127,7 @@ impl AppState {
         let hover = if let (Some(spot), Some(sources)) = (spot, sources) {
             match spot {
                 DropSpot::Favorites { index } => self.foreign_keep_hover(&sources, index, mods),
+                DropSpot::Convert => self.convert_hover_foreign(),
                 _ => self.foreign_hover(&sources, spot, mods, allowed),
             }
         } else {
@@ -186,6 +189,12 @@ impl AppState {
             let told = (left_out > 0).then(|| Effect::Notice(words::dropped_skipped(left_out)));
             return (None, told.into_iter().collect());
         }
+        // Nothing is done with the files themselves, which the other app is told.
+        let only = |mut effects: Vec<Effect>| {
+            let told = (left_out > 0).then(|| words::dropped_left_out(left_out));
+            effects.extend(told.map(Effect::Notice));
+            (None, effects)
+        };
         // The list of favorites keeps folders and moves nothing: the other app is told that
         // nothing was done, so it deletes nothing. Which of the paths are folders is for a worker
         // to find ([`Effect::KeepDropped`]); the UI thread never looks at them.
@@ -194,15 +203,15 @@ impl AppState {
             if !matches!(verdict, Hover::Keeps { .. }) {
                 return (None, Vec::new());
             }
-            let mut effects = vec![Effect::KeepDropped {
+            return only(vec![Effect::KeepDropped {
                 generation: self.kept.generation,
                 sources,
                 index,
-            }];
-            if left_out > 0 {
-                effects.push(Effect::Notice(words::dropped_left_out(left_out)));
-            }
-            return (None, effects);
+            }]);
+        }
+        // The button of 바꾸기 makes new files of them.
+        if spot == DropSpot::Convert {
+            return only(self.convert_dropped_foreign(sources));
         }
         let shown = hovered.and_then(|outside| outside.shown);
         let offer = match self.foreign_hover(&sources, spot, mods, allowed) {
@@ -338,6 +347,7 @@ impl AppState {
                     mods,
                     allowed,
                     shown: None,
+                    converts: None,
                 });
             }
         }

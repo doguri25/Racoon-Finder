@@ -298,85 +298,11 @@ impl Maker<'_> {
         ]
     }
 
-    /// 바꾸기 ▸: what the files can be made into, the kinds first, then what is done to a PDF file, then
-    /// what makes them smaller. Of sounds and videos without a program for them, what is missing.
+    /// 바꾸기 ▸, with what the files can be made into ([`convert_menu`]).
     fn convert(&self) -> Option<MenuItem> {
         let offer = self.f.convert.as_ref()?;
         let title = (self.word)("command-convert");
-        if offer.ways.is_empty() {
-            let missing = self.command("convert:", "convert-no-program", "");
-            return Some(MenuItem::submenu(title, vec![missing.enabled_if(false)]));
-        }
-        let mut groups: [Vec<MenuItem>; 3] = Default::default();
-        let (mut sizes, mut sides) = (Vec::new(), Vec::new());
-        for what in &offer.ways {
-            let item = MenuItem::item(command(what), self.convert_title(offer, what));
-            match what {
-                What::Smaller { .. } => sizes.push(item),
-                What::Pictures {
-                    long_side: Some(_), ..
-                } => sides.push(item),
-                What::Pick(_) | What::Merged | What::Locked | What::Unlocked => {
-                    groups[1].push(item);
-                }
-                _ => groups[0].push(item),
-            }
-        }
-        for (key, items) in [("convert-smaller", sizes), ("convert-sides", sides)] {
-            if !items.is_empty() {
-                groups[2].push(MenuItem::submenu((self.word)(key), items));
-            }
-        }
-        let mut items = Vec::new();
-        for group in groups.into_iter().filter(|group| !group.is_empty()) {
-            if !items.is_empty() {
-                items.push(MenuItem::separator());
-            }
-            items.extend(group);
-        }
-        Some(MenuItem::submenu(title, items))
-    }
-
-    /// The title of `what` in 바꾸기 ▸: how its files are called, or a word of the window.
-    fn convert_title(&self, offer: &ConvertOffer, what: &What) -> String {
-        let key = match what {
-            What::Pictures {
-                format,
-                long_side: Some(side),
-            } => return format!("{side} px ({})", picture(*format)),
-            What::Smaller { at_most: None } => "convert-smaller-well",
-            What::Smaller {
-                at_most: Some(bytes),
-            } => match bytes / 1_000_000 {
-                0 | 1 => "convert-at-most-1",
-                2 => "convert-at-most-2",
-                3..=5 => "convert-at-most-5",
-                _ => "convert-at-most-10",
-            },
-            What::Pdf if offer.one_pdf => "convert-one-pdf",
-            What::Pdf => return "PDF".to_owned(),
-            What::Pages(PictureFormat::Png) => "convert-pages-png",
-            What::Pages(PictureFormat::Jpeg) => "convert-pages-jpg",
-            // Pages of the other format are in the menu of no kind.
-            What::Pictures { format, .. } | What::Pages(format) => {
-                return picture(*format).to_owned();
-            }
-            What::Pick(_) => "convert-pick",
-            What::Merged => "convert-merge",
-            What::Locked => "convert-lock",
-            What::Unlocked => "convert-unlock",
-            What::Hwp => return "HWP".to_owned(),
-            What::Hwpx => return "HWPX".to_owned(),
-            What::Text => "convert-text",
-            What::Csv => "convert-csv",
-            What::Xlsx => return "XLSX".to_owned(),
-            What::Media(MediaFormat::Gif) => "convert-gif",
-            What::Media(MediaFormat::Mp3) if offer.videos => "convert-sound",
-            What::Media(format) => return media(*format).to_owned(),
-            What::Zip => return "ZIP".to_owned(),
-            What::SevenZip => return "7Z".to_owned(),
-        };
-        (self.word)(key)
+        Some(MenuItem::submenu(title, convert_menu(offer, self.word)))
     }
 
     /// 알아서 풀기, which is `auto`, and 압축 풀기 ▸, with the other ways, for archives.
@@ -693,6 +619,86 @@ pub fn blank_menu(
     items
 }
 
+/// What files of `offer` can be made into, in the words of `word`: the kinds first, then what is done to
+/// a PDF file, then what makes them smaller. Of sounds and videos without a program for them, what is
+/// missing. It is 바꾸기 ▸ of the item menu, and the menu under the toolbar's 파일 바꾸기.
+pub fn convert_menu(offer: &ConvertOffer, word: &dyn Fn(&str) -> String) -> Vec<MenuItem> {
+    if offer.ways.is_empty() {
+        let missing = MenuItem::item("convert:", word("convert-no-program"));
+        return vec![missing.enabled_if(false)];
+    }
+    let mut groups: [Vec<MenuItem>; 3] = Default::default();
+    let (mut sizes, mut sides) = (Vec::new(), Vec::new());
+    for what in &offer.ways {
+        let item = MenuItem::item(command(what), convert_title(offer, what, word));
+        match what {
+            What::Smaller { .. } => sizes.push(item),
+            What::Pictures {
+                long_side: Some(_), ..
+            } => sides.push(item),
+            What::Pick(_) | What::Merged | What::Locked | What::Unlocked => {
+                groups[1].push(item);
+            }
+            _ => groups[0].push(item),
+        }
+    }
+    for (key, items) in [("convert-smaller", sizes), ("convert-sides", sides)] {
+        if !items.is_empty() {
+            groups[2].push(MenuItem::submenu(word(key), items));
+        }
+    }
+    let mut items = Vec::new();
+    for group in groups.into_iter().filter(|group| !group.is_empty()) {
+        if !items.is_empty() {
+            items.push(MenuItem::separator());
+        }
+        items.extend(group);
+    }
+    items
+}
+
+/// The title of `what` in the menu of 바꾸기: how its files are called, or a word of the window.
+fn convert_title(offer: &ConvertOffer, what: &What, word: &dyn Fn(&str) -> String) -> String {
+    let key = match what {
+        What::Pictures {
+            format,
+            long_side: Some(side),
+        } => return format!("{side} px ({})", picture(*format)),
+        What::Smaller { at_most: None } => "convert-smaller-well",
+        What::Smaller {
+            at_most: Some(bytes),
+        } => match bytes / 1_000_000 {
+            0 | 1 => "convert-at-most-1",
+            2 => "convert-at-most-2",
+            3..=5 => "convert-at-most-5",
+            _ => "convert-at-most-10",
+        },
+        What::Pdf if offer.one_pdf => "convert-one-pdf",
+        What::Pdf => return "PDF".to_owned(),
+        What::Pages(PictureFormat::Png) => "convert-pages-png",
+        What::Pages(PictureFormat::Jpeg) => "convert-pages-jpg",
+        // Pages of the other format are in the menu of no kind.
+        What::Pictures { format, .. } | What::Pages(format) => {
+            return picture(*format).to_owned();
+        }
+        What::Pick(_) => "convert-pick",
+        What::Merged => "convert-merge",
+        What::Locked => "convert-lock",
+        What::Unlocked => "convert-unlock",
+        What::Hwp => return "HWP".to_owned(),
+        What::Hwpx => return "HWPX".to_owned(),
+        What::Text => "convert-text",
+        What::Csv => "convert-csv",
+        What::Xlsx => return "XLSX".to_owned(),
+        What::Media(MediaFormat::Gif) => "convert-gif",
+        What::Media(MediaFormat::Mp3) if offer.videos => "convert-sound",
+        What::Media(format) => return media(*format).to_owned(),
+        What::Zip => return "ZIP".to_owned(),
+        What::SevenZip => return "7Z".to_owned(),
+    };
+    word(key)
+}
+
 /// The menu of a drop that asks, where the drop was: what the drag allows, then 취소 (Esc and a
 /// press beside the menu choose it too), in the words of `word`.
 pub fn drop_menu(facts: DropMenuFacts, word: &dyn Fn(&str) -> String) -> Vec<MenuItem> {
@@ -740,11 +746,12 @@ pub fn visits_menu(lines: &[VisitLine]) -> Vec<MenuItem> {
 }
 
 /// The keys of `ui/tr.slint` the menus of a list name themselves with, for the screen readers:
-/// the item menu's, the folder's, the drop's, the apps' and the visits'.
-pub const LIST_MENU_NAMES: [&str; 5] = [
+/// the item menu's, the folder's, the drop's, that of 파일 바꾸기, the apps' and the visits'.
+pub const LIST_MENU_NAMES: [&str; 6] = [
     "item-menu-name",
     "folder-menu-name",
     "drop-menu-name",
+    "toolbar-convert",
     "command-open-with",
     "toolbar-visits",
 ];

@@ -55,6 +55,7 @@ use crate::pane::{Asked, Deep, Flat, TrashSum, Walk};
 use crate::pick::Validity;
 use crate::preview::{ArchivePreview, FolderSize, FontPreview, ItemCount, Withheld};
 use crate::search::{Search, SearchError, SearchField, SearchKind};
+use crate::state::NoConvert;
 use crate::state::drop_rule::{DropChoice, Refusal};
 use crate::state::finding::Tally;
 use crate::state::pdf_viewer::{self, NoDocument};
@@ -360,6 +361,23 @@ pub fn pack_problem(problem: &PackProblem) -> String {
 /// The notice of 바꾸기 for items that it is not for (they changed since its menu opened).
 pub fn nothing_to_convert() -> &'static str {
     t_static("convert-nothing")
+}
+
+/// What a drop on the button of 바꾸기 does, beside the pointer.
+pub fn drop_converts() -> &'static str {
+    t_static("drop-converts")
+}
+
+/// Why items are not made into others, beside the pointer over the button of 바꾸기 and in a notice.
+pub fn not_converted(why: NoConvert) -> &'static str {
+    t_static(match why {
+        NoConvert::Nothing => "convert-how",
+        NoConvert::NotHere => "convert-not-here",
+        NoConvert::NotFiles => "convert-not-files",
+        NoConvert::InArchive => "convert-in-archive",
+        NoConvert::Kind => "convert-not-kind",
+        NoConvert::Mixed => "convert-mixed",
+    })
 }
 
 /// What the name of a file that was made smaller has at its end.

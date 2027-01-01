@@ -14,6 +14,13 @@ pack-nothing = 압축할 항목을 선택해 주세요
 
 # 바꾸기 (CONV): 바꿀 것이 없을 때, 그리고 쪽이나 암호를 묻는 창의 단추가 꺼진 까닭.
 convert-nothing = 바꿀 수 있는 파일을 선택해 주세요
+# 도구 모음의 ‘파일 바꾸기’: 선택한 파일이 없이 눌렀을 때, 그리고 끌어 온 것이나 선택한 것을 바꿀 수 없는 까닭.
+convert-how = 바꿀 파일을 선택하고 누르거나, 파일을 ‘파일 바꾸기’ 버튼에 끌어 놓으세요
+convert-not-here = 휴지통과 내 PC의 항목은 바꿀 수 없습니다
+convert-not-files = 파일만 바꿀 수 있습니다: 폴더나 링크는 빼 주세요
+convert-in-archive = 압축 파일 안의 항목은 먼저 풀어야 바꿀 수 있습니다
+convert-not-kind = 그림, PDF, HWP·HWPX·DOCX·PPTX·XLSX·CSV, 소리, 동영상만 바꿀 수 있습니다
+convert-mixed = 종류가 달라서 함께 바꿀 수 있는 형식이 없습니다
 convert-wrong-no-pages = 뽑을 쪽을 적어 주세요
 convert-wrong-pages = 쪽은 ‘1-3, 5’처럼 적어 주세요
 convert-wrong-no-password = 걸 암호를 적어 주세요

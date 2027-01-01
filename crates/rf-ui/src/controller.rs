@@ -1670,6 +1670,8 @@ fn hover_folder(hover: &Hover) -> String {
         | Hover::NoPaths
         | Hover::Keeps { .. }
         | Hover::NoKeep(_)
+        | Hover::Converts
+        | Hover::NoConvert(_)
         | Hover::Nothing => String::new(),
     }
 }
@@ -1687,6 +1689,8 @@ fn hover_words(hover: &Hover, folder: &str) -> String {
         // The keys ask for a link, which the list of favorites does not make: it takes folders
         // as additions only.
         Hover::NoKeep(Unkept::Link) => words::drop_favorites_no_links().to_owned(),
+        Hover::Converts => words::drop_converts().to_owned(),
+        Hover::NoConvert(why) => words::not_converted(*why).to_owned(),
         Hover::Nothing => String::new(),
     }
 }
@@ -3515,12 +3519,14 @@ impl Controller {
         };
         let action = match &hover {
             Hover::Takes(offer) => ui_bridge::drop_action(offer.choice),
-            // The folders join the favorites, or the items the collection: a copy cursor, a plus,
-            // for an addition.
-            Hover::Keeps { .. } | Hover::Collects { .. } => DragAction::Copy,
-            Hover::Refused(_) | Hover::NoPaths | Hover::NoKeep(_) | Hover::Nothing => {
-                DragAction::None
-            }
+            // The folders join the favorites, or the items the collection, or new files come beside
+            // them: a copy cursor, a plus, for an addition.
+            Hover::Keeps { .. } | Hover::Collects { .. } | Hover::Converts => DragAction::Copy,
+            Hover::Refused(_)
+            | Hover::NoPaths
+            | Hover::NoKeep(_)
+            | Hover::NoConvert(_)
+            | Hover::Nothing => DragAction::None,
         };
         if let Some(window) = self.window.upgrade() {
             self.show_hover(&window, spot, &hover, action != DragAction::None);
@@ -3588,6 +3594,7 @@ impl Controller {
         let shown = spot.filter(|_| effect.is_some());
         window.set_outside_drop(ui_bridge::drop_at(shown));
         window.set_outside_over(place);
+        window.set_outside_here(true);
         if let Some(spot) = spot {
             self.show_hover(&window, spot, &hover, effect.is_some());
             *self.outside_hint.borrow_mut() = system_hint(&hover);
@@ -5131,6 +5138,7 @@ impl Controller {
                 links,
                 packs,
             } => window.invoke_show_drop_menu(moves, copies, links, packs),
+            MenuShown::Convert => window.invoke_show_convert_menu(),
             MenuShown::Favorite { index } => {
                 let (tree, row) = self.state.borrow().as_ref().map_or((LEFT, None), |state| {
                     (state.tree_with_keys(), state.tree_cursor_row())
@@ -7698,6 +7706,7 @@ mod tests {
         };
         window.set_outside_over(place.clone());
         window.set_outside_drop(place);
+        window.set_outside_here(true);
         controller.outside_hint.borrow_mut().message = "이동 → %1".to_owned();
         let folder = VPath::local(dir.path()).expect("a local path");
         controller
@@ -7718,6 +7727,7 @@ mod tests {
         assert_eq!(done, None);
         assert!(!window.get_outside_over().found);
         assert!(!window.get_outside_drop().found);
+        assert!(!window.get_outside_here());
         assert_eq!(controller.outside_hint(), DropHint::default());
         assert!(!controller.spring.running());
         drop(controller);
@@ -7742,6 +7752,11 @@ mod tests {
 
     impl Dragging {
         fn new() -> Dragging {
+            Dragging::of("x.txt")
+        }
+
+        /// The same with a file `name`.
+        fn of(name: &str) -> Dragging {
             use i_slint_backend_testing::{AccessibleRole, ElementHandle};
             use rf_core::{Entry, EntryKind};
 
@@ -7755,7 +7770,7 @@ mod tests {
             let (left, right) = (dir.path().join("left"), dir.path().join("right"));
             std::fs::create_dir(&left).expect("a folder");
             std::fs::create_dir(&right).expect("a folder");
-            std::fs::write(left.join("x.txt"), b"x").expect("a file");
+            std::fs::write(left.join(name), b"x").expect("a file");
             let jobs = engine_in(dir.path());
             let saver = Saver::new(dir.path().join("config"), true);
             let controller = Rc::new(Controller::new(
@@ -7765,7 +7780,7 @@ mod tests {
                 saver,
             ));
             let id = controller.id();
-            windows::insert(id, None, Rc::clone(&controller));
+            windows::insert(id, Some(&window), Rc::clone(&controller));
             connect(&window, id);
             testkit::leave_the_clipboard(&window);
             let drops = Rc::new(Cell::new(0));
@@ -7783,7 +7798,7 @@ mod tests {
             for effect in effects {
                 if let Effect::Load(request) = effect {
                     let entries = if request.path == left {
-                        vec![Entry::new("x.txt", EntryKind::File)]
+                        vec![Entry::new(name, EntryKind::File)]
                     } else {
                         Vec::new()
                     };
@@ -7796,9 +7811,9 @@ mod tests {
             *controller.state.borrow_mut() = Some(state);
             controller.redraw();
             slint::platform::update_timers_and_animations();
-            let row = ElementHandle::find_by_accessible_label(&window, "x.txt")
+            let row = ElementHandle::find_by_accessible_label(&window, name)
                 .find(|found| found.accessible_role() == Some(AccessibleRole::ListItem))
-                .expect("the row of x.txt");
+                .expect("its row");
             let (at, size) = (row.absolute_position(), row.size());
             let row =
                 slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
@@ -8749,6 +8764,64 @@ mod tests {
         assert_eq!(*c.panel.kept.borrow(), WindowKept::default());
         let settings = c.settings_text().expect("the settings");
         assert!(!settings.contains("job_window"), "{settings}");
+        d.end();
+    }
+
+    #[test]
+    fn a_file_dropped_on_the_button_of_the_toolbar_is_asked_about_under_it() {
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+
+        let d = Dragging::of("문서.pdf");
+        let find = |key: &str, role: AccessibleRole| {
+            let label = ui_bridge::word(&d.window, key);
+            slint::platform::update_timers_and_animations();
+            ElementHandle::find_by_accessible_label(&d.window, &label)
+                .find(|found| found.accessible_role() == Some(role))
+        };
+        let button = find("toolbar-convert", AccessibleRole::Button).expect("the button");
+        let (at, size) = (button.absolute_position(), button.size());
+        let middle = slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
+        let drop_it = || {
+            d.drag_row();
+            d.move_to(middle);
+            assert_eq!(shown_menu(&d), None);
+            let hint = ElementHandle::find_by_accessible_label(&d.window, words::drop_converts());
+            assert_eq!(hint.count(), 1, "what a drop there does shows");
+            d.left(false, middle);
+            // What the drop asks for is done in the next turn.
+            slint::platform::update_timers_and_animations();
+            let name = ui_bridge::word(&d.window, "toolbar-convert");
+            assert_eq!(shown_menu(&d), Some(name));
+        };
+        let waits = || {
+            let state = d.controller.state.borrow();
+            state
+                .as_ref()
+                .is_some_and(|state| state.convert_menu_offer(false).is_some())
+        };
+        let asks = || {
+            let state = d.controller.state.borrow();
+            let modal = state.as_ref().and_then(|state| state.modal().cloned());
+            matches!(modal, Some(Modal::Convert(draft)) if draft.sources.len() == 1)
+        };
+        // Esc: the file stays what it is.
+        drop_it();
+        assert!(waits());
+        let escape = char::from(slint::platform::Key::Escape).to_string();
+        d.window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+                text: escape.into(),
+            });
+        assert_eq!(shown_menu(&d), None);
+        assert!(!waits() && !asks());
+        // A way that needs a password opens its window for the file.
+        drop_it();
+        let lock = find("convert-lock", AccessibleRole::ListItem).expect("the item");
+        lock.invoke_accessible_default_action();
+        slint::platform::update_timers_and_animations();
+        assert_eq!(shown_menu(&d), None);
+        assert!(!waits() && asks());
         d.end();
     }
 

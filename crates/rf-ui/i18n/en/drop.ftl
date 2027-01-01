@@ -11,6 +11,8 @@ drop-badge-link = Create Link: { $folder }
 drop-badge-collect = Add to Collection → { $folder }
 # When the keys held refuse the drop.
 drop-badge-refused = Can't drop here
+# Over Convert in the toolbar: what the files become is asked once they are dropped.
+drop-converts = Convert to Another Format
 
 ## Why a drop is refused (words::drop_refused)
 

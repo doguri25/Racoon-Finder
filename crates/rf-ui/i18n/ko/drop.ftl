@@ -10,6 +10,8 @@ drop-badge-link = 링크 만들기: { $folder }
 drop-badge-collect = 모음에 담기 → { $folder }
 # 누른 키가 놓기를 막을 때.
 drop-badge-refused = 여기에는 놓을 수 없습니다
+# 도구 모음의 ‘파일 바꾸기’ 위: 무엇으로 바꿀지는 놓은 뒤에 묻는다.
+drop-converts = 다른 형식으로 바꾸기
 
 ## 놓을 수 없는 까닭 (words::drop_refused)
 

@@ -2288,7 +2288,7 @@ mod tests {
     /// `Tr` keys of the path it names, joined by " ▸ ". The Korean message names the same path,
     /// so the window's titles and the messages agree in both languages.
     /// A message that names two things (자세히 in 최근 완료) has an entry for each.
-    const NAMED_IN_MESSAGES: [(&str, &[&str]); 17] = [
+    const NAMED_IN_MESSAGES: [(&str, &[&str]); 18] = [
         (
             "tab-moved-to-hidden",
             &["toolbar-view", "view-layout", "view-dual-pane"],
@@ -2309,6 +2309,7 @@ mod tests {
         ("drop-refused-from-collection", &["command-take-out"]),
         ("drop-refused-from-collection", &["command-trash-originals"]),
         ("resident-on", &["tray-quit"]),
+        ("convert-how", &["toolbar-convert"]),
     ];
 
     /// Messages whose " ▸ " path is the system's own settings, not the app's menus.

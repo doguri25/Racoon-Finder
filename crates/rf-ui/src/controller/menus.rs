@@ -7,7 +7,7 @@
 //! all of it as it is made (`ui_bridge::new_main_window`), so the screens' tests have it too.
 //!
 //! The menus: the 보기 menu ([`view_menu`]); the menus of a pane's list and of what it does
-//! ([`crate::state::list_menus`]): the item menu, the folder's, the drop's, the apps' and the
+//! ([`crate::state::list_menus`]): the item menu, the folder's, the drop's, that of 파일 바꾸기, the apps' and the
 //! visit history's; the menus of a pane's column heads and of a tab, and the 선택 menu
 //! ([`crate::state::pane_menus`]); the menus of the window that gives many items new names
 //! ([`crate::state::batch_menus`]); and the menus of the sidebar's tree: a favorite's, a collection's,
@@ -35,8 +35,8 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use super::batch::BatchMenu;
 use crate::keys::{self, Mods};
 use crate::state::list_menus::{
-    DropMenuFacts, ListMenuFacts, VisitLine, blank_menu, drop_menu, open_with_menu, row_menu,
-    visits_menu,
+    DropMenuFacts, ListMenuFacts, VisitLine, blank_menu, convert_menu, drop_menu, open_with_menu,
+    row_menu, visits_menu,
 };
 use crate::state::menu::{
     MAX_DEPTH, MenuId, MenuItem, MenuMetrics, MenuModel, MenuOutcome, ShownLevel,
@@ -73,6 +73,8 @@ enum About {
     /// `drop:MCL`: the menu of the drop that asks and waits for it, with what the drag allows
     /// (`1` or `0` each: a move, a copy, a link).
     Drop(DropMenuFacts),
+    /// `convert`: the menu under the toolbar's 파일 바꾸기, for the files that wait for it.
+    Convert,
     /// `open-with`: the apps that can open the file the item menu was of.
     Apps,
     /// `visits:WAY`: the visit history's menu of way `way` (0 behind, 1 ahead, −1 both, from its
@@ -145,6 +147,7 @@ impl About {
                 })),
                 _ => None,
             },
+            "convert" => Some(About::Convert),
             "open-with" => Some(About::Apps),
             "visits" => arg.parse().ok().map(|way| About::Visits { way }),
             "head" => side().map(|side| About::Heads { side }),
@@ -334,7 +337,9 @@ impl Menus {
             }
         }
         self.show(window);
-        if let Some(replaced) = replaced {
+        // The files that wait for 파일 바꾸기 are those of the menu that shows now.
+        let again = |replaced: &Open| about == About::Convert && replaced.about == About::Convert;
+        if let Some(replaced) = replaced.filter(|replaced| !again(replaced)) {
             closed_unchosen(window, replaced.about);
         }
         true
@@ -545,6 +550,11 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
             blank_menu(&list_facts(window, side), &word, &key),
         ),
         About::Drop(facts) => (word("drop-menu-name"), drop_menu(facts, &word)),
+        About::Convert => {
+            let offer = crate::windows::with_window(window, super::Controller::convert_menu_offer);
+            let items = offer.flatten().map(|offer| convert_menu(&offer, &word));
+            (word("toolbar-convert"), items.unwrap_or_default())
+        }
         About::Apps => {
             let apps: Vec<String> = window
                 .get_open_with_apps()
@@ -923,6 +933,9 @@ fn carry_out(window: &MainWindow, about: About, id: &MenuId) {
             window.invoke_pane_menu_command(side, id.as_str().into());
         }
         About::Drop(_) => window.invoke_drop_menu_chosen(id.as_str().into()),
+        About::Convert => {
+            crate::windows::with_window(window, |c| c.convert_menu_chosen(id.as_str()));
+        }
         About::Apps => {
             if let Some(index) = id
                 .as_str()
@@ -990,10 +1003,15 @@ fn carry_out_heads(window: &MainWindow, side: i32, id: &MenuId) {
 
 /// The menu of `about` closed with nothing chosen: Esc, a press beside it, the window's loss of
 /// the system's focus, another menu shown in its place. The drop that asked is never made (the
-/// window says 취소, as the menu's own 취소 does); the other menus have nothing to say.
+/// window says 취소, as the menu's own 취소 does), and the files that waited for 파일 바꾸기 stay what
+/// they are; the other menus have nothing to say.
 fn closed_unchosen(window: &MainWindow, about: About) {
-    if let About::Drop(_) = about {
-        window.invoke_drop_menu_chosen("cancel".into());
+    match about {
+        About::Drop(_) => window.invoke_drop_menu_chosen("cancel".into()),
+        About::Convert => {
+            crate::windows::with_window(window, super::Controller::convert_menu_closed);
+        }
+        _ => {}
     }
 }
 

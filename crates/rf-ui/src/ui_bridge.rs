@@ -1932,6 +1932,7 @@ pub fn spot_of(place: DropPlace, side: i32, index: i32) -> Option<DropSpot> {
             row: index?,
         },
         DropPlace::Favorites => DropSpot::Favorites { index },
+        DropPlace::Convert => DropSpot::Convert,
     })
 }
 
@@ -2021,6 +2022,7 @@ pub fn drop_at(spot: Option<DropSpot>) -> DropAt {
         Some(DropSpot::Favorites { index }) => {
             (DropPlace::Favorites, LEFT, index.map_or(-1, number))
         }
+        Some(DropSpot::Convert) => (DropPlace::Convert, LEFT, 0),
     };
     DropAt {
         found: true,

@@ -151,14 +151,14 @@ export struct PanePlace {
 export component MainWindow inherits Window {
     // Window title and the name beside the logo; Rust passes the product name.
     in property <string> app-title;
-    // Below 1400px the toolbar drops the name (the window's title bar has it), and below
-    // 1200px the button texts too. Handlers set them, not a binding: the window's width
-    // depends on the toolbar's layout. The full toolbar needs about 1230px with the name
-    // and 1115px without it (the filter box at its least, 120px); 1400px and 1200px only
-    // work while those stay below them, so a change that widens the toolbar must re-check
-    // these numbers.
-    private property <bool> compact;
+    // What the toolbar leaves out where it does not fit, one after the other (`fit-toolbar`): the name (the
+    // window's title bar has it), the texts of 되돌리기, 선택 and 보기 (`snug`), those of the other buttons
+    // (`compact`), and last that of 파일 바꾸기 (`bare`), which tells where to drop files. Handlers set
+    // them, not a binding: the window's width depends on the toolbar's layout.
     private property <bool> titled;
+    private property <bool> snug;
+    private property <bool> compact;
+    private property <bool> bare;
 
     // The two panes; side 0 is the left one, 1 the right one.
     in property <PaneView> left-pane;
@@ -662,7 +662,7 @@ export component MainWindow inherits Window {
     // (`app-menu-wanted`, `false` for a menu that has no items, which does not show: "view" for
     // the 보기 menu, "row:SIDE" and "blank:SIDE" for the item menu and the folder's of pane SIDE,
     // 0 or 1, "drop:MCLP" for the menu of 놓을 때 묻기 with what the drag allows, `1` or `0` for a
-    // move, a copy, a link and a pack, "open-with" for the apps', "visits:WAY" for the visit history's,
+    // move, a copy, a link and a pack, "convert" for that of 파일 바꾸기, "open-with" for the apps', "visits:WAY" for the visit history's,
     // "head:SIDE" for pane SIDE's column heads, "tab:SIDE:N" for its tab N, "select" for the 선택
     // menu, "favorite:TREE:N" for favorite N in tree TREE's sidebar, 0 or 1, "favorites:TREE" for
     // its empty part, "add-folder:TREE:N" for row N of its list, a folder that is no favorite, a
@@ -728,18 +728,26 @@ export component MainWindow inherits Window {
     // drag or not: the list or the tree there scrolls under it near its ends, as under a drag of
     // rows (DND-08). The drag's end (`drag-gone`) clears it.
     in-out property <DropAt> outside-over;
+    // A drag of another app is over the window, whatever is under it. The drag's end (`drag-gone`) clears
+    // it.
+    in-out property <bool> outside-here;
 
     // The place under the point (`x`, `y`) of the window's content (logical pixels from its top
     // left corner), as a drag of rows there names it (`drop-check`), for a drag of another app:
     // a row of a pane's list (-1 below the rows), a tab, a row of the tree, each found by the
-    // reckoning of its own drop area. Not `found` where nothing takes drops (the toolbar, the
-    // path row, the column heads, between the panes), on the pane that one-pane layout hides or
+    // reckoning of its own drop area; or the toolbar's 파일 바꾸기. Not `found` where nothing takes drops
+    // (the rest of the toolbar, the path row, the column heads, between the panes), on the pane that one-pane layout hides or
     // the tree put away, and while a dialog, quick look or a list or menu of the window shows over
     // it (`drops-blocked`). The tree's rows tell which of them the pointer is over themselves
     // (`Sidebar.pointed-row`).
     public pure function spot-at(x: length, y: length) -> DropAt {
         if (root.drops-blocked()) {
             return { found: false, place: DropPlace.list, side: 0, index: -1 };
+        }
+        let bx = x - convert-place.absolute-position.x;
+        let by = y - convert-place.absolute-position.y;
+        if (root.show-toolbar && bx >= 0 && by >= 0 && bx < convert-place.width && by < convert-place.height) {
+            return { found: true, place: DropPlace.convert, side: 0, index: 0 };
         }
         if (root.show-tree) {
             let shared = shared-tree.spot-at(x, y);
@@ -1135,6 +1143,7 @@ export component MainWindow inherits Window {
         root.hint-told = false;
         root.outside-drop = { found: false, place: DropPlace.list, side: 0, index: -1 };
         root.outside-over = { found: false, place: DropPlace.list, side: 0, index: -1 };
+        root.outside-here = false;
         DragPointer.gone();
     }
 
@@ -1146,6 +1155,14 @@ export component MainWindow inherits Window {
     public function show-drop-menu(moves: bool, copies: bool, links: bool, packs: bool) {
         root.give-keys-back();
         root.open-app-menu("drop:\{moves ? 1 : 0}\{copies ? 1 : 0}\{links ? 1 : 0}\{packs ? 1 : 0}", DragPointer.x, DragPointer.y, 0px);
+    }
+
+    // The menu under the toolbar's 파일 바꾸기, for the files that wait for it: those dropped on the
+    // button, or chosen as it was pressed. The keys go back to the panes' part of the window first, as
+    // for the menu of a drop.
+    public function show-convert-menu() {
+        root.give-keys-back();
+        root.open-app-menu("convert", convert-place.absolute-position.x, convert-place.absolute-position.y + convert-place.height + 4px, convert-place.width);
     }
 
     private property <string> hint;
@@ -1335,10 +1352,31 @@ export component MainWindow inherits Window {
 
     forward-focus: keys;
 
-    // Whoever adds a button to the toolbar checks these two widths again (see `compact`).
+    // Leaves out of the toolbar what does not fit beside a filter box of 160px (see `titled`): what it needs
+    // is measured after each, whatever the language, the font, the size of text, the gaps and the theme. At
+    // the end the filter box is as narrow as it gets, 120px, before 파일 바꾸기 loses its text.
+    function fit-toolbar() {
+        let room = root.width - 40px;
+        root.titled = true;
+        root.snug = false;
+        root.compact = false;
+        root.bare = false;
+        if (toolbar.min-width > room) {
+            root.titled = false;
+        }
+        if (toolbar.min-width > room) {
+            root.snug = true;
+        }
+        if (toolbar.min-width > room) {
+            root.compact = true;
+        }
+        if (toolbar.min-width > root.width) {
+            root.bare = true;
+        }
+    }
+
     init => {
-        root.compact = root.width < 1200px;
-        root.titled = root.width >= 1400px;
+        root.fit-toolbar();
         root.recent-lines = root.height < 700px ? 2 : 3;
         root.panel-window-height = root.height;
         root.show-theme();
@@ -1349,9 +1387,7 @@ export component MainWindow inherits Window {
         ItemMenu.toolbar-shown = root.show-toolbar;
     }
     changed width => {
-        // The same widths as in `init`: a new toolbar button means checking them again.
-        root.compact = root.width < 1200px;
-        root.titled = root.width >= 1400px;
+        root.fit-toolbar();
         root.window-resized();
     }
     changed height => {
@@ -1382,6 +1418,11 @@ export component MainWindow inherits Window {
     }
     changed font-scale => {
         root.show-theme();
+    }
+    // Another language, theme, density or size of text, or another button (압축 풀기 in an archive).
+    private property <length> toolbar-needs: toolbar.min-width;
+    changed toolbar-needs => {
+        root.fit-toolbar();
     }
 
     // The light behind everything, in a theme of light: a small picture that Rust paints
@@ -1477,7 +1518,7 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         horizontal-stretch: 0;
                         padding-right: Theme.gap-s;
-                        spacing: 10px;
+                        spacing: root.titled ? 10px : 0px;
 
                         Icon {
                             y: (parent.height - self.height) / 2;
@@ -1486,7 +1527,10 @@ export component MainWindow inherits Window {
                             name: "logo";
                             color: Theme.accent;
                         }
-                        if root.titled: Text {
+                        // Not an `if`, as `fit-toolbar` measures it.
+                        Text {
+                            visible: root.titled;
+                            width: root.titled ? self.preferred-width : 0px;
                             text: root.app-title;
                             font-size: Theme.font-app-name;
                             font-weight: 700;
@@ -1606,13 +1650,50 @@ export component MainWindow inherits Window {
                         }
                         TextButton {
                             floating: true;
-                            compact: root.compact;
+                            compact: root.compact || root.snug;
                             icon: "undo";
                             keys: Shortcuts.undo;
                             text: Tr.command-undo;
                             enabled: ItemMenu.can-undo;
                             clicked => {
                                 root.command("undo");
+                            }
+                        }
+
+                        // Makes files into other kinds (CONV): those dropped here, or chosen as it is
+                        // pressed. What they become is asked by the menu under it, and the files stay
+                        // where they are. It keeps its words in a narrow window: they are what tells
+                        // where to drop. A drag over the window lights its edge, and one that it takes
+                        // the whole of it.
+                        convert-place := Rectangle {
+                            horizontal-stretch: 0;
+
+                            convert-drop := DropArea {
+                                can-drop(event) => {
+                                    DragPointer.at(self.absolute-position, event.position);
+                                    return root.drop-check(event.data, DropPlace.convert, 0, 0);
+                                }
+                                dropped(event) => {
+                                    DragPointer.at(self.absolute-position, event.position);
+                                    return root.drop-items(event.data, DropPlace.convert, 0, 0);
+                                }
+                            }
+                            TextButton {
+                                floating: true;
+                                compact: root.bare;
+                                icon: "convert";
+                                text: Tr.toolbar-convert;
+                                note: Tr.toolbar-convert-note;
+                                clicked => {
+                                    root.command("convert");
+                                }
+                            }
+                            if DragPointer.rows || root.outside-here: Rectangle {
+                                private property <bool> takes: convert-drop.has-drag || (root.outside-drop.found && root.outside-drop.place == DropPlace.convert);
+                                border-radius: Theme.pill;
+                                border-width: self.takes ? 2px : 1px;
+                                border-color: Theme.accent;
+                                background: self.takes ? Theme.accent.with-alpha(0.2) : transparent;
                             }
                         }
                     }
@@ -1626,7 +1707,7 @@ export component MainWindow inherits Window {
                     Rectangle {
                         select-button := TextButton {
                             floating: true;
-                            compact: root.compact;
+                            compact: root.compact || root.snug;
                             icon: "select";
                             text: Tr.toolbar-select;
                             clicked => {
@@ -1640,7 +1721,7 @@ export component MainWindow inherits Window {
                     Rectangle {
                         view-button := TextButton {
                             floating: true;
-                            compact: root.compact;
+                            compact: root.compact || root.snug;
                             icon: "list-view";
                             text: Tr.toolbar-view;
                             keys: Shortcuts.view-menu;

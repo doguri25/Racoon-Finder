@@ -16,7 +16,7 @@ use crate::dialogs::Modal;
 use crate::settings::DragDefault;
 
 /// An item of the folder `c`, which neither pane shows: where another app drags from.
-fn in_c(name: &str) -> VPath {
+pub(super) fn in_c(name: &str) -> VPath {
     folder("c").join(name).expect("a plain name")
 }
 

@@ -142,6 +142,7 @@ pub use clipboard::{
 };
 pub use collections::{Collecting, CollectionAsk, Renamed};
 pub(crate) use compose::is_split;
+pub use convert::NoConvert;
 pub use copies::copy_origins;
 pub use drag::{
     Drag, DragOut, DropOffer, DropSource, DropSpot, Flight, Hover, MOVE_TOAST_TIME, SPRING_DELAY,
@@ -484,6 +485,23 @@ fn restored_pane(
     pane
 }
 
+/// The panes of `saved`, each at its one of `defaults` when it kept no tab, where the tabs of `waiting` stand in
+/// for their folders; and the requests of their listings.
+fn restored_panes(
+    saved: [SessionPane; 2],
+    defaults: [VPath; 2],
+    filter: VisibilityFilter,
+    waiting: &[Waiting],
+) -> ([Pane; 2], Vec<Effect>) {
+    let [left_saved, right_saved] = saved;
+    let [left, right] = defaults;
+    let mut effects = Vec::new();
+    let mut panes = [(left_saved, left), (right_saved, right)]
+        .map(|(saved, default)| restored_pane(saved, default, filter, &mut effects));
+    stand_in(&mut panes, waiting);
+    (panes, effects)
+}
+
 /// Makes each tab of `waiting` stand in at home for its folder of the last run
 /// ([`Tab::stand_in_for`]); one whose pane or place is not there is passed over.
 fn stand_in(panes: &mut [Pane; 2], waiting: &[Waiting]) {
@@ -661,6 +679,8 @@ pub struct AppState {
     swipe: pointer::Swipe,
     /// The drop that waits for the menu of 놓을 때 묻기 to choose.
     asked_drop: Option<drag::AskedDrop>,
+    /// The files that wait for the menu under the button of 바꾸기.
+    asked_convert: Option<convert::AskedConvert>,
     /// The moves drops submitted that the engine has not started yet, with how many items each
     /// carries ([`AppState::track`] notes each under its job).
     drag_submits: Vec<(JobSpec, usize)>,
@@ -757,11 +777,7 @@ impl AppState {
         home: Option<VPath>,
     ) -> (AppState, Vec<Effect>) {
         let filter = shows(session.show_hidden);
-        let [left_saved, right_saved] = session.panes;
-        let mut effects = Vec::new();
-        let mut panes = [(left_saved, left), (right_saved, right)]
-            .map(|(saved, default)| restored_pane(saved, default, filter, &mut effects));
-        stand_in(&mut panes, waiting);
+        let (panes, effects) = restored_panes(session.panes, [left, right], filter, waiting);
         let state = AppState {
             panes,
             active: session.active_pane.min(RIGHT),
@@ -823,6 +839,7 @@ impl AppState {
             pointer: pointer::PointerContext::default(),
             swipe: pointer::Swipe::default(),
             asked_drop: None,
+            asked_convert: None,
             drag_submits: Vec::new(),
             dragged_moves: HashMap::new(),
             outside: None,

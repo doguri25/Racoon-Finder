@@ -54,6 +54,7 @@ use rf_jobs::{ConflictPolicy, JobSpec, TransferMode, TransferOptions, TransferSp
 use rf_platform::dnd::{DragMods, DropEffect, Effects};
 use rf_platform::drop_kind;
 
+use super::convert::NoConvert;
 use super::drop_rule::{self, DropChoice};
 use super::favorites::Unkept;
 use super::jobs::submit;
@@ -90,6 +91,8 @@ pub struct Drag {
     from_collection: bool,
     /// What each folder hovered so far makes of the items ([`validate`] without facts).
     takes: HashMap<VPath, Validity>,
+    /// What the button of 바꾸기 makes of them; `None` before the drag was over it.
+    pub(super) converts: Option<Result<(), NoConvert>>,
     /// The folder the last hover showed the items would go into; `None` after a hover where
     /// nothing takes them.
     pub(super) shown: Option<VPath>,
@@ -166,6 +169,9 @@ pub enum DropSpot {
     /// there keeps the folders as favorites and moves nothing (DND-01); a favorite dragged
     /// within the list is moved there.
     Favorites { index: Option<usize> },
+    /// The button of 바꾸기 in the toolbar: the files become others, of a kind that its menu asks for, and
+    /// nothing is moved (module `convert`).
+    Convert,
 }
 
 /// What a place a drag is over would do with the items.
@@ -221,6 +227,11 @@ pub enum Hover {
     /// The collection `name` takes the items (FIND-07): a drop there puts them in it, whatever the
     /// keys, and moves nothing.
     Collects { name: String },
+    /// The button of 바꾸기 takes the files: a drop there asks what they are made into, whatever the keys,
+    /// and moves nothing.
+    Converts,
+    /// The button does not take them, for this reason.
+    NoConvert(NoConvert),
     /// Nothing here takes drops; or the drag is none the window knows, or a window shows over
     /// the main one.
     Nothing,
@@ -231,6 +242,13 @@ impl Hover {
     /// does nothing. The menu of 놓을 때 묻기 shows as a move where the drag allows one, else as a
     /// copy, else as a link.
     pub fn effect(&self, allowed: Effects) -> Option<DropEffect> {
+        // New files are made of them: the nearest the system has is a copy. A move shows only where the
+        // drag allows nothing else (⌘ held over a file of Finder); the drop says that nothing was done.
+        if *self == Hover::Converts {
+            return [DropEffect::Copy, DropEffect::Link, DropEffect::Move]
+                .into_iter()
+                .find(|effect| allowed.contains(*effect));
+        }
         let Hover::Takes(offer) = self else {
             // An addition to the favorites or to a collection shows as a link where the drag allows
             // one (File Explorer's "pin"), else as a copy: never as a move, which the other app
@@ -331,6 +349,7 @@ impl AppState {
         // A drop that waited for the menu of 놓을 때 묻기 is not made after another drag starts,
         // and no drag of another app is over the window while the button is down in it.
         self.asked_drop = None;
+        self.asked_convert = None;
         self.outside = None;
         self.beside_drag = None;
         // A row the window drew and the state no longer has readies no drag, rather than
@@ -364,6 +383,7 @@ impl AppState {
                 request,
                 from_collection,
                 takes: HashMap::new(),
+                converts: None,
                 shown: None,
                 out: false,
                 told: false,
@@ -545,6 +565,7 @@ impl AppState {
                 request,
                 from_collection: flight.from_collection,
                 takes: HashMap::new(),
+                converts: None,
                 shown: None,
                 out: true,
                 told: false,
@@ -608,6 +629,9 @@ impl AppState {
     ) -> Hover {
         if let DropSpot::Favorites { index } = spot {
             return self.keep_hover_rows(id, index, mods);
+        }
+        if spot == DropSpot::Convert {
+            return self.convert_hover_rows(id);
         }
         if let Some(collection) = self.collection_spot(spot) {
             let Some(drag) = self.drag_ref(id) else {
@@ -783,6 +807,9 @@ impl AppState {
     ) -> Vec<Effect> {
         if let DropSpot::Favorites { index } = spot {
             return self.keep_dropped_rows(id, index, mods);
+        }
+        if spot == DropSpot::Convert {
+            return self.convert_dropped_rows(id);
         }
         if let Some(collection) = self.collection_spot(spot) {
             return self.collect_rows(id, spot, &collection);
@@ -1032,7 +1059,7 @@ impl AppState {
             DropSpot::Pane { side, row: Some(_) } if folder != *self.tab(side).location() => {
                 load(self.navigate_shown(side, folder))
             }
-            DropSpot::Pane { .. } | DropSpot::Favorites { .. } => Vec::new(),
+            DropSpot::Pane { .. } | DropSpot::Favorites { .. } | DropSpot::Convert => Vec::new(),
             DropSpot::Tab { side, index } => {
                 let pane = &mut self.panes[side];
                 if pane.active() != index {
@@ -1188,8 +1215,8 @@ impl AppState {
                 let id = shown.node_at(row)?;
                 shown.node(id).map(|node| node.path.clone())
             }
-            // Not a folder the items go into: they are kept as favorites.
-            DropSpot::Favorites { .. } => None,
+            // Not a folder the items go into: they are kept as favorites, or stay where they are.
+            DropSpot::Favorites { .. } | DropSpot::Convert => None,
         }
     }
 
@@ -1199,7 +1226,7 @@ impl AppState {
         match spot {
             DropSpot::Pane { side, .. } | DropSpot::Tab { side, .. } => side,
             DropSpot::Tree { tree, .. } => self.tree_pane(tree),
-            DropSpot::Favorites { .. } => self.active,
+            DropSpot::Favorites { .. } | DropSpot::Convert => self.active,
         }
     }
 }

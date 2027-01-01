@@ -91,6 +91,8 @@ export component TextButton inherits Rectangle {
     in property <bool> compact;
     // The key of the button's command, as the system writes it; empty for none.
     in property <string> keys;
+    // What else the button does, after its name and key in its tooltip; empty for nothing.
+    in property <string> note;
     // In a theme of light the button is a pill of glass that floats over the light: one of the
     // window's toolbar, which has no bar there.
     in property <bool> floating;
@@ -100,6 +102,7 @@ export component TextButton inherits Rectangle {
     callback clicked();
 
     private property <bool> floats: root.floating && Theme.lit;
+    private property <bool> worded: !root.compact || root.icon == "";
 
     height: self.floats ? 36px : 32px;
     horizontal-stretch: 0;
@@ -109,7 +112,7 @@ export component TextButton inherits Rectangle {
     border-color: Theme.border;
     accessible-role: button;
     accessible-label: root.text;
-    accessible-description: root.keys;
+    accessible-description: root.keys == "" ? root.note : root.keys;
     accessible-enabled: root.enabled;
     accessible-action-default => {
         if (root.enabled) {
@@ -124,7 +127,7 @@ export component TextButton inherits Rectangle {
     HorizontalLayout {
         padding-left: Theme.gap-m;
         padding-right: Theme.gap-m;
-        spacing: Theme.gap-s;
+        spacing: root.worded ? Theme.gap-s : 0px;
         alignment: center;
 
         if root.icon != "": Icon {
@@ -134,7 +137,11 @@ export component TextButton inherits Rectangle {
             name: root.icon;
             color: root.enabled ? Theme.text : Theme.disabled;
         }
-        if !root.compact || root.icon == "": Text {
+        // Not an `if`: the toolbar measures the button with its words and without at once, and an element
+        // that comes and goes is there a turn later (`fit-toolbar`).
+        Text {
+            visible: root.worded;
+            width: root.worded ? self.preferred-width : 0px;
             text: root.text;
             color: root.enabled ? Theme.text : Theme.disabled;
             vertical-alignment: center;
@@ -152,8 +159,9 @@ export component TextButton inherits Rectangle {
 
     // In front of the touch area, which would take the pointer from it. Its name too: a
     // compact button shows its icon alone.
-    if root.keys != "" || root.compact: Tooltip {
-        text: @markdown("\{Shortcuts.tip(root.text, root.keys)}");
+    private property <string> tip: root.note == "" ? Shortcuts.tip(root.text, root.keys) : Shortcuts.tip(root.text, root.keys) + " · " + root.note;
+    if root.keys != "" || root.note != "" || root.compact: Tooltip {
+        text: @markdown("\{root.tip}");
     }
 }
 

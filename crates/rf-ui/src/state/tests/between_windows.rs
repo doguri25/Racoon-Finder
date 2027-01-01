@@ -18,7 +18,7 @@ use crate::settings::DragDefault;
 use crate::state::windows::{WindowId, WindowList};
 
 /// The ids of two windows of the app, A and B.
-fn two_windows() -> (WindowId, WindowId) {
+pub(super) fn two_windows() -> (WindowId, WindowId) {
     let mut list = WindowList::default();
     (list.open(), list.open())
 }
@@ -31,7 +31,7 @@ fn path_of(path: &VPath) -> PathBuf {
 /// The window `a` (A) readies a drag of its left pane's row `row` and carries it out as the
 /// system's drag: the record it leaves for the other windows, and what the system's drag
 /// carries over them (its paths and A's tag).
-fn take_off(a: &mut AppState, window: WindowId, row: usize) -> (Flight, DroppedItems) {
+pub(super) fn take_off(a: &mut AppState, window: WindowId, row: usize) -> (Flight, DroppedItems) {
     a.press_row(LEFT, row, false, false);
     let out = a.drag_leaves_window().expect("the drag goes out");
     let flight = a.flight(window).expect("A tells what its drag carries");

@@ -11,6 +11,9 @@ toolbar-up = 위로
 # 뒤로·앞으로의 도움말에 그 키와 함께 붙는다.
 toolbar-visits = 방문 기록
 toolbar-delete = 삭제
+# 파일을 다른 형식으로 바꾸는 버튼 (CONV). 파일을 끌어 놓거나, 파일을 선택하고 누른다. ‘이름 바꾸기’와 헷갈리지 않게 ‘파일’을 붙인다.
+toolbar-convert = 파일 바꾸기
+toolbar-convert-note = 파일을 끌어 놓거나, 선택하고 누르세요
 toolbar-select = 선택
 toolbar-view = 보기
 toolbar-filter = 이 폴더에서 거르기
