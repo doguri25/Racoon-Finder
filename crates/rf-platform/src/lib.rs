@@ -11,6 +11,7 @@ pub mod calm;
 pub mod clipboard;
 pub mod clones;
 pub mod cloud;
+pub mod comings;
 pub mod composing;
 pub mod desktop;
 #[cfg(target_os = "macos")]
@@ -30,6 +31,7 @@ pub mod hotkey;
 pub mod icons;
 pub mod known;
 pub mod links;
+pub mod look;
 pub mod medium;
 pub mod meta;
 pub mod mount;
@@ -69,7 +71,7 @@ pub use clones::{Shortcut, clone_file};
 pub use cloud::{CloudFolder, CloudSight, cloud_state};
 pub use direct::{Block, Direct};
 pub use disk::{DiskId, disk_of};
-pub use drives::{ListedRoot, is_on_server, listed_roots};
+pub use drives::{ListedRoot, is_on_server, listed_roots, unread};
 pub use fileid::{file_identity, metadata_identity, resolved_file_identity};
 pub use fixed::fixed_disk_of;
 pub use front::Front;
@@ -83,6 +85,7 @@ pub use links::{
     LinkKind, drop_kind, kinds_for, link_name, link_points_to, make_link, mount_point_buffer,
     remove_link, symlink_needs_privilege, symlink_needs_privilege_cached,
 };
+pub use look::{Found, FoundRoot, Look, Spared};
 pub use medium::{Medium, is_local, medium_of};
 pub use meta::{
     copy_extras, internet_mark, mode_of, origin_mark, put_mode, put_origin_mark, set_attributes,

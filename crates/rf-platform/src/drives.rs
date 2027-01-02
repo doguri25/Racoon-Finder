@@ -4,7 +4,7 @@ use std::path::Path;
 
 use rf_core::VPath;
 
-use crate::volume::RootKind;
+use crate::volume::{MountedRoot, RootKind};
 
 /// The top folder of a drive or mounted volume that nobody has looked at yet.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +27,24 @@ pub fn listed_roots() -> Vec<ListedRoot> {
 /// Windows does not say that it never opens the drive to tell. So this counts as something that may hang.
 pub fn is_on_server(root: &Path) -> bool {
     imp::is_on_server(root)
+}
+
+/// Those of `listed` ([`listed_roots`]) that are not among `found`, what
+/// [`mounted_roots`](crate::mounted_roots) gave after that. No drive is asked anything for it.
+///
+/// A disk that was just put in may be one of them for a moment: its letter is there before its file
+/// system can be read, and it is worth another look soon. Others stay: a reader without a card, a server
+/// that is switched off, and on Linux a volume that is mounted in a second place too. So not for ever.
+pub fn unread(listed: &[ListedRoot], found: &[MountedRoot]) -> Vec<ListedRoot> {
+    let is_found = |place: &ListedRoot| found.iter().any(|root| root.path == place.path);
+    let unread = listed.iter().filter(|place| !is_found(place));
+    unread.cloned().collect()
+}
+
+/// The folders that the folders of servers are mounted on. None of them is asked anything.
+#[cfg(unix)]
+pub(crate) fn on_servers() -> Vec<std::path::PathBuf> {
+    imp::on_servers()
 }
 
 #[cfg(windows)]
@@ -129,6 +147,13 @@ mod imp {
         roots.collect()
     }
 
+    pub(super) fn on_servers() -> Vec<PathBuf> {
+        let all = mounted().into_iter();
+        all.filter(|(_, source)| crate::disk::server_of(source).is_some())
+            .map(|(at, _)| at)
+            .collect()
+    }
+
     pub(super) fn is_on_server(root: &Path) -> bool {
         // The last of those on one folder is the one that shows.
         let all = mounted().into_iter().rev();
@@ -184,6 +209,30 @@ mod tests {
             found[0].path,
             VPath::local("/run/media/me/card").expect("a path")
         );
+    }
+
+    #[test]
+    fn what_is_listed_and_not_found_is_told() {
+        let root = if cfg!(windows) { r"Q:\" } else { "/" };
+        let path = |name: &str| VPath::local(Path::new(root).join(name)).expect("a path");
+        let listed = ["card", "disk", "stick"].map(|name| ListedRoot {
+            path: path(name),
+            kind: RootKind::Volume(name.into()),
+        });
+        let found = |name: &str| MountedRoot {
+            path: path(name),
+            kind: RootKind::Volume(name.into()),
+            ejects: None,
+        };
+        // `/` is among what is found, and never among what is listed.
+        let disk = [found(""), found("disk")];
+        assert_eq!(
+            unread(&listed, &disk),
+            [listed[0].clone(), listed[2].clone()]
+        );
+        let all = ["", "card", "disk", "stick"].map(found);
+        assert_eq!(unread(&listed, &all), []);
+        assert_eq!(unread(&listed, &[]), listed);
     }
 
     /// On Linux a folder may be a volume of its own, as `mounted_roots` has it, without being mounted.

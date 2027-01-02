@@ -92,6 +92,13 @@ jobs:
         # A curl that hangs cannot take the job's time.
         timeout-minutes: 5
         run: cargo test -p rf-ai --lib --features trial --locked -- --ignored the_systems_curl_speaks_to_this_computer
+      # A disk that is put into the machine while a program listens: a tmpfs, a disk image, a virtual hard disk.
+      - name: a disk that comes and goes is seen
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          cargo build -p rf-platform --example comings --locked
+          bash scripts/ci-disk-comes.sh target/debug/examples/comings
       # A test binary that crashes on macOS leaves a report with the faulting thread's backtrace.
       - name: upload macOS crash reports
         if: failure() && runner.os == 'macOS'

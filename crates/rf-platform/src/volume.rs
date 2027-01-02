@@ -1,10 +1,13 @@
 //! Free space and file-system facts of the volume that holds a path.
 
+use std::collections::HashSet;
+use std::io;
 use std::path::PathBuf;
 
 use rf_core::{Error, Result, VPath};
 
 use crate::disk::DiskId;
+use crate::drives::ListedRoot;
 
 /// Byte counts of one volume.
 ///
@@ -42,6 +45,8 @@ pub struct VolumeInfo {
 /// A path that does not exist gives `ErrorKind::NotFound`, and a non-local one gives
 /// `Error::Unsupported`.
 pub fn disk_space(path: &VPath) -> Result<DiskSpace> {
+    #[cfg(windows)]
+    let _quiet = crate::win_util::Quiet::new();
     let local = existing_local("disk_space", path)?;
     imp::disk_space(path, &local)
 }
@@ -51,6 +56,8 @@ pub fn disk_space(path: &VPath) -> Result<DiskSpace> {
 /// A path that does not exist gives `ErrorKind::NotFound`, and a non-local one gives
 /// `Error::Unsupported`.
 pub fn volume_info(path: &VPath) -> Result<VolumeInfo> {
+    #[cfg(windows)]
+    let _quiet = crate::win_util::Quiet::new();
     let local = existing_local("volume_info", path)?;
     imp::volume_info(path, &local)
 }
@@ -84,44 +91,89 @@ pub struct MountedRoot {
 /// - macOS: `/`, then the folders of `/Volumes` that are other volumes than `/` (which skips the
 ///   link to the system volume there).
 /// - Linux: `/`, then the folders of `/media/*`, `/run/media/*` and `/mnt` that are other volumes
-///   than `/`, each volume once, under its folder's name.
+///   than `/`, each volume once, under its folder's name. The folder of a server that is mounted
+///   higher up (`/media/nas`) is one too.
 ///
 /// Folders whose names start with a dot (`/Volumes/.timemachine`) are the system's own and are
-/// left out. This blocks on a slow or sleeping drive: call it on a worker thread.
+/// left out. This asks one drive after the other, and blocks on a slow or sleeping one: call it on
+/// a worker thread. A list that none may hold up comes from a [`Look`](crate::Look).
 pub fn mounted_roots() -> Vec<MountedRoot> {
-    roots::mounted_roots()
+    let places = places();
+    let told = places.iter().filter_map(|place| ask(place).ok().flatten());
+    let volumes = each_once(told, |told| told);
+    volumes.map(|told| told.root).collect()
+}
+
+/// What a drive or volume says when it is asked.
+#[derive(Clone, Debug)]
+pub(crate) struct Told {
+    pub(crate) root: MountedRoot,
+    /// The device of its top folder, by which a volume that is reached under two paths is known. `None`
+    /// on Windows, where each letter is a drive.
+    pub(crate) device: Option<u64>,
+}
+
+/// Where [`mounted_roots`] looks, in its order: `/`, and what may be a drive or a mounted volume. None of
+/// them is asked anything.
+pub(crate) fn places() -> Vec<ListedRoot> {
+    roots::places()
+}
+
+/// What is at `place`, one of [`places`]; `None` for a folder of the volume around it. It waits for the
+/// drive, and an error says that it cannot be read.
+pub(crate) fn ask(place: &ListedRoot) -> io::Result<Option<Told>> {
+    roots::ask(place)
+}
+
+/// `volumes` without those that were there before, under another path. `told` is what each of them said.
+pub(crate) fn each_once<T>(
+    volumes: impl IntoIterator<Item = T>,
+    told: impl Fn(&T) -> &Told,
+) -> impl Iterator<Item = T> {
+    let mut seen = HashSet::new();
+    let is_new = move |volume: &T| {
+        let device = told(volume).device;
+        device.is_none_or(|device| seen.insert(device))
+    };
+    volumes.into_iter().filter(is_new)
 }
 
 #[cfg(windows)]
 mod roots {
-    use rf_core::VPath;
+    use std::io;
 
-    use super::{MountedRoot, RootKind};
+    use super::{ListedRoot, MountedRoot, Told};
+    use crate::win_util::Quiet;
 
-    pub(super) fn mounted_roots() -> Vec<MountedRoot> {
-        ('A'..='Z')
-            .filter_map(|letter| {
-                let root = format!("{letter}:\\");
-                std::fs::metadata(&root).ok()?;
-                Some(MountedRoot {
-                    path: VPath::local(&root).ok()?,
-                    kind: RootKind::Letter(letter),
-                    ejects: crate::eject::ejects(std::path::Path::new(&root)),
-                })
-            })
-            .collect()
+    pub(super) fn places() -> Vec<ListedRoot> {
+        crate::drives::listed_roots()
+    }
+
+    pub(super) fn ask(place: &ListedRoot) -> io::Result<Option<Told>> {
+        // A reader without a card is asked too.
+        let _quiet = Quiet::new();
+        let local = place.path.as_local().ok_or(io::ErrorKind::Unsupported)?;
+        std::fs::metadata(local)?;
+        Ok(Some(Told {
+            root: MountedRoot {
+                path: place.path.clone(),
+                kind: place.kind.clone(),
+                ejects: crate::eject::ejects(local),
+            },
+            device: None,
+        }))
     }
 }
 
 #[cfg(unix)]
 mod roots {
-    use std::collections::HashSet;
+    use std::io;
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
 
     use rf_core::VPath;
 
-    use super::{MountedRoot, RootKind};
+    use super::{ListedRoot, MountedRoot, RootKind, Told};
 
     /// The folders that may hold other volumes than `/`, as globs of one or two levels.
     #[cfg(target_os = "macos")]
@@ -129,56 +181,66 @@ mod roots {
     #[cfg(not(target_os = "macos"))]
     const MOUNT_FOLDERS: &[(&str, usize)] = &[("/media", 2), ("/run/media", 2), ("/mnt", 1)];
 
-    pub(super) fn mounted_roots() -> Vec<MountedRoot> {
-        let mut roots = Vec::new();
-        let mut seen = HashSet::new();
-        let root = Path::new("/");
-        if let Ok(meta) = std::fs::metadata(root) {
-            seen.insert(meta.dev());
+    pub(super) fn places() -> Vec<ListedRoot> {
+        let servers = crate::drives::on_servers();
+        let folders = MOUNT_FOLDERS
+            .iter()
+            .flat_map(|&(base, depth)| folders_at(Path::new(base), depth, &servers));
+        let volumes = folders.map(|folder| {
+            let name = folder.file_name().unwrap_or_default().to_owned();
+            (folder, RootKind::Volume(name))
+        });
+        std::iter::once((PathBuf::from("/"), RootKind::System))
+            .chain(volumes)
+            .filter_map(|(path, kind)| {
+                let path = VPath::local(path).ok()?;
+                Some(ListedRoot { path, kind })
+            })
+            .collect()
+    }
+
+    pub(super) fn ask(place: &ListedRoot) -> io::Result<Option<Told>> {
+        let local = place.path.as_local().ok_or(io::ErrorKind::Unsupported)?;
+        let system = std::fs::metadata("/").ok().map(|meta| meta.dev());
+        let told = |device, ejects| Told {
+            root: MountedRoot {
+                path: place.path.clone(),
+                kind: place.kind.clone(),
+                ejects,
+            },
+            device,
+        };
+        if place.kind == RootKind::System {
+            return Ok(Some(told(system, None)));
         }
-        if let Ok(path) = VPath::local(root) {
-            roots.push(MountedRoot {
-                path,
-                kind: RootKind::System,
-                ejects: None,
-            });
+        let meta = match std::fs::metadata(local) {
+            // It has gone since.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            meta => meta?,
+        };
+        // A folder on the device of the system's volume is no mount of its own.
+        if !meta.is_dir() || Some(meta.dev()) == system {
+            return Ok(None);
         }
-        for &(base, depth) in MOUNT_FOLDERS {
-            for folder in folders_at(Path::new(base), depth) {
-                // A folder on the device of a volume already listed is no mount of its own; the
-                // device also tells a volume reached under two paths.
-                let Ok(meta) = std::fs::metadata(&folder) else {
-                    continue;
-                };
-                if !meta.is_dir() || !seen.insert(meta.dev()) {
-                    continue;
-                }
-                let name = folder
-                    .file_name()
-                    .map(ToOwned::to_owned)
-                    .unwrap_or_default();
-                if let Ok(path) = VPath::local(&folder) {
-                    #[cfg(any(target_os = "macos", target_os = "linux"))]
-                    let ejects = crate::eject::ejects(&folder);
-                    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-                    let ejects = None;
-                    roots.push(MountedRoot {
-                        path,
-                        kind: RootKind::Volume(name),
-                        ejects,
-                    });
-                }
-            }
-        }
-        roots
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let ejects = crate::eject::ejects(local);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let ejects = None;
+        Ok(Some(told(Some(meta.dev()), ejects)))
     }
 
     /// The folders `depth` levels below `base`, sorted by path, without those whose names start
-    /// with a dot.
-    pub(super) fn folders_at(base: &Path, depth: usize) -> Vec<PathBuf> {
+    /// with a dot. Nobody looks into one of `servers` on the way, which may not answer: it is a volume
+    /// itself.
+    pub(super) fn folders_at(base: &Path, depth: usize, servers: &[PathBuf]) -> Vec<PathBuf> {
+        let mut found = Vec::new();
         let mut level = vec![base.to_path_buf()];
         for _ in 0..depth {
-            level = level
+            let (held, open): (Vec<PathBuf>, Vec<PathBuf>) = level
+                .into_iter()
+                .partition(|folder| servers.contains(folder));
+            found.extend(held);
+            level = open
                 .iter()
                 .filter_map(|folder| std::fs::read_dir(folder).ok())
                 .flatten()
@@ -187,13 +249,17 @@ mod roots {
                 .map(|child| child.path())
                 .collect();
         }
-        level.sort();
-        level
+        found.extend(level);
+        found.sort();
+        found
     }
 
     #[cfg(test)]
     mod tests {
+        use std::slice::from_ref;
+
         use super::*;
+        use crate::mounted_roots;
 
         #[test]
         fn mount_folders_skip_dot_folders() {
@@ -202,10 +268,31 @@ mod roots {
                 std::fs::create_dir_all(t.path().join(name)).expect("a folder");
             }
             assert_eq!(
-                folders_at(t.path(), 1),
+                folders_at(t.path(), 1, &[]),
                 [t.path().join("Data"), t.path().join("user")]
             );
-            assert_eq!(folders_at(t.path(), 2), [t.path().join("user/USB")]);
+            assert_eq!(folders_at(t.path(), 2, &[]), [t.path().join("user/USB")]);
+        }
+
+        /// A server that is switched off would keep who looks into its folder.
+        #[test]
+        fn nobody_looks_into_the_folder_of_a_server() {
+            let t = tempfile::tempdir().expect("a temporary folder");
+            for name in ["user/USB", "nas/Films", "nas/Music"] {
+                std::fs::create_dir_all(t.path().join(name)).expect("a folder");
+            }
+            let nas = t.path().join("nas");
+            let usb = t.path().join("user/USB");
+            assert_eq!(
+                folders_at(t.path(), 2, from_ref(&nas)),
+                [nas.clone(), usb.clone()]
+            );
+            // One in the last level is not looked into anyway.
+            assert_eq!(
+                folders_at(t.path(), 1, from_ref(&nas)),
+                [nas, t.path().join("user")]
+            );
+            assert_eq!(folders_at(&usb, 1, from_ref(&usb)), [usb]);
         }
 
         #[test]
@@ -231,10 +318,16 @@ mod roots {
 
 #[cfg(not(any(windows, unix)))]
 mod roots {
-    use super::MountedRoot;
+    use std::io;
 
-    pub(super) fn mounted_roots() -> Vec<MountedRoot> {
+    use super::{ListedRoot, Told};
+
+    pub(super) fn places() -> Vec<ListedRoot> {
         Vec::new()
+    }
+
+    pub(super) fn ask(_place: &ListedRoot) -> io::Result<Option<Told>> {
+        Ok(None)
     }
 }
 
