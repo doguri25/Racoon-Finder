@@ -4,12 +4,13 @@
 //! made on a thread of their own, which is left behind when nobody waits for them any more.
 
 use std::io;
-use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use rf_core::RemoteProblem;
+use rf_platform::sockets;
 
 use crate::stop::{OnPull, Stop};
 use crate::wait::CONNECT;
@@ -72,7 +73,7 @@ fn connect(address: SocketAddr, time: Duration) -> io::Result<TcpStream> {
 /// up; what writes to it does not on every system. The socket stays open until then, whoever else drops it.
 pub(crate) fn shut_by(stop: &Stop, socket: &TcpStream) -> io::Result<OnPull> {
     let socket = socket.try_clone()?;
-    Ok(stop.on_pull(move || drop(socket.shutdown(Shutdown::Both))))
+    Ok(stop.on_pull(move || sockets::shut(&socket)))
 }
 
 #[cfg(test)]

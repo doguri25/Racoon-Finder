@@ -20872,10 +20872,13 @@ fn a_tile_without_room_has_no_name() {
         let tile = shown_tiles(&window).remove(0);
         let parts = tile.query_descendants().find_all();
         let has = |id: &str| {
+            let id = format!("TileView::{id}");
             let is_it = |part: &ElementHandle| part.id().is_some_and(|it| it == id);
             parts.iter().any(is_it)
         };
-        ["name-text", "size-text", "kind-text"].map(|id| has(&format!("TileView::{id}")))
+        // Where the letters of the system are wide, the size shows without its share.
+        let has_size = has("size-text") || has("bare-text");
+        [has("name-text"), has_size, has("kind-text")]
     };
     assert_eq!(says(55.0, 200.0), [false, false, false]);
     assert_eq!(says(200.0, 33.0), [false, false, false]);

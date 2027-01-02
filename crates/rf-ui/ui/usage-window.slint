@@ -205,7 +205,7 @@ component TileView inherits Rectangle {
         opacity: root.written;
         accessible-role: none;
     }
-    if root.sized && !root.whole-fits && root.size-fits: Text {
+    if root.sized && !root.whole-fits && root.size-fits: bare-text := Text {
         x: root.pad;
         y: root.top + root.name-line + 1px;
         width: root.width - 2 * root.pad;

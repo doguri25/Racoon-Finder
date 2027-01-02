@@ -43,6 +43,7 @@ pub mod running;
 pub mod secrets;
 pub mod server_copy;
 pub mod shell;
+pub mod sockets;
 pub mod sparse;
 pub mod system_folders;
 pub mod tags;
