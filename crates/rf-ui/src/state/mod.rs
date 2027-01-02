@@ -78,6 +78,7 @@ mod compose;
 mod convert;
 mod copies;
 mod deep;
+mod disks;
 mod drag;
 pub mod drop_rule;
 mod dups;
@@ -154,6 +155,7 @@ pub use collections::{Collecting, CollectionAsk, Renamed};
 pub(crate) use compose::is_split;
 pub use convert::NoConvert;
 pub use copies::copy_origins;
+pub use disks::DiskHere;
 pub use drag::{
     Drag, DragOut, DropOffer, DropSource, DropSpot, Flight, Hover, MOVE_TOAST_TIME, SPRING_DELAY,
     dropped_effect,
@@ -487,8 +489,8 @@ pub enum Effect {
     /// ([`UpdateWork`]).
     Update(UpdateWork),
     /// Find the places of the sidebar again on a worker thread (the well-known folders and the
-    /// drives, `crate::places`), then call [`AppState::set_places`]: F5 in 내 PC, whose list is
-    /// the sidebar's drives.
+    /// drives, `crate::places`), then call [`AppState::places_found`] in every window: F5, besides what the
+    /// system says of disks that come and go.
     FindPlaces,
 }
 
@@ -571,6 +573,8 @@ pub enum ToastAction {
     Step(u64),
     /// Undo the change of labels or tags that has this stamp, if it is still the last thing done.
     Stickers(u64),
+    /// Show the disk that came, or 내 PC for several.
+    OpenDisks(Vec<DiskHere>),
 }
 
 /// What the photo viewer, the text viewer and the PDF viewer do and how they show things.
@@ -1392,51 +1396,6 @@ impl AppState {
         load(self.navigate_shown(side, folder))
     }
 
-    /// Makes `places` (the well-known folders, then the others in their order: 내 PC, the
-    /// drives and 휴지통, as the controller finds them, [`crate::places::shell_places`]) the
-    /// roots of the folder tree, which starts again from them, closed, and finds the folder it
-    /// follows again; and of the picker's tree (without the places of the shell, which take no
-    /// items), when a picker is open. The well-known folders are the favorites the sidebar lists
-    /// until the user edits the list; after that the user's own come in their place. The same
-    /// places found again keep the trees as they are, with their new spaces. A tab that shows
-    /// 내 PC lists the drives again, and when they are others now, so does one that shows a collection or the
-    /// list of a label. The places take their names in the language of the moment
-    /// as they come: a worker may have found them before it changed (I18N-01).
-    pub fn set_places(&mut self, places: &[Place]) -> Vec<Effect> {
-        let places: Vec<Place> = places
-            .iter()
-            .cloned()
-            .map(|mut place| {
-                place.relabel();
-                place
-            })
-            .collect();
-        self.kept.known = places
-            .iter()
-            .filter(|place| place.kind.is_favorite())
-            .cloned()
-            .collect();
-        let found = places.iter().filter(|place| place.kind.is_found());
-        let new = self.places_with(found.cloned().collect());
-        // The same places found again (F5 in 내 PC) take their new spaces, and the trees stay as
-        // the user opened them; other places start them again.
-        let root = |place: &Place| (place.label.clone(), place.path.clone(), place.kind);
-        let same = new.iter().map(root).eq(self.places.iter().map(root));
-        let drives_changed = !same && !self.places.is_empty();
-        self.places = new;
-        let mut effects = if same {
-            Vec::new()
-        } else {
-            self.reroot_places()
-        };
-        effects.extend(self.relist_shell(rf_vfs::ShellPlace::Computer));
-        // An item of a list of many places may be there now whose disk was not, or the other way round.
-        if drives_changed {
-            effects.extend(self.relist_gathered());
-        }
-        effects
-    }
-
     /// The language changed (I18N-01, `i18n::switch`): the words the state keeps for later are
     /// in the new one from now on. The places the app names itself (the well-known folders, 내
     /// PC, 휴지통, the drives) take their names in it, in the sidebar's trees and the picker's,
@@ -1725,7 +1684,9 @@ impl AppState {
     /// so a watch that keeps failing cannot reload it in a loop and a folder replaced twice
     /// in quick succession still shows the second one. Otherwise the tab goes to `found`, and
     /// when its pane shows it, a notice says why; when navigation sync waited to open folders
-    /// in it, sync turns off, and the same notice says so.
+    /// in it, sync turns off, and the same notice says so. A tab whose disk went goes home, and
+    /// only the end of sync is told: the user who took the disk away knows why. One whose server
+    /// dropped goes home too, and is told: nobody took that away.
     pub fn found_existing(
         &mut self,
         generation: u64,
@@ -1733,7 +1694,10 @@ impl AppState {
         found: Option<VPath>,
         now: Instant,
     ) -> Vec<Effect> {
-        let home = self.home_from_ejected(path);
+        let ejected = self.home_from_ejected(path);
+        let taken = ejected.is_some() || self.is_on_plugged_in(path);
+        let home = ejected.or_else(|| self.home_from_gone_disk(path, found.as_ref()));
+        let disk_taken = taken && home.is_some();
         let Some(target) = home.or(found).or_else(|| self.home.clone()) else {
             return Vec::new();
         };
@@ -1777,7 +1741,7 @@ impl AppState {
             self.sync = false;
         }
         // The pane that shows it moves: the user is told why, in one notice.
-        if shown {
+        if shown && (sync_lost || !disk_taken) {
             let name = path.shown_name().map_or_else(
                 || path.to_string(),
                 |name| name.to_string_lossy().into_owned(),

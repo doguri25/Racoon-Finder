@@ -42,14 +42,37 @@ pub(crate) fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
 #[cfg(windows)]
 pub(crate) struct Quiet(windows::Win32::System::Diagnostics::Debug::THREAD_ERROR_MODE);
 
+/// From now on the system asks the user to put a disk into no drive, whatever thread of this program looks at
+/// an empty one: the look fails, as it does on the other systems. For the start of a program that looks at
+/// drives by itself. The programs that it starts do the same.
+pub fn ask_for_no_disk() {
+    #[cfg(windows)]
+    quiet::everywhere();
+}
+
 #[cfg(windows)]
-#[allow(unsafe_code, reason = "the error mode of a thread needs FFI")]
+#[allow(
+    unsafe_code,
+    reason = "the error mode of a thread and of the program needs FFI"
+)]
 mod quiet {
     use windows::Win32::System::Diagnostics::Debug::{
-        SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
+        GetErrorMode, SEM_FAILCRITICALERRORS, SetErrorMode, SetThreadErrorMode, THREAD_ERROR_MODE,
     };
 
     use super::Quiet;
+
+    pub(super) fn everywhere() {
+        // SAFETY: the one gives a number and the other takes one, and nothing changes but how errors are
+        // shown.
+        unsafe { SetErrorMode(THREAD_ERROR_MODE(GetErrorMode()) | SEM_FAILCRITICALERRORS) };
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_everywhere() -> bool {
+        // SAFETY: it gives a number.
+        unsafe { GetErrorMode() & SEM_FAILCRITICALERRORS.0 != 0 }
+    }
 
     impl Quiet {
         pub(crate) fn new() -> Quiet {
@@ -78,6 +101,13 @@ mod tests {
         assert_eq!(win32_code_from_hresult(0x8007_00B7), Some(183));
         assert_eq!(win32_code_from_hresult(0x8000_4004), None);
         assert_eq!(win32_code_from_hresult(0), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_says_so_asks_for_no_disk() {
+        ask_for_no_disk();
+        assert!(quiet::is_everywhere());
     }
 
     #[cfg(windows)]

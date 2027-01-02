@@ -6,11 +6,12 @@
 use std::time::{Duration, Instant};
 
 use rf_core::VPath;
+use rf_platform::Look;
 use rf_platform::eject::{EjectError, Ejected, all_of, eject, is_mounted};
 use slint::{Model as _, ModelRc, VecModel};
 
+use super::Controller;
 use super::usage::{Reads, all_reads};
-use super::{Controller, find_places_for};
 use crate::counting::desk::Desk;
 use crate::jobs::JobEffect;
 use crate::state::{Answer, Effect, is_on};
@@ -35,6 +36,24 @@ fn end_counts(desk: &Desk, reads: &[Reads], roots: &[VPath]) {
     {
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Has `eject` eject the disk whose volumes are mounted at `roots`, once nothing reads there any more, and
+/// says which of them went too. Not for the UI thread.
+fn let_go<T>(
+    roots: &[VPath],
+    counts_end: impl FnOnce(),
+    eject: impl FnOnce(&[VPath]) -> T,
+) -> (T, Vec<VPath>) {
+    // Who looks at all drives meanwhile, for another disk that came, asks this one nothing: the system
+    // would not let it go.
+    let spared = Look::spare(roots);
+    counts_end();
+    spared.wait(COUNT_ENDS_WITHIN);
+    let result = eject(roots);
+    // Some may have gone although one is in use.
+    let went = |root: &&VPath| !is_mounted(root);
+    (result, roots.iter().filter(went).cloned().collect())
 }
 
 /// The volumes at `gone` have gone: every window shows that, whichever of them asked, `id` if it is there.
@@ -101,15 +120,12 @@ impl Controller {
             }
             let (desk, reads) = (c.counter.desk.clone(), all_reads());
             c.eject_worker(disk, move || {
-                end_counts(&desk, &reads, &roots);
-                let result = eject(&roots);
-                // Some may have gone although one is in use.
-                let went = |root: &&VPath| !is_mounted(root);
-                let gone: Vec<VPath> = roots.iter().filter(went).cloned().collect();
+                let counts_end = || end_counts(&desk, &reads, &roots);
+                let (result, gone) = let_go(&roots, counts_end, eject);
                 have_gone(id, gone);
                 windows::post_or_active(id, move |c| {
                     c.eject_answered(disk, &name, result);
-                    find_places_for(windows::in_order());
+                    c.disks.find();
                 });
             });
         });
@@ -208,6 +224,13 @@ impl Controller {
             // What is being read there stops soon: the eject sees to it that it has.
             self.counter.desk.leave(root);
         }
+        self.close_what_shows(roots);
+        self.update(|state| state.let_go_of(roots));
+        self.schedule_reads();
+    }
+
+    /// The windows that show something of the volumes at `roots` close.
+    pub(super) fn close_what_shows(&self, roots: &[VPath]) {
         let is_there = |path: &VPath| is_on(path, roots);
         if self.text_file().is_some_and(|path| is_there(&path)) {
             self.close_text();
@@ -228,8 +251,6 @@ impl Controller {
         if self.usage.is_on(roots) {
             self.close_usage();
         }
-        self.update(|state| state.let_go_of(roots));
-        self.schedule_reads();
     }
 }
 
@@ -299,6 +320,35 @@ mod tests {
         windows::run_posted();
         assert_eq!(told(&bench), [], "the disk stays, and is free again");
         bench.finish();
+    }
+
+    /// The drives are looked at by itself now: an open folder would keep the disk.
+    #[test]
+    fn no_look_asks_a_disk_that_is_being_ejected() {
+        // Any disk of this computer that can be read, which a drive without a disk cannot: nothing is
+        // ejected here.
+        let all = Look::begin(|| {});
+        assert!(all.wait(Duration::from_secs(60)));
+        let root = all.found().roots[0].root.path.clone();
+        let silent = |look: &Look| look.found().silent.iter().any(|one| one.path == root);
+        let counted = std::cell::Cell::new(false);
+        let (look, gone) = let_go(
+            std::slice::from_ref(&root),
+            || counted.set(true),
+            |roots| {
+                assert_eq!(roots, std::slice::from_ref(&root));
+                assert!(counted.get(), "nothing is counted there any more");
+                let look = Look::begin(|| {});
+                // It waits for the others only.
+                assert!(look.wait(Duration::from_secs(60)));
+                look
+            },
+        );
+        assert!(silent(&look));
+        assert_eq!(gone, []);
+        // Whether it goes or stays, it is asked again from then on.
+        let after = Look::begin(|| {});
+        assert!(after.wait(Duration::from_secs(60)) && !silent(&after));
     }
 
     /// Another stick may be put in its place before anyone asks.

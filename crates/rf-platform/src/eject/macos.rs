@@ -193,7 +193,7 @@ pub(crate) fn ejects(local: &Path) -> Option<DiskId> {
             || flag(&url, removable) == Some(true)
             || flag(&url, internal) == Some(false);
         // Of a server's shares each goes alone.
-        let alone = || DiskId::new(local.to_string_lossy());
+        let alone = || DiskId::alone(local);
         taken_away.then(|| {
             let disk = if is_share { None } else { disk_of(local).ok() };
             disk.unwrap_or_else(alone)

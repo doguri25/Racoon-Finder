@@ -17,7 +17,7 @@ use rf_ui::keys::PanelKey;
 use rf_ui::loader::LoadEvent;
 use rf_ui::marks::{Item, Rows, ShownLines, Tones};
 use rf_ui::pane::Pane;
-use rf_ui::places::{Place, PlaceKind};
+use rf_ui::places::{FoundPlaces, Place, PlaceKind};
 use rf_ui::selection::Selection;
 use rf_ui::settings::{Density, FontScale, ThemeChoice};
 use rf_ui::state::{
@@ -14602,6 +14602,134 @@ fn trees_window(mode: TreeMode) -> (MainWindow, AppState, [Rc<TreeRows>; 2]) {
     window.set_tree_per_pane(mode == TreeMode::PerPane);
     show_trees(&state, &rows);
     (window, state, rows)
+}
+
+/// The folder that the stick `name` is mounted at.
+fn stick_at(name: &str) -> VPath {
+    VPath::local(std::env::temp_dir().join(name)).expect("a local path")
+}
+
+/// What a look at the drives finds: the one of `trees_window` and `sticks`, of which `came` are new.
+fn sticks_found(sticks: &[&str], came: &[&str]) -> FoundPlaces {
+    let drive = |name: &str, path: VPath, ejects: Option<DiskId>| Place {
+        label: name.to_owned(),
+        path,
+        kind: PlaceKind::Drive,
+        space: None,
+        ejects,
+    };
+    let base = VPath::local(std::env::temp_dir()).expect("a local path");
+    let sticks = sticks.iter();
+    let sticks = sticks.map(|name| drive(name, stick_at(name), Some(DiskId::new(*name))));
+    FoundPlaces {
+        all: std::iter::once(drive("임시", base, None))
+            .chain(sticks)
+            .collect(),
+        came: came.iter().map(|name| stick_at(name)).collect(),
+        pulled: Vec::new(),
+    }
+}
+
+/// A disk that comes while the app runs (NAV-16): its row comes into the sidebar, where what is open stays
+/// so. A press that began on the button of another row is none on the row that came in its place.
+#[test]
+fn a_disk_that_comes_has_its_row_and_closes_nothing() {
+    let (window, mut state, rows) = trees_window(TreeMode::Shared);
+    let listed = || -> Vec<String> {
+        let rows = window
+            .root_element()
+            .query_descendants()
+            .match_accessible_role(AccessibleRole::ListItem)
+            .find_all();
+        let trees = rows
+            .iter()
+            .filter(|row| row.accessible_expandable().is_some());
+        trees
+            .filter_map(ElementHandle::accessible_label)
+            .map(Into::into)
+            .collect()
+    };
+    state.places_found(&sticks_found(&["USB"], &["USB"]));
+    show_trees(&state, &rows);
+    assert_eq!(listed(), ["임시", "a", "b", "c", "USB"]);
+
+    let ejected = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&ejected);
+    window.on_eject_pressed(move |_, row| record.borrow_mut().push(row));
+    let button = centre_of(&window, "꺼내기", AccessibleRole::Button);
+    pointer(&window, "move", button);
+    pointer(&window, "press", button);
+    state.places_found(&sticks_found(&["CARD", "USB"], &["CARD"]));
+    show_trees(&state, &rows);
+    assert_eq!(listed(), ["임시", "a", "b", "c", "CARD", "USB"]);
+    pointer(&window, "release", button);
+    assert_eq!(ejected.borrow().as_slice(), [0; 0], "neither of them");
+}
+
+/// The notice of a disk that came takes no keys, and its button opens the disk. It has none once the disk
+/// is gone again.
+#[test]
+fn the_notice_of_a_disk_that_came_opens_it() {
+    let (window, mut state, rows) = trees_window(TreeMode::Shared);
+    let keys = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&keys);
+    window.on_key(move |text, _, _, _, _, _| {
+        record.borrow_mut().push(text.to_string());
+        true
+    });
+    let clicked = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&clicked);
+    window.on_notice_action(move |token| record.borrow_mut().push(token));
+    let buttons = || {
+        let mut buttons = labelled(&window, "열기", AccessibleRole::Button);
+        buttons.retain(|button| button.accessible_enabled() != Some(false));
+        buttons
+    };
+    let comes = |state: &mut AppState| {
+        state.places_found(&sticks_found(&["USB"], &["USB"]));
+        show_trees(state, &rows);
+        let effects = state.disks_came(&[stick_at("USB")]);
+        let told = effects.into_iter().find_map(|effect| match effect {
+            Effect::Toast {
+                token,
+                text,
+                action,
+                ..
+            } => Some((token, text, action)),
+            _ => None,
+        });
+        let (token, text, action) = told.expect("a notice");
+        let shown = i32::try_from(token).expect("a small number");
+        window.invoke_show_toast(text.into(), action.into(), shown);
+        window.set_notice_action_live(state.toast_button_live());
+        token
+    };
+    assert!(buttons().is_empty());
+    let _ = comes(&mut state);
+    let said = || labelled(&window, "‘USB’을(를) 연결했습니다", AccessibleRole::Text);
+    assert!(!said().is_empty());
+    assert_eq!(buttons().len(), 1);
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: "x".into() });
+    assert_eq!(keys.borrow().as_slice(), ["x"], "the panes have the keys");
+    state.places_found(&FoundPlaces {
+        pulled: vec![stick_at("USB")],
+        ..sticks_found(&[], &[])
+    });
+    window.set_notice_action_live(state.toast_button_live());
+    assert!(buttons().is_empty());
+
+    let token = comes(&mut state);
+    buttons().remove(0).invoke_accessible_default_action();
+    assert_eq!(clicked.borrow().len(), 1);
+    assert_eq!(u64::try_from(clicked.borrow()[0]), Ok(token));
+    let effects = state.toast_clicked(token);
+    let asked = effects.iter().find_map(|effect| match effect {
+        Effect::Load(request) => Some(&request.path),
+        _ => None,
+    });
+    assert_eq!(asked, Some(&stick_at("USB")));
 }
 
 /// Lists, with a, b and c, the folders the trees ask for in `effects`.

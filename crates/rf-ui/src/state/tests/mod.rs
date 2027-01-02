@@ -32,6 +32,7 @@ mod convert;
 mod convert_button;
 mod copies;
 mod deep;
+mod disks;
 mod drag;
 mod drag_out;
 mod drop_rule;

@@ -128,11 +128,11 @@ use crate::settings::{
 };
 use crate::state::long_press::Spot;
 use crate::state::{
-    AppState, ClipboardFailure, ClipboardWork, CollectionAsk, Column, DropSpot, EJECT_COMMAND,
-    Effect, Ejects, Flight, Hover, JobSeed, LEFT, Layout, LinkFacts, MenuShown, OfferKey, Paging,
-    PathForm, PickedIn, RIGHT, RecentAt, SavedPlace, Screen, ShellWork, SideRow, StickerAsk,
-    Subfolders, TRASH_COMMANDS, TreeMode, USAGE_COMMAND, Unkept, asked_target, by_trash,
-    dropped_effect, preview_width, start_folders, start_place,
+    AppState, ClipboardFailure, ClipboardWork, CollectionAsk, Column, DiskHere, DropSpot,
+    EJECT_COMMAND, Effect, Ejects, Flight, Hover, JobSeed, LEFT, Layout, LinkFacts, MenuShown,
+    OfferKey, Paging, PathForm, PickedIn, RIGHT, RecentAt, SavedPlace, Screen, ShellWork, SideRow,
+    StickerAsk, Subfolders, TRASH_COMMANDS, TreeMode, USAGE_COMMAND, Unkept, asked_target,
+    by_trash, dropped_effect, preview_width, start_folders, start_place,
 };
 use crate::stickers::past::Said;
 use crate::ui_bridge::{
@@ -155,6 +155,7 @@ mod collections;
 mod compare;
 mod composed;
 mod convert;
+mod disks;
 mod document;
 mod dresser;
 mod drops;
@@ -205,6 +206,8 @@ use collections::KeptCollections;
 pub use collections::LastCollections;
 use compare::ComparePlace;
 use composed::Composed;
+use disks::Disks;
+pub use disks::hear_disks;
 use dresser::Dresser;
 use drops::{DropTarget, WindowDrops};
 use dups::DupsPlace;
@@ -427,7 +430,7 @@ pub struct Startup {
 
 /// Opens the windows of the last run (LAY-07, [`open_windows`]): `window` is the one that was
 /// active last, the active one of the list from now on. Starts finding the folders of each
-/// one's tabs and the sidebar's places (once for them all), and returns the id of `window`,
+/// one's tabs ([`hear_disks`] finds the sidebar's places, for them all), and returns the id of `window`,
 /// which shows the folder the app is asked to open (`Startup::start`) and the notice of a
 /// settings file backed up. The list of windows holds the controllers, each with the job engine
 /// `jobs`: each is reachable through [`with`] until its window closes, or until [`end`], and
@@ -473,6 +476,7 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         Rc::clone(&shared.settings),
         shared.saver.clone(),
     );
+    shared.disks = Disks::begin();
     shared.notifier = OsNotifier::system(notification_app_id);
     // The check for a newer version, a little after the start, and the downloads of earlier
     // runs that are a day old go (PRD 4.3).
@@ -520,7 +524,7 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
     windows::post_active(Controller::check_viewer_at_start);
     // The labels and tags come after the window shows, however many there are.
     windows::post_active(Controller::read_stickers);
-    find_places_for(ids);
+    find_media(ids);
     id
 }
 
@@ -716,38 +720,18 @@ fn find_folders(id: WindowId, loader: Loader, session: Session, start: Option<Op
     });
 }
 
-/// Finds the places of the sidebar (the well-known folders and the drives) on a worker thread,
-/// and hands them to the controller of the window `id`: for a window 새 창 opens before they are
-/// known, and for F5 in 내 PC.
+/// Finds for the window `id`, which 새 창 opened before they were known, the places of the sidebar and the
+/// program that converts sounds and videos.
 fn find_places(id: WindowId) {
-    find_places_for(vec![id]);
+    with(id, |c| c.disks.find());
+    find_media(vec![id]);
 }
 
-/// Finds the places of the sidebar once, on a worker thread, and hands them to the controller
-/// of each window of `ids`: as the app starts, for every window it opens.
-fn find_places_for(ids: Vec<WindowId>) {
-    let Some(&first) = ids.first() else {
-        return;
-    };
-    spawn_worker(first, "rf-ui-places", move || {
-        let found = found_places();
-        for id in &ids {
-            let found = found.clone();
-            post(*id, move |c| c.set_places(&found));
-        }
-        convert::tell_media(&ids);
-    });
-}
-
-/// The places of the sidebar, in its order: the well-known folders, 내 PC, the drives and
-/// 휴지통 (NAV-16). Blocks; call it on a worker thread.
-pub fn found_places() -> Vec<Place> {
-    let [computer, trash] = places::shell_places();
-    let mut found = places::favorites();
-    found.push(computer);
-    found.extend(places::drives());
-    found.push(trash);
-    found
+/// Looks on a worker for the program that converts sounds and videos, for the windows `ids`.
+fn find_media(ids: Vec<WindowId>) {
+    if let Some(&first) = ids.first() {
+        spawn_worker(first, "rf-ui-media", move || convert::tell_media(&ids));
+    }
 }
 
 /// The app's end when the event loop ends under the app, called from the loop's `exiting`
@@ -2569,10 +2553,14 @@ pub struct Controller {
     stickers: Rc<KeptStickers>,
     /// The disks that are being ejected: the state reads them too.
     ejects: Ejects,
+    /// What has the places of the sidebar found.
+    disks: Disks,
+    /// Runs while the drives in the sidebar have just moved ([`disks::ROWS_SETTLE`]).
+    rows_settle: slint::Timer,
     /// What has the folders of the lists counted.
     counter: Counter,
-    /// The row of the sidebar that its menu opened for last.
-    menu_row: RefCell<Option<SideRow>>,
+    /// The row of the sidebar that its menu opened for last, and the disk it was on.
+    menu_row: RefCell<Option<(SideRow, Option<DiskHere>)>>,
     /// The id of the drag whose payload the window holds.
     shown_drag: Cell<u64>,
     /// What the item menu's 링크 만들기 ▸ holds: set again only when it changed, so that a menu
@@ -2711,6 +2699,8 @@ struct Shared {
     stickers: Rc<KeptStickers>,
     /// The disks that are being ejected.
     ejects: Ejects,
+    /// What has the places of the sidebar found. Nothing looks for them in the tests of the controller.
+    disks: Disks,
     /// What counts folders, one thing at a time for each disk, whichever window asks.
     desk: Desk,
     notifier: OsNotifier,
@@ -2776,6 +2766,7 @@ impl Shared {
             save_timer: Rc::new(slint::Timer::default()),
             save_failure_told: Rc::new(Cell::new(false)),
             ejects: Ejects::default(),
+            disks: Disks::default(),
             desk,
             notifier: OsNotifier::system(None),
             tray: Rc::new(Tray::new(Box::new(SlintTray::new(|command| {
@@ -2909,6 +2900,8 @@ impl Controller {
             collections: shared.collections,
             stickers: shared.stickers,
             ejects: shared.ejects,
+            disks: shared.disks,
+            rows_settle: slint::Timer::default(),
             usage: UsagePlace::new(id, &shared.files, &shared.desk, shared.usage_kept),
             counter: Counter::new(shared.desk),
             shown_drag: Cell::new(0),
@@ -2949,9 +2942,7 @@ impl Controller {
             measurer: measurer(id, shared.files.readable()),
             hasher: hasher(id, shared.files.readable()),
             properties: PropertiesModels::default(),
-            clipper: Clipper::start(Arc::new(OsClipboard), Os::CURRENT, move |done| {
-                post(id, move |c| c.clipboard_done(done));
-            }),
+            clipper: clipper_for(id),
             clipboard_timer: slint::Timer::default(),
             open_with_apps: shown_model(|apps| window.set_open_with_apps(apps)),
             log_dir: RefCell::new(shared.log_dir),
@@ -2979,6 +2970,7 @@ impl Controller {
             collections: Rc::clone(&self.collections),
             stickers: Rc::clone(&self.stickers),
             ejects: self.ejects.clone(),
+            disks: self.disks.clone(),
             desk: self.counter.desk.clone(),
             notifier: self.notifier.clone(),
             tray: Rc::clone(&self.tray),
@@ -3327,13 +3319,18 @@ impl Controller {
     /// Makes `found` the places of the sidebar: the roots of the tree, now or once the panes'
     /// folders are known.
     fn set_places(&self, found: &[Place]) {
+        self.keep_places(found);
+        self.update(|state| state.set_places(found));
+    }
+
+    /// Keeps `found` as the places of the sidebar, for the state that is to come and for new windows.
+    fn keep_places(&self, found: &[Place]) {
         self.sums_leave(&self.places.borrow(), found);
         found.clone_into(&mut self.places.borrow_mut());
         // The same places found again keep the trees, whose rows show the new spaces.
         for rows in &self.tree_rows {
             rows.invalidate();
         }
-        self.update(|state| state.set_places(found));
     }
 
     /// The free space of the drive at `path`, read again after a job: the sidebar's place
@@ -3513,12 +3510,22 @@ impl Controller {
     fn favorite_menu_opens(&self, i: i32) {
         let state = self.state.borrow();
         let row = index(i).and_then(|i| state.as_ref()?.side_favorite(i));
-        *self.menu_row.borrow_mut() = row;
+        drop(state);
+        self.menu_is_for(row);
     }
 
     /// The menu of row `i` of tree `tree`'s list, which is no favorite, is about to show.
     fn row_menu_opens(&self, tree: usize, i: i32) {
-        *self.menu_row.borrow_mut() = self.side_row_at(tree, i);
+        self.menu_is_for(self.side_row_at(tree, i));
+    }
+
+    fn menu_is_for(&self, row: Option<SideRow>) {
+        let state = self.state.borrow();
+        let on = |row: &SideRow| state.as_ref()?.disk_of_row(row);
+        *self.menu_row.borrow_mut() = row.map(|row| {
+            let disk = on(&row);
+            (row, disk)
+        });
     }
 
     /// What row `i` of tree `tree`'s list is now; `None` for the head of a group.
@@ -3534,14 +3541,22 @@ impl Controller {
 
     /// An item of the menu that opened for a row of tree `tree`'s sidebar.
     fn side_row_chosen(&self, tree: usize, name: &str) {
-        let row = self.menu_row.take();
-        if let Some(row) = row {
-            self.update(|state| state.side_row_command(tree, &row, name));
+        let chosen = self.menu_row.take();
+        if let Some((row, disk)) = chosen {
+            // Another disk may have come in the place of the one that the menu opened for.
+            self.update(|state| match disk {
+                Some(disk) if state.is_replaced(&disk) => Vec::new(),
+                _ => state.side_row_command(tree, &row, name),
+            });
         }
     }
 
     /// The button of row `i` of tree `tree`'s list, which ejects its drive.
     fn eject_pressed(&self, tree: usize, i: i32) {
+        // Nor for a row that came under the pointer a moment ago.
+        if self.rows_settle.running() {
+            return;
+        }
         if let Some(row) = self.side_row_at(tree, i) {
             self.update(|state| state.side_row_command(tree, &row, EJECT_COMMAND));
         }
@@ -3717,7 +3732,7 @@ impl Controller {
         pointer.set_x(at.x);
         pointer.set_y(at.y);
         self.drop_outside(
-            ui_bridge::spot_found(&place),
+            ui_bridge::spot_found(&place).filter(|_| !self.rows_moved(place.place)),
             items,
             mods,
             allowed,
@@ -3864,7 +3879,8 @@ impl Controller {
             self.update(|state| state.favorite_move(from, to));
             return DragAction::Move;
         }
-        let Some(spot) = ui_bridge::spot_of(place, side, i) else {
+        let Some(spot) = ui_bridge::spot_of(place, side, i).filter(|_| !self.rows_moved(place))
+        else {
             return DragAction::None;
         };
         let id = ui_bridge::drag_id(data);
@@ -4912,7 +4928,7 @@ impl Controller {
             asked @ Effect::CheckCopies { .. } => self.check_copies(asked),
             Effect::ReadSpace { tabs, drives } => self.read_space(tabs, drives),
             Effect::Recheck(asked) => self.look_again(asked),
-            Effect::FindPlaces => find_places(id),
+            Effect::FindPlaces => self.disks.find(),
             asked @ Effect::LookAtAsked { .. } => self.look_at_asked(asked),
             Effect::CheckFolders(folders) => check_folders(folders, id),
             Effect::KeepDropped {
@@ -6488,6 +6504,13 @@ fn sorter_for(id: WindowId) -> Sorter {
                 Outcome::Failed((generation, serial)) => state.sort_failed(generation, serial),
             });
         });
+    })
+}
+
+/// The worker that reads and writes the clipboard for the window `id`.
+fn clipper_for(id: WindowId) -> Clipper {
+    Clipper::start(Arc::new(OsClipboard), Os::CURRENT, move |done| {
+        post(id, move |c| c.clipboard_done(done));
     })
 }
 

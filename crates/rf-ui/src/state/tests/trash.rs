@@ -1912,12 +1912,12 @@ fn finding_the_same_drives_again_keeps_the_sidebar_as_it_was() {
         .find(|place| place.kind == PlaceKind::Drive)
         .and_then(|place| place.space);
     assert_eq!(space.map(|space| space.available), Some(40));
-    // Other drives start the tree again.
+    // One more drive has its row, and what is open stays so.
     let mut more = places(40);
     more.insert(3, drive("USB", "usb", 1, 2));
     state.set_places(&more);
-    assert_eq!(state.tree().rows().len(), 5);
-    assert!(!state.tree().rows()[0].expanded);
+    assert_eq!(state.tree().rows().len(), open + 1);
+    assert!(state.tree().rows()[0].expanded);
 }
 
 /// The one listing of a tree's node among `effects`.

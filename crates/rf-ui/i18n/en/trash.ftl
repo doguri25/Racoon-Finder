@@ -156,6 +156,16 @@ computer-drive-gone = Can't find the drive. Refresh ({ $os ->
        *[other] F5
     }) to read the list again.
 
+## A disk that was connected while the app runs. $name: the disk's name; with several, their names with commas.
+
+disk-came = “{ $name }” was connected
+# The button of the notice. It opens the disk, or This PC or Computer when several came.
+disk-came-open = Open
+disk-came-computer = Open { $os ->
+        [windows] This PC
+       *[other] Computer
+    }
+
 ## What can't be done in the Recycle Bin or Trash and in This PC or Computer (words::shell_blocked)
 #
 # $place: trash or computer. $what: what can't be done.

@@ -748,6 +748,14 @@ impl Picker {
         self.looking
     }
 
+    /// The target is there no more, as its disk is gone: nothing is confirmed until another is chosen. The
+    /// result of a look at it is late.
+    pub fn lose_target(&mut self) {
+        self.target = None;
+        self.facts = None;
+        self.looking = next_generation();
+    }
+
     /// The path typed into the path field: a worker looks at it before it is chosen. Gives
     /// the generation of that look; the target's own look goes on.
     pub fn type_path(&mut self, path: VPath) -> u64 {

@@ -114,3 +114,4 @@ pub use volume::{
 };
 pub use watch::{DirEvent, DirEventHandler, DirWatch, watch_dir};
 pub use watch_tree::{HAS_HISTORY, Tell, TreeEvent, TreeMark, TreeWatch, watch_tree};
+pub use win_util::ask_for_no_disk;

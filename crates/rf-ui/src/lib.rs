@@ -181,7 +181,7 @@ pub enum RunError {
 /// instead hide while its jobs go on behind the tray icon; the app ends the same way once they
 /// have ended ([`notify`]).
 pub fn run(start: StartRequest) -> Result<(), RunError> {
-    select_backend(start.resident);
+    begin_process(start.resident);
     let paths = rf_core::AppPaths::detect()?;
     // As early as the install mode is known, and for the whole life of the process: the
     // installer of an update can wait for an installed copy to end (`update::mark_running`).
@@ -277,6 +277,9 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     // macOS says with events what other programs ask of the app, not on a command line. Without
     // them it opens nothing for others, and works all the same.
     let _others = controller::hear_others().ok();
+    // Finds the drives of the sidebar too. Where the system does not say that a disk came or went, F5
+    // finds it.
+    let _disks = controller::hear_disks().ok();
     // Behind the tray icon at a start at sign-in, no window shows yet.
     let shown = controller::show_at_start(&window, id);
     // The list of windows holds this window and its controller from now on, as it holds every
@@ -317,6 +320,14 @@ pub fn run(start: StartRequest) -> Result<(), RunError> {
     drop(lock);
     result?;
     Ok(())
+}
+
+/// Sets what holds for the whole process, for a start at sign-in (`hidden`) or any other. Before anything
+/// looks at a drive: one of the favorites may be a folder of a card that is taken out, for which Windows
+/// would ask the user.
+fn begin_process(hidden: bool) {
+    rf_platform::ask_for_no_disk();
+    select_backend(hidden);
 }
 
 /// Selects what draws the windows and runs the event loop, for a start at sign-in (`hidden`), which

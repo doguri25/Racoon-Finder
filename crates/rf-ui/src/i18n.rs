@@ -2439,7 +2439,7 @@ mod tests {
 
     /// What English messages say that is the name of a menu, an item or a button, but is not:
     /// the message, and the key of the title its words happen to be.
-    const NOT_A_MENU_NAME: [(&str, &str); 25] = [
+    const NOT_A_MENU_NAME: [(&str, &str); 26] = [
         // Labels and tags themselves, which are given and taken off: not the columns that show them, nor the
         // item of the menu.
         ("drop-badge-label", "column-label"),
@@ -2471,6 +2471,7 @@ mod tests {
         // Windows' own Media Feature Pack.
         ("media-no-feature-windows", "command-pack"),
         // The place This PC, not the item of 탐색기 대체 ▸ Win+E로 열 곳 ▸ that opens it.
+        ("disk-came-computer", "view-winx-win-e-this-pc"),
         ("drop-refused-shell-place", "view-winx-win-e-this-pc"),
         ("notice-computer-view-fixed", "view-winx-win-e-this-pc"),
         ("pick-problem-shell-place", "view-winx-win-e-this-pc"),

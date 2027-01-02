@@ -142,14 +142,15 @@ impl AppState {
     /// them, which keeps the selection of the names still there, the cursor on its name and
     /// the place the list is scrolled to. A sort a worker does for the old rows is dropped (the
     /// listing comes in the view's order), and navigation sync, if it waits for this listing,
-    /// waits for the new one.
+    /// waits for the new one. The drives are looked for too: the system may not have said that one
+    /// came or went.
     pub(super) fn refresh(&mut self, side: usize) -> Vec<Effect> {
         self.pictures.refreshes += 1;
         let tab = self.tab_mut(side);
         let old = tab.generation();
         let request = tab.refresh();
         self.relisted(old, request.generation);
-        let mut effects = vec![Effect::Load(request)];
+        let mut effects = vec![Effect::Load(request), Effect::FindPlaces];
         effects.extend(self.look_again_at_document());
         effects
     }

@@ -892,6 +892,7 @@ impl AppState {
             ToastAction::Step(_) | ToastAction::Stickers(_) => {
                 vec![Effect::Notice(words::undo_order().to_owned())]
             }
+            ToastAction::OpenDisks(disks) => self.open_disks(&disks),
         }
     }
 
@@ -907,6 +908,7 @@ impl AppState {
             }
             Some((_, ToastAction::Step(step))) => self.to_undo() == Some(ToTurn::Collection(*step)),
             Some((_, ToastAction::Stickers(stamp))) => self.undoes_stickers(*stamp),
+            Some((_, ToastAction::OpenDisks(disks))) => self.has_one_of(disks),
             Some((_, ToastAction::Details(_) | ToastAction::RestoreElsewhere(_))) => true,
         }
     }
@@ -1543,6 +1545,8 @@ impl AppState {
             }
             Some(ToastAction::Details(_)) => words::details_action(),
             Some(ToastAction::RestoreElsewhere(_)) => words::restore_elsewhere_action(),
+            Some(ToastAction::OpenDisks(disks)) if disks.len() == 1 => words::disk_open_action(),
+            Some(ToastAction::OpenDisks(_)) => words::disks_open_action(),
             None => "",
         };
         self.toast = action.map(|action| (token, action));

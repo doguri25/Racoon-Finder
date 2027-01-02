@@ -12,6 +12,8 @@
 use std::io;
 use std::path::{Component, Path};
 
+use crate::disk::GO_TOGETHER;
+
 /// What `GetDriveTypeW` gives; kept here so that the feature module that defines them is not needed.
 pub(super) const DRIVE_REMOVABLE: u32 = 2;
 pub(super) const DRIVE_REMOTE: u32 = 4;
@@ -150,12 +152,12 @@ pub(super) fn going(way: Option<Way>, own: Number, others: &[Number]) -> Vec<Num
     disks
 }
 
-/// The name of the disks that go together.
+/// The name of the disks that go together, which [`DiskId::is_still`](crate::DiskId::is_still) takes apart.
 pub(super) fn name_of(disks: &[Number]) -> String {
     let names = disks
         .iter()
         .map(|(kind, number)| format!("{kind}:{number}"));
-    names.collect::<Vec<_>>().join("+")
+    names.collect::<Vec<_>>().join(GO_TOGETHER)
 }
 
 /// What is done with a device on the way up from a disk.

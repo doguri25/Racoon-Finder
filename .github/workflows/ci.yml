@@ -152,7 +152,8 @@ jobs:
       # A virtual hard disk that is put into the machine while a program listens, and taken out again.
       - name: a disk that comes and goes is seen
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
+        # The first PowerShell of the ARM machine takes a minute.
+        timeout-minutes: 10
         shell: bash
         run: |
           cargo build -p rf-platform --example comings --locked

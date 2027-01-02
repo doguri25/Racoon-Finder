@@ -4795,7 +4795,7 @@ mod tests {
         VPath::local(if cfg!(windows) { r"C:\" } else { "/" }).expect("the root is local")
     }
 
-    /// The sidebar name of [`system_root`], as `places::drives` gives it.
+    /// The sidebar name of [`system_root`], as `places::drive` gives it.
     fn system_drive_label() -> String {
         if cfg!(windows) {
             words::drive_letter('C')

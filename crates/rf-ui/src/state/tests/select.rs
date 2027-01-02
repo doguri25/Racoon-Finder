@@ -451,7 +451,8 @@ fn refresh_lists_again_and_keeps_the_selection_the_cursor_and_the_place() {
     let before = state.panes()[LEFT].active_tab().generation();
     let effects = press(&mut state, &special(Key::F5), NONE).expect("used");
     let request = the_load(&effects);
-    assert_eq!(effects.len(), 1, "no scroll: {effects:?}");
+    // The drives are looked for with it, and nothing scrolls.
+    assert_eq!(effects[1..], [Effect::FindPlaces]);
     assert_eq!(request.path, folder("a"));
     assert_ne!(request.generation, before);
     // The rows stay while it lists.

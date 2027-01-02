@@ -4,6 +4,9 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
+/// What stands between the names of disks that go together, in the name of them all.
+pub(crate) const GO_TOGETHER: &str = "+";
+
 /// A physical disk, or a server, by what the system calls it now. It is of use only to tell whether
 /// two paths share one, and only until the system starts anew.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -13,6 +16,23 @@ impl DiskId {
     /// A disk that something else than this module knows by `id`.
     pub fn new(id: impl Into<String>) -> DiskId {
         DiskId(id.into())
+    }
+
+    /// What the volume with the top folder `root` is on when that is no disk of this machine, as with the
+    /// share of a server on macOS: the user lets it go alone, and it may go by itself.
+    pub fn alone(root: &Path) -> DiskId {
+        DiskId(root.to_string_lossy().into_owned())
+    }
+
+    /// Whether a volume that was on `before` has stayed where it was, as far as the names tell: they have a
+    /// disk in common. On Windows those in one box have one name, as they go together, and one of them may
+    /// come later than the others, or be taken out of the box.
+    pub fn is_still(&self, before: &DiskId) -> bool {
+        let has = |one: &str| {
+            let mut disks = before.0.split(GO_TOGETHER);
+            !one.is_empty() && disks.any(|other| other == one)
+        };
+        self == before || self.0.split(GO_TOGETHER).any(has)
     }
 }
 
@@ -258,6 +278,24 @@ mod tests {
         assert_ne!(disks[0], disks[1]);
         assert_ne!(disks[0], disks[2]);
         assert_ne!(disks[1], disks[2]);
+    }
+
+    #[test]
+    fn a_disk_in_a_box_is_still_itself_when_another_comes_into_the_box() {
+        let disk = |name: &str| DiskId::new(name);
+        for (before, now, still) in [
+            ("7:2", "7:2", true),
+            ("7:2", "7:2+7:3", true),
+            ("7:2+7:3", "7:3", true),
+            ("7:2+7:3", "7:3+7:4", true),
+            ("7:2", "7:3", false),
+            ("7:2", "7:21", false),
+            ("7:2+7:3", "7:4+7:5", false),
+            ("", "+", false),
+        ] {
+            assert_eq!(disk(now).is_still(&disk(before)), still, "{before} {now}");
+            assert_eq!(disk(before).is_still(&disk(now)), still, "{now} {before}");
+        }
     }
 
     #[test]

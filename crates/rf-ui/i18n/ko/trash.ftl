@@ -59,6 +59,13 @@ computer-drive-gone = 드라이브를 찾을 수 없습니다. 새로 고침({ $
        *[other] F5
     })으로 목록을 다시 읽으세요.
 
+## 앱이 떠 있는 동안 꽂은 디스크. $name: 디스크의 이름. 여럿이면 쉼표로 이어 쓴다.
+
+disk-came = ‘{ $name }’을(를) 연결했습니다
+# 알림의 버튼. 디스크가 하나면 그 디스크를, 여럿이면 내 PC를 연다.
+disk-came-open = 열기
+disk-came-computer = 내 PC 열기
+
 ## 휴지통과 내 PC에서 할 수 없는 일 (words::shell_blocked)
 #
 # $place: trash(휴지통)나 computer(내 PC). $what: 할 수 없는 일.

@@ -3426,6 +3426,21 @@ pub fn drive_gone() -> &'static str {
     t_static("computer-drive-gone")
 }
 
+/// The disks `names` came while the app runs.
+pub fn disks_came(names: &str) -> String {
+    t("disk-came", &[("name", names.into())])
+}
+
+/// The label of the button that opens the disk that came.
+pub fn disk_open_action() -> &'static str {
+    t_static("disk-came-open")
+}
+
+/// The label of the button that shows all drives, after several came.
+pub fn disks_open_action() -> &'static str {
+    t_static("disk-came-computer")
+}
+
 /// What a command could not do in a place of the shell (NAV-16): the trash and the computer are
 /// lists, not folders, and nothing is made, renamed, copied, read or moved in them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -37,8 +37,9 @@
 //!   the trash meanwhile): the job then fails with `TrashItemChanged` and says so, and its end
 //!   lists the trash again.
 //! - **The computer** lists the drives of the sidebar (no look of its own at the disks), as tiles
-//!   with the bar of how full each is; opening one goes to its top folder. F5 there finds the
-//!   drives again ([`Effect::FindPlaces`]).
+//!   with the bar of how full each is; opening one goes to its top folder. A disk that comes or goes
+//!   is found by itself ([`AppState::places_found`]), and looked for by F5 as in any folder
+//!   ([`Effect::FindPlaces`]).
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -301,11 +302,6 @@ impl AppState {
         let writes = caps.contains(Capabilities::WRITE);
         let blocked = match command {
             Command::Open => return Some(self.open_cursor_in_shell(side, place)),
-            Command::Refresh if place == ShellPlace::Computer => {
-                let mut effects = self.refresh(side);
-                effects.push(Effect::FindPlaces);
-                return Some(effects);
-            }
             // In the trash, Delete deletes for good, after its question.
             Command::Trash | Command::DeletePermanently
                 if caps.contains(Capabilities::DELETE_FOREVER) =>

@@ -72,7 +72,7 @@ pub enum RecentAt {
     Worn,
 }
 
-/// What [`AppState`] keeps of the favorites and the recent folders.
+/// What [`AppState`] keeps of the favorites, the recent folders and the disks in the sidebar.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Kept {
     /// The favorites the user keeps; meaningful once `edited`.
@@ -98,6 +98,8 @@ pub(super) struct Kept {
     pub(super) folded: bool,
     /// So are the labels and tags.
     pub(super) worn_folded: bool,
+    /// The disks that are there, and what was for one of them (module `disks`).
+    pub(super) disks: super::disks::Disks,
     /// The folder each pane showed when [`AppState::note_visits`] looked last.
     pub(super) visited: [Option<VPath>; 2],
     /// The keyboard cursor, while it is in the group or on the head of the labels (and then on no row of
@@ -392,18 +394,30 @@ impl AppState {
             return Vec::new();
         }
         self.places = new;
+        self.follow_places()
+    }
+
+    /// The sidebar's trees have the places there are now as their roots. What is open below a place that
+    /// stays is left open, and the cursor of the keys on its row, or on the one that came in its place.
+    pub(super) fn follow_places(&mut self) -> Vec<Effect> {
         let cursor = self.tree_cursor_row();
         let roots = super::pick::tree_roots(&self.places);
         let mut effects = self.with_tree(super::LEFT, |tree| tree.change_roots(roots.clone()));
         effects.extend(self.with_tree(super::RIGHT, |tree| tree.change_roots(roots)));
-        if let Some(row) = cursor
+        self.keep_tree_cursor(cursor);
+        effects
+    }
+
+    /// The cursor of the keys, which was on row `row` of its tree, is on the one that is there now, when its
+    /// own has gone.
+    pub(super) fn keep_tree_cursor(&mut self, row: Option<usize>) {
+        if let Some(row) = row
             && self.tree_cursor_row().is_none()
         {
             let tree = &self.trees[self.tree_keys];
             let last = tree.rows().len().saturating_sub(1);
             self.tree_cursor = tree.node_at(row.min(last));
         }
-        effects
     }
 
     /// Starts the sidebar's trees again from the places as roots, and the picker's when one is
@@ -741,8 +755,10 @@ impl AppState {
 
     /// Asks a worker which of the recent folders and favorites are still there; nothing while
     /// there are none.
-    fn look_at_folders(&mut self) -> Vec<Effect> {
-        let folders = self.folders_to_check();
+    pub(super) fn look_at_folders(&mut self) -> Vec<Effect> {
+        let mut folders = self.folders_to_check();
+        // Nothing asks a disk that is being ejected, which would keep it from going.
+        folders.retain(|folder| !self.is_being_ejected(folder));
         if folders.is_empty() {
             return Vec::new();
         }

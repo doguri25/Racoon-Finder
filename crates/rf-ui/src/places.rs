@@ -7,7 +7,7 @@
 //! shell are known without a look.
 
 use rf_core::VPath;
-use rf_platform::{DiskId, DiskSpace, KnownFolder, RootKind};
+use rf_platform::{DiskId, DiskSpace, FoundRoot, KnownFolder, RootKind};
 use rf_vfs::ShellPlace;
 
 use crate::stickers::Label;
@@ -126,6 +126,13 @@ impl Place {
             PlaceKind::Kept | PlaceKind::Collection | PlaceKind::Label(_) | PlaceKind::Tag => {}
         }
     }
+
+    /// Whether it is on a disk that the user plugs in and pulls out. 꺼내기 is for the share of a server too
+    /// on macOS, which may go by itself, and whose size is that of what others have on the server.
+    pub fn is_plugged_in(&self) -> bool {
+        let share = self.path.as_local().map(DiskId::alone);
+        self.ejects.is_some() && self.ejects != share
+    }
 }
 
 /// What the app calls the drive at `path`, when it names it itself ([`drive_label`]): `/` on
@@ -141,6 +148,19 @@ fn named_root(path: &VPath) -> Option<RootKind> {
     } else {
         (local == std::path::Path::new("/")).then_some(RootKind::System)
     }
+}
+
+/// The places of the sidebar as the last look at the drives found them, and what is new since the one
+/// before.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FoundPlaces {
+    /// The well-known folders, 내 PC, the drives and 휴지통.
+    pub all: Vec<Place>,
+    /// The top folders of the disks that came: none that was only not there to be read for a while, or that
+    /// was there under another path.
+    pub came: Vec<VPath>,
+    /// Those of the disks that went. One whose place another disk has taken is in both lists.
+    pub pulled: Vec<VPath>,
 }
 
 /// The user's well-known folders that the system defines, in the order of
@@ -161,24 +181,16 @@ pub fn favorites() -> Vec<Place> {
         .collect()
 }
 
-/// The drives, each with its space from [`rf_platform::disk_space`], as
-/// [`rf_platform::mounted_roots`] lists them (see there for the order and what is left out):
-/// a Windows drive under [`words::drive_letter`], `/` under [`words::system_disk`], another
-/// volume under the name of the folder it is mounted on. Blocks; call it on a worker thread.
-pub fn drives() -> Vec<Place> {
-    rf_platform::mounted_roots()
-        .into_iter()
-        .map(|root| {
-            let space = rf_platform::disk_space(&root.path).ok();
-            Place {
-                label: drive_label(&root.kind),
-                path: root.path,
-                kind: PlaceKind::Drive,
-                space,
-                ejects: root.ejects,
-            }
-        })
-        .collect()
+/// The drive `found` as a place, with its space: a Windows drive under [`words::drive_letter`], `/` under
+/// [`words::system_disk`], another volume under the name of the folder it is mounted on.
+pub fn drive(found: FoundRoot) -> Place {
+    Place {
+        label: drive_label(&found.root.kind),
+        path: found.root.path,
+        kind: PlaceKind::Drive,
+        space: found.space,
+        ejects: found.root.ejects,
+    }
 }
 
 /// The name the window gives a drive of `kind`.
@@ -294,7 +306,17 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_drives_include_root() {
-        let drives = drives();
+        let found = loop {
+            let look = rf_platform::Look::begin(|| {});
+            assert!(look.wait(std::time::Duration::from_secs(60)));
+            let found = look.found();
+            // The test of an eject beside this one keeps every look from a disk for a moment.
+            if found.silent.is_empty() {
+                break found;
+            }
+            std::thread::yield_now();
+        };
+        let drives: Vec<Place> = found.roots.into_iter().map(drive).collect();
         let root = &drives[0];
         assert_eq!(
             root.path,

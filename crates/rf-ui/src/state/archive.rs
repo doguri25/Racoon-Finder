@@ -176,6 +176,11 @@ impl Archives {
     pub(super) fn look_ends(&mut self) {
         self.looks = self.looks.saturating_sub(1);
     }
+
+    /// A look is under way, whose notice says so.
+    pub(super) fn is_looking(&self) -> bool {
+        self.looks > 0
+    }
 }
 
 /// A tab on its way into a file that may be an archive.
@@ -697,7 +702,7 @@ impl AppState {
                 if matches!(dialog.asks, PasswordFor::Unpack { .. }))
         };
         if self.archives.lent.is_empty()
-            || self.archives.looks > 0
+            || self.archives.is_looking()
             || self.jobs.active() > 0
             || effects.iter().any(starts)
             || self.modal.iter().chain(&self.later).any(unpacks)

@@ -183,11 +183,16 @@ impl Tree {
     }
 
     /// Makes `roots` the roots of the tree, of which it has most already: a root of the same folder
-    /// keeps its node, with what is open below it, and the others come closed, or go.
+    /// keeps its node, with what is open below it, and the others come closed, or go. The folder the tree
+    /// follows is looked for again when it was found in one that went, or on the way there, and when one
+    /// that came holds it. Else the tree stays as it is: the user may have closed what is above the folder.
     pub fn change_roots(
         &mut self,
         roots: impl IntoIterator<Item = (String, VPath)>,
     ) -> Vec<LoadRequest> {
+        let is_after_it = |tree: &Tree| tree.selected.or(tree.waiting).or(tree.missed).is_some();
+        let was_after_it = is_after_it(self);
+        let mut has_come = false;
         let mut before = std::mem::take(&mut self.roots);
         for (index, (label, path)) in roots.into_iter().enumerate() {
             let kept = before.iter().position(|&id| self.nodes[id].path == path);
@@ -195,6 +200,8 @@ impl Tree {
                 before.remove(at)
             } else {
                 let children = (!holds_folders(&path)).then(Vec::new);
+                let target = self.target.as_ref();
+                has_come |= target.is_some_and(|target| target.starts_with(&path));
                 self.nodes.push(TreeNode {
                     children,
                     ..TreeNode::new(path, String::new(), 0, None, Attributes::empty())
@@ -209,13 +216,37 @@ impl Tree {
             self.forget(gone);
         }
         self.refresh();
-        let requests = if self.selected.is_none() && self.waiting.is_none() {
+        let has_gone = was_after_it && !is_after_it(self);
+        let is_free = self.selected.is_none() && self.waiting.is_none();
+        let requests = if has_gone || (has_come && is_free) {
             self.reveal_target()
         } else {
             Vec::new()
         };
         self.refresh();
         requests
+    }
+
+    /// The tree follows no folder from now on, until the next [`Tree::reveal`] or [`Tree::select`]: the disk
+    /// of the one it followed is gone.
+    pub fn lose_target(&mut self) {
+        self.target = None;
+        self.selected = None;
+        self.waiting = None;
+        self.missed = None;
+        self.refresh();
+    }
+
+    /// Closes the folders that `which` picks, wherever they are in the tree, and forgets what was below them:
+    /// their disk is gone, and another may come in its place.
+    pub fn close_folders(&mut self, which: impl Fn(&VPath) -> bool) {
+        for id in self.reachable() {
+            if which(&self.nodes[id].path) {
+                self.forget(id);
+                self.nodes[id].failed = false;
+            }
+        }
+        self.refresh();
     }
 
     /// Gives the roots, which `roots` names in their order, the labels it has for them: the
@@ -1292,6 +1323,64 @@ mod tests {
         assert_eq!(tree.selected_row(), None);
         assert_eq!(tree.set_show_hidden(true), []);
         assert_eq!(tree.selected_row(), Some(2));
+    }
+
+    /// A disk that comes or goes is no reason to open what the user closed.
+    #[test]
+    fn other_roots_open_nothing_that_was_closed() {
+        let (home, usb) = (folder("home"), folder("usb"));
+        let both = [("홈", &home), ("USB", &usb)];
+        let listed = || vec![hidden(dir(".config")), dir("docs")];
+        // The folder is below a hidden one, or is not there: the way ends before it. Or its listing is on
+        // its way.
+        for (way, lists) in [
+            ([".config", "app"], true),
+            (["new", "deeper"], true),
+            (["docs", "inner"], false),
+        ] {
+            let mut tree = Tree::new(VisibilityFilter::default());
+            tree.set_roots(roots(&both[..1]));
+            let request = the_request(tree.reveal(&under(&home, &way)));
+            if lists {
+                assert_eq!(tree.apply_children(request.generation, listed()), []);
+            }
+            assert_eq!(tree.selected(), None);
+            assert_eq!(tree.toggle(0), None);
+            assert_eq!(tree.change_roots(roots(&both)), []);
+            assert_eq!(shown(&tree), rows(&[(0, "홈"), (0, "USB")]), "{way:?}");
+            assert_eq!(tree.change_roots(roots(&both[..1])), []);
+            assert_eq!(shown(&tree), rows(&[(0, "홈")]), "{way:?}");
+        }
+    }
+
+    /// The folder is looked for again when the roots are the reason that it does not show.
+    #[test]
+    fn other_roots_have_the_folder_looked_for_where_they_matter() {
+        let (home, usb) = (folder("home"), folder("usb"));
+        let both = [("홈", &home), ("USB", &usb)];
+        let mut tree = Tree::new(VisibilityFilter::default());
+        tree.set_roots(roots(&both[..1]));
+        assert_eq!(tree.reveal(&under(&usb, &["photos"])), []);
+        // The disk it is on has come.
+        let request = the_request(tree.change_roots(roots(&both)));
+        assert_eq!(request.path, usb);
+        assert_eq!(
+            tree.apply_children(request.generation, vec![dir("photos")]),
+            []
+        );
+        assert_eq!(shown(&tree), rows(&[(0, "홈"), (0, "USB"), (1, "*photos")]));
+
+        // The root that showed it goes, and another one holds it.
+        let docs = under(&home, &["docs"]);
+        let kept = [("문서", &docs), ("홈", &home)];
+        let mut tree = Tree::new(VisibilityFilter::default());
+        tree.set_roots(roots(&kept));
+        assert_eq!(tree.reveal(&docs), []);
+        assert_eq!(tree.selected_row(), Some(0));
+        let request = the_request(tree.change_roots(roots(&kept[1..])));
+        assert_eq!(request.path, home);
+        tree.apply_children(request.generation, vec![dir("docs")]);
+        assert_eq!(shown(&tree), rows(&[(0, "홈"), (1, "*docs")]));
     }
 
     #[test]

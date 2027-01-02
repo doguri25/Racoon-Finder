@@ -329,6 +329,9 @@ impl Menus {
                     c.row_menu_opens(super::tree_index(tree), row);
                 });
             }
+            About::Items { side } | About::Folder { side } => {
+                crate::windows::with_window(window, |c| c.pane_menu_opens(side));
+            }
             _ => {}
         }
         self.settle.stop();
@@ -981,7 +984,13 @@ fn carry_out(window: &MainWindow, about: About, id: &MenuId) {
         // The pane the menu is of has the keys first, then the command acts on it; the keys are
         // the panes' once the menu has closed.
         About::Items { side } | About::Folder { side } => {
-            window.invoke_pane_menu_command(side, id.as_str().into());
+            // The disk it was for may have gone, and the pane shows another folder since.
+            let holds = crate::windows::with_window(window, |c| c.pane_menu_holds(side));
+            if holds == Some(false) {
+                window.invoke_focus_panes();
+            } else {
+                window.invoke_pane_menu_command(side, id.as_str().into());
+            }
         }
         About::Drop(_) => window.invoke_drop_menu_chosen(id.as_str().into()),
         About::Convert => {
