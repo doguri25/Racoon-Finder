@@ -1,11 +1,14 @@
 //! What a job has put on a drive lately (XFER-10). A system writes the names of new files to a drive
 //! some time after it was asked to, so a drive that is pulled out and put back may lack the last ones,
 //! which the job has counted as done. It makes them again before it goes on.
+//!
+//! A server that the line to broke may have given a file its name or not, and may have put the one that it
+//! replaces aside for that. It is asked to do it once more, and then knows.
 
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use rf_core::{Entry, EntryKind, ErrorKind, VPath};
+use rf_core::{Entry, EntryKind, Error, ErrorKind, RemoteProblem, Scheme, VPath};
 use rf_vfs::{MetadataPatch, Provider, RenameMode};
 
 use super::file::{Source, copy_file};
@@ -73,15 +76,59 @@ impl Committed {
 
     /// Whether it is at its target of `dst`, and not where it was before.
     pub(super) fn has_its_name(&self, dst: &dyn Provider) -> bool {
-        let gone = |error: rf_core::Error| error.kind() == ErrorKind::NotFound;
-        dst.stat(&self.temp).is_err_and(gone)
-            && dst.stat(&self.target).is_ok_and(|found| self.is(&found))
+        is_missing(dst, &self.temp) && dst.stat(&self.target).is_ok_and(|found| self.is(&found))
+    }
+
+    /// Whether it is at its target of `dst` although the rename to there ended with `error`.
+    pub(super) fn is_named_after(&self, error: &Error, dst: &dyn Provider) -> bool {
+        if self.is_halfway(error, dst) {
+            return dst.rename(&self.temp, &self.target, self.commit).is_ok();
+        }
+        self.has_its_name(dst)
+    }
+
+    /// Whether `error` may have left the rename where only the server of `dst` can tell how far it is. The
+    /// same rename, asked for once more, then goes on, or says that it was done.
+    fn is_halfway(&self, error: &Error, dst: &dyn Provider) -> bool {
+        if self.target.scheme() != Scheme::Remote {
+            return false;
+        }
+        match error.remote_problem() {
+            Some(problem) => [RemoteProblem::Lost, RemoteProblem::Slow].contains(&problem),
+            // The job ends. What was there before must not stay away for it.
+            None => {
+                error.kind() == ErrorKind::Cancelled
+                    && self.commit == RenameMode::Replace
+                    && is_missing(dst, &self.target)
+            }
+        }
+    }
+
+    /// Whether the rename can be asked for again after a wait for the server: what is to get the name is
+    /// there and whole, and what has it is what it had then. The item itself that is moved is looked at
+    /// anew by whoever moves it.
+    fn can_be_named(&self, dst: &dyn Provider) -> bool {
+        let is_whole = |found: &Entry| {
+            found.kind == self.entry.kind
+                && (found.kind != EntryKind::File || found.size == self.entry.size)
+        };
+        let is_free = match dst.stat(&self.target) {
+            Ok(found) => self.is_undone(&found),
+            Err(error) => error.kind() == ErrorKind::NotFound,
+        };
+        is_free && !self.is_the_source() && dst.stat(&self.temp).is_ok_and(|found| is_whole(&found))
     }
 
     /// Whether the item itself was renamed, and not a copy of it.
     pub(super) fn is_the_source(&self) -> bool {
         self.temp == self.source
     }
+}
+
+/// Whether `dst` says that nothing is at `path`.
+fn is_missing(dst: &dyn Provider, path: &VPath) -> bool {
+    let gone = |error: Error| error.kind() == ErrorKind::NotFound;
+    dst.stat(path).is_err_and(gone)
 }
 
 #[derive(Debug, Default)]
@@ -94,6 +141,8 @@ pub(super) struct Lately {
     litter: Vec<VPath>,
     /// The item whose rename to its final name answered with an error, which may have done it.
     unsure: Option<Committed>,
+    /// Another one, which a server has given its name after a wait.
+    named: Option<Committed>,
 }
 
 impl Lately {
@@ -155,6 +204,7 @@ impl Ctx<'_> {
     /// more. What cannot be made again is a failure of its own. Fails only when the job is cancelled or
     /// the drive went again; the rest is then looked at the next time.
     pub(super) fn make_good(&mut self) -> Result<(), Failed> {
+        self.name_again()?;
         self.sweep()?;
         let mut puts = std::mem::take(&mut self.lately.puts);
         while let Some((at, put)) = puts.pop_front() {
@@ -185,6 +235,42 @@ impl Ctx<'_> {
             self.report.failures.push(failure);
         }
         self.lately.remade.clear();
+        Ok(())
+    }
+
+    /// Asks a server once more to give the item its name that it may have been giving one when the line
+    /// broke. Fails only when the server went again.
+    fn name_again(&mut self) -> Result<(), Failed> {
+        let is_remote = |file: &mut Committed| file.target.scheme() == Scheme::Remote;
+        let Some(file) = self.lately.unsure.take_if(is_remote) else {
+            return Ok(());
+        };
+        let dst = self.provider(&file.target).at(Stage::Commit)?;
+        let is_gone = dst.stat(&file.temp).map(|_| false).or_else(|error| {
+            let is_gone = error.kind() == ErrorKind::NotFound;
+            if is_gone { Ok(true) } else { Err(error) }
+        });
+        let named = match is_gone {
+            Ok(is_gone) if is_gone || file.can_be_named(&*dst) => {
+                dst.rename(&file.temp, &file.target, file.commit)
+            }
+            // It is made again, or looked at by whoever moves it.
+            Ok(_) => {
+                self.lately.unsure = Some(file);
+                return Ok(());
+            }
+            Err(error) => Err(error),
+        };
+        match named {
+            Ok(()) => self.lately.named = Some(file),
+            Err(error) => {
+                let mut failed = Failed::new(Stage::Commit, error);
+                self.lately.unsure = Some(file);
+                if self.judge(&mut failed) {
+                    return Err(failed);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -298,10 +384,13 @@ impl Ctx<'_> {
     /// What the last try at `source` did, when it ended with an error and had given the copy, or the
     /// item itself, its name all the same.
     pub(super) fn went_through(&mut self, source: &VPath, dst: &dyn Provider) -> Option<Committed> {
-        let file = self.lately.unsure.take_if(|file| file.source == *source)?;
-        if !file.has_its_name(dst) {
-            return None;
-        }
+        let is_it = |file: &mut Committed| file.source == *source;
+        let file = if let Some(named) = self.lately.named.take_if(is_it) {
+            named
+        } else {
+            let file = self.lately.unsure.take_if(is_it)?;
+            file.has_its_name(dst).then_some(file)?
+        };
         if file.is_the_source() {
             return Some(file);
         }

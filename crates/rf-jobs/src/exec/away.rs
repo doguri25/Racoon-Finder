@@ -1,4 +1,4 @@
-//! Waiting for a drive or a network folder that went away while a job works on it (XFER-10).
+//! Waiting for a drive, a network folder or a server that went away while a job works on it (XFER-10).
 //!
 //! A job learns at its start which volumes its items are on ([`Ctx::learn_places`]). When a step
 //! fails, it looks whether they are all there. If one is not, the step did not fail for good: the job
@@ -11,18 +11,19 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rf_core::{ErrorKind, VPath};
-use rf_vfs::{DiskId, Mount, Provider};
+use rf_core::{ErrorKind, Scheme, VPath};
+use rf_vfs::{DiskId, Mount, Provider, working};
 
 use super::{Cause, Ctx, ExecEvent, Failed};
 use crate::control::Control;
 use crate::journal::{Record, remove_orphans};
-use crate::spec::{JobSpec, KnownVolume, Resumes, TransferSpec};
+use crate::spec::{JobSpec, KnownVolume, Resumes, TransferSpec, Unswept};
 use crate::undo::UndoRecord;
 
 /// How long a job goes without looking at a drive that is not there, or seems to be.
@@ -144,7 +145,7 @@ impl Volume {
         let still_out = |told: &Receiver<bool>| told.try_recv() == Err(TryRecvError::Empty);
         // An answer that came since says nothing of now.
         let asked = self.asked.take().filter(still_out);
-        let Some(told) = asked.or_else(|| self.ask()) else {
+        let Some(told) = asked.or_else(|| self.ask(control)) else {
             // No thread to be had: the job itself has to wait for the answer.
             return self.provider.is_mounted(&self.mount);
         };
@@ -162,12 +163,14 @@ impl Volume {
         }
     }
 
-    fn ask(&self) -> Option<Receiver<bool>> {
+    fn ask(&self, control: &Control) -> Option<Receiver<bool>> {
         let (tell, told) = mpsc::channel();
         let (provider, mount) = (Arc::clone(&self.provider), self.mount.clone());
+        let cancel = control.cancel_token();
         thread::Builder::new()
             .name("rf-jobs-look".to_owned())
             .spawn(move || {
+                let _working = working(&cancel);
                 let _ = tell.send(provider.is_mounted(&mount));
             })
             .ok()?;
@@ -175,14 +178,28 @@ impl Volume {
     }
 
     fn root(&self) -> Option<VPath> {
-        VPath::local(self.mount.root()).ok()
+        let root = self.mount.root();
+        match root.to_str().map(VPath::parse) {
+            // A server has an address where a volume has a folder.
+            Some(Ok(server)) if server.scheme() == Scheme::Remote => Some(server),
+            _ => VPath::local(root).ok(),
+        }
+    }
+}
+
+/// The root of the [`Mount`] of a volume that was noted as `root`.
+fn mounted_at(root: &VPath) -> Option<PathBuf> {
+    match root.scheme() {
+        Scheme::Remote => Some(PathBuf::from(root.to_uri())),
+        _ => root.to_extended_length(),
     }
 }
 
 impl Ctx<'_> {
     /// Waits until the volumes are there that the earlier runs of `spec` worked on: without them it
     /// would take what those did for gone. Then removes what they left of temporary files where nobody
-    /// could look until now. Fails once the job is cancelled.
+    /// could look until now, and tells what it could not look at: a server may let nobody in before it has a
+    /// password, or go away again. Fails once the job is cancelled.
     pub(super) fn find_places(&mut self, spec: &TransferSpec) -> rf_core::Result<()> {
         let Some(before) = &spec.resumes else {
             return Ok(());
@@ -194,14 +211,19 @@ impl Ctx<'_> {
             ..
         } = &**before;
         for KnownVolume { root, id } in places {
-            if let (Ok(provider), Some(path)) = (self.provider(root), root.to_extended_length()) {
+            if let (Ok(provider), Some(path)) = (self.provider(root), mounted_at(root)) {
                 self.places.add(provider, Mount::new(path, id));
             }
         }
         self.wait_until_there()?;
-        for left in unswept {
-            remove_orphans(self.env.vfs, left.job, &left.folders, partials, false);
+        let mut stays = Vec::new();
+        for Unswept { job, folders } in unswept {
+            let (_, folders) = remove_orphans(self.env.vfs, *job, folders, partials, false);
+            if !folders.is_empty() {
+                stays.push(Unswept { job: *job, folders });
+            }
         }
+        self.emit(ExecEvent::Unswept(stays));
         Ok(())
     }
 
@@ -245,10 +267,17 @@ impl Ctx<'_> {
             }
             JobSpec::ComposeNames { items, .. } => items.iter().for_each(note),
             JobSpec::RenameMany { items, .. } => items.iter().for_each(|item| note(&item.path)),
+            JobSpec::MakeFolders { parent, names } => {
+                // They are all in one folder.
+                let first = names.iter().find_map(|name| parent.join(name).ok());
+                first.iter().for_each(note);
+            }
             JobSpec::Undo(
                 record @ (UndoRecord::Moved { .. }
                 | UndoRecord::Copied { .. }
                 | UndoRecord::RenamedMany { .. }
+                | UndoRecord::FoldersMade { .. }
+                | UndoRecord::FoldersRemoved { .. }
                 | UndoRecord::Synced { .. }),
             ) => {
                 record.paths().into_iter().flatten().for_each(note);
@@ -323,7 +352,10 @@ impl Ctx<'_> {
         if !self.all_there() {
             return true;
         }
-        let said = matches!(error.kind(), ErrorKind::Disconnected | ErrorKind::TimedOut);
+        let said = matches!(
+            error.kind(),
+            ErrorKind::Disconnected | ErrorKind::TimedOut | ErrorKind::NoHost
+        );
         if !said && (self.places.settled || !error.may_be_gone()) {
             return false;
         }
@@ -368,7 +400,7 @@ impl Ctx<'_> {
 
     /// Waits for the volumes of the job when `failed` came of one that is not there, and says whether
     /// the step is to be done again. `blips` counts how often in a row the volumes were there after
-    /// all. Fails once the job is cancelled.
+    /// all, and the step came no further. Fails once the job is cancelled.
     pub(super) fn waits_for_place(
         &mut self,
         failed: &mut Failed,

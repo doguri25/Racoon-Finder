@@ -47,6 +47,9 @@
 //! what is done and continues the file it was cut off in ([`JobEngine::resubmit_recovered`]). One
 //! that is dismissed leaves no temporary file.
 //!
+//! A start connects to no server. What a job left on one stays until somebody opens that server
+//! ([`JobEngine::sweep`]), and the journal keeps the job as long.
+//!
 //! The app's end is not the user's cancel (XFER-10): the jobs [`JobEngine::shutdown`] cuts off,
 //! queued or running, get no `Finished` record, so the next start recovers them like the jobs a
 //! crash cut off. A job the user cancelled has ended for good, and is not recovered.
@@ -67,7 +70,7 @@
 //! job. [`JobEngine::forget_undo`] drops the next record when the window has undone its job
 //! another way.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::mem;
 use std::panic::{self, AssertUnwindSafe};
@@ -77,21 +80,22 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use rf_core::{Error, ErrorKind, Os, VPath};
-use rf_vfs::Vfs;
+use rf_core::{Error, ErrorKind, Os, RemoteProblem, VPath};
 use rf_vfs::convert::Converter;
+use rf_vfs::{CancelToken, Vfs, working};
 
 use crate::claims::{self, Claims, MOST_TOGETHER, Scheduling};
 use crate::control::Control;
 use crate::exec::{
-    Checkpoints, ExecEnv, ExecEvent, LargeFiles, Missing, execute, let_go, remove_left, settle_all,
+    Checkpoints, ExecEnv, ExecEvent, LargeFiles, Missing, Patience, execute, settle_all,
 };
 use crate::id::JobId;
 use crate::journal::{self, IncompleteJob, JournalHandle, Record, Recovered};
 use crate::progress::Progress;
+use crate::remains::{Held, Remains, has_rooms};
 use crate::report::{FailureReason, ItemFailure, JobReport, Outcome, Stage, Totals};
 use crate::resolver::Resolver;
-use crate::spec::{JobKind, JobSpec, Partial, Ring};
+use crate::spec::{JobKind, JobSpec, Partial, Unswept};
 use crate::undo::{HistoryOrder, UNDO_LIMIT, UndoHistory, UndoRecord};
 
 /// How many queued jobs a worker looks at for one that can start. Those behind them wait.
@@ -161,14 +165,15 @@ pub trait LanePolicy: Send + Sync + fmt::Debug {
 
 /// Renames, creates and links in [`LaneId::QUICK`], and so the undos of one step: of a rename,
 /// of a create, of links and of that undo. Joining the letters of names is as quick, but for one that
-/// looks through folders for them. A copy made for an app to open
-/// ([`TransferSpec::to_open`](crate::TransferSpec::to_open)) in [`LaneId::OPENING`], and making files of
+/// looks through folders for them, and so are giving names and making folders, up to a hundred. A copy
+/// made for an app to open ([`TransferSpec::to_open`](crate::TransferSpec::to_open)) in [`LaneId::OPENING`], and making files of
 /// another kind in [`LaneId::CONVERTING`]. Everything else, the other undos and the jobs on the trash included, in [`LaneId::MAIN`]; and so is
 /// whatever changes an archive, which takes as long as a copy of it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DefaultLanes;
 
-/// The most names a job gives in the lane of the quick ones: on a server each takes its time.
+/// The most names a job gives, and the most folders it makes, in the lane of the quick ones: on a
+/// server each takes its time.
 const QUICK_NAMES: usize = 100;
 
 impl LanePolicy for DefaultLanes {
@@ -176,7 +181,13 @@ impl LanePolicy for DefaultLanes {
         match spec {
             JobSpec::ComposeNames { items, .. } if items.len() > QUICK_NAMES => LaneId::MAIN,
             JobSpec::RenameMany { items, .. } if items.len() > QUICK_NAMES => LaneId::MAIN,
+            JobSpec::MakeFolders { names, .. } if names.len() > QUICK_NAMES => LaneId::MAIN,
             JobSpec::Undo(UndoRecord::RenamedMany { items }) if items.len() > QUICK_NAMES => {
+                LaneId::MAIN
+            }
+            JobSpec::Undo(UndoRecord::FoldersMade { at } | UndoRecord::FoldersRemoved { at })
+                if at.len() > QUICK_NAMES =>
+            {
                 LaneId::MAIN
             }
             JobSpec::Rename { from: path, .. }
@@ -188,6 +199,7 @@ impl LanePolicy for DefaultLanes {
             ) if path.holder().is_some() => LaneId::MAIN,
             JobSpec::Rename { .. }
             | JobSpec::Create { .. }
+            | JobSpec::MakeFolders { .. }
             | JobSpec::MakeLink { .. }
             | JobSpec::ComposeNames { inside: false, .. }
             | JobSpec::RenameMany { .. }
@@ -197,7 +209,9 @@ impl LanePolicy for DefaultLanes {
                 | UndoRecord::Created { .. }
                 | UndoRecord::Removed { .. }
                 | UndoRecord::LinksMade { .. }
-                | UndoRecord::LinksRemoved { .. },
+                | UndoRecord::LinksRemoved { .. }
+                | UndoRecord::FoldersMade { .. }
+                | UndoRecord::FoldersRemoved { .. },
             ) => LaneId::QUICK,
             JobSpec::Transfer(spec) if spec.to_open => LaneId::OPENING,
             JobSpec::Convert(_) => LaneId::CONVERTING,
@@ -237,6 +251,8 @@ pub struct EngineConfig {
     pub large_files: LargeFiles,
     /// Who makes files of another kind; without one, a job that is to make some fails.
     pub converter: Option<Arc<dyn Converter>>,
+    /// How long a job waits before it looks again for a drive or a server that is not there.
+    pub patience: Patience,
 }
 
 impl EngineConfig {
@@ -252,6 +268,7 @@ impl EngineConfig {
             checkpoints: Checkpoints::default(),
             large_files: LargeFiles::default(),
             converter: None,
+            patience: Patience::default(),
         }
     }
 
@@ -281,6 +298,7 @@ impl fmt::Debug for EngineConfig {
             .field("checkpoints", &self.checkpoints)
             .field("large_files", &self.large_files)
             .field("converter", &self.converter)
+            .field("patience", &self.patience)
             .finish_non_exhaustive()
     }
 }
@@ -390,8 +408,11 @@ impl JobEngine {
             checkpoints,
             large_files,
             converter,
+            patience,
         } = config;
         let (subscriber, events) = mpsc::channel();
+        let mut state = State::new(subscriber);
+        state.patience = patience;
         let shared = Arc::new(Shared {
             vfs,
             resolver,
@@ -400,7 +421,7 @@ impl JobEngine {
             checkpoints,
             large_files,
             converter,
-            state: Mutex::new(State::new(subscriber)),
+            state: Mutex::new(state),
             job_ready: Condvar::new(),
         });
         if let Some(dir) = journal_dir {
@@ -638,12 +659,8 @@ impl JobEngine {
         if let Some(index) = state.queued_index(id) {
             let job = state.queue.remove(index);
             state.announce_queue();
-            state.end_unrun(&job, true);
-            let left = Remains {
-                partials: job.spec.left(),
-                rings: job.spec.rings_left(),
-                ..Remains::default()
-            };
+            let left = Remains::of_runs_before(&job.spec);
+            state.end_unrun(&job, Some(&left));
             self.shared.remove_left(&mut state, id, left);
             self.shared.job_ready.notify_all();
             return true;
@@ -689,13 +706,8 @@ impl JobEngine {
         let Some(job) = state.take_recovered(id) else {
             return false;
         };
-        let left = Remains {
-            rings: job.all_rings(),
-            rooms: has_rooms(&job.spec),
-            partials: job.partials,
-            unswept: job.unswept,
-        };
-        state.note_over(id, None, left.stay());
+        let left = Remains::of_recovered(&job, &job.unswept);
+        state.note_over(id, None, left.are_noted());
         self.shared.remove_left(&mut state, id, left);
         true
     }
@@ -717,20 +729,42 @@ impl JobEngine {
         // A transfer sees to that itself.
         let left = match &job.spec {
             JobSpec::Transfer(_) => Remains::default(),
-            spec => Remains {
-                rooms: has_rooms(spec),
-                unswept: job.unswept.clone(),
-                ..Remains::default()
-            },
+            spec => {
+                let mut left = Remains {
+                    rooms: has_rooms(spec),
+                    ..Remains::default()
+                };
+                left.add(id, job.unswept.clone());
+                left
+            }
         };
         let new = self.submit(job.rest());
         let mut state = self.shared.lock();
         // Only once the journal has the new job: a crash in between leaves both, and not none.
         if !state.shut_down {
-            state.note_over(id, None, left.stay());
+            state.note_over(id, None, left.are_noted());
             self.shared.remove_left(&mut state, id, left);
         }
         Some(new)
+    }
+
+    /// Clears away, on a thread of its own, what jobs of earlier starts and of this one left in `root` and
+    /// below and could not be cleared away yet: a server was not connected, or a drive was not there. Whoever
+    /// connects to a server calls this with its root. It does not wait, and it connects to nothing: on a
+    /// server that is not connected everything stays as it is.
+    ///
+    /// Of a job that is still in [`recovered`](Self::recovered) the large files stay, for it may go on with
+    /// them. They go once it is dismissed.
+    pub fn sweep(&self, root: &VPath) {
+        let mut state = self.shared.lock();
+        if state.shut_down {
+            return;
+        }
+        // What the recovery finds is swept once it is known.
+        if let Some(early) = &mut state.swept_early {
+            early.push(root.clone());
+        }
+        self.shared.sweep(&mut state, root);
     }
 
     /// Ends the engine, when the app ends: every queued job ends as [`Outcome::Cancelled`],
@@ -769,7 +803,7 @@ impl JobEngine {
                 state.announce_queue();
             }
             for job in &queued {
-                state.end_unrun(job, false);
+                state.end_unrun(job, None);
             }
             let running: Vec<JobId> = state.running.iter().map(|job| job.id).collect();
             for id in running {
@@ -784,6 +818,8 @@ impl JobEngine {
             workers.all(JoinHandle::is_finished)
         };
         self.shared.wait_until(started, timeout, workers_ended);
+        // A server that says nothing is not waited for any longer.
+        self.shared.lock().clearing.cancel();
         // The journal is to have what the removals say in the end.
         let removals_ended = self.shared.wait_until(Instant::now(), grace, |state| {
             state.removals.iter().all(JoinHandle::is_finished)
@@ -817,6 +853,7 @@ fn start_journal(shared: &Arc<Shared>, dir: PathBuf) {
     // The recovery reads the journal the thread then writes, by the same full path.
     let dir = journal::absolute_dir(dir);
     let (found, recovery) = mpsc::channel();
+    shared.lock().swept_early = Some(Vec::new());
     let recovery_thread = {
         let shared = Arc::clone(shared);
         spawn_thread("rf-jobs-recovery".to_owned(), move || {
@@ -827,7 +864,9 @@ fn start_journal(shared: &Arc<Shared>, dir: PathBuf) {
         Ok(thread) => thread,
         Err(error) => {
             shared.journal_error(format!("the recovery thread could not be started: {error}"));
-            shared.lock().broadcast(&JobEvent::Recovered {
+            let mut state = shared.lock();
+            state.swept_early = None;
+            state.broadcast(&JobEvent::Recovered {
                 jobs: Vec::new(),
                 temp_files_removed: 0,
             });
@@ -873,15 +912,18 @@ fn cancelled_report(id: JobId, spec: &JobSpec) -> Arc<JobReport> {
 /// changed nothing (no item done, nothing made), and an item failed for something that can go
 /// away. The trash refused it (a window may delete it for good instead, once the user says
 /// so), the place it goes back to is taken, or the system refused the change for now: rights,
-/// a busy file, a read-only or full disk, one too slow to answer. An item that is gone, or one
-/// that the undo leaves where it is by its own rules (it changed after the job), is no such
-/// failure: an undo that met only those is over, and its record stays off both lists.
+/// a busy file, a read-only or full disk, one too slow to answer, a server that was not to be
+/// had. An item that is gone, or one that the undo leaves where it is by its own rules (it
+/// changed after the job), is no such failure: an undo that met only those is over, and its
+/// record stays off both lists.
 fn worth_retrying(report: &JobReport) -> bool {
     let changed_nothing =
         report.done.files == 0 && report.done.dirs == 0 && report.outputs.is_empty();
     changed_nothing
         && report.failures.iter().any(|failure| match &failure.reason {
-            Some(reason) => *reason == FailureReason::TrashRefused,
+            Some(FailureReason::TrashRefused) => true,
+            Some(FailureReason::Server(problem)) => may_pass(*problem),
+            Some(_) => false,
             None => matches!(
                 failure.kind,
                 ErrorKind::AlreadyExists
@@ -894,6 +936,12 @@ fn worth_retrying(report: &JobReport) -> bool {
                     | ErrorKind::Interrupted
             ),
         })
+}
+
+/// Whether the `problem` a server had may be gone another time, or the user can see to it: a login, say, or
+/// who the server is.
+fn may_pass(problem: RemoteProblem) -> bool {
+    !matches!(problem, RemoteProblem::TooOld | RemoteProblem::Odd)
 }
 
 /// What the engine and its threads share.
@@ -1025,6 +1073,7 @@ impl Shared {
             spec,
             control,
             journal,
+            patience,
             origin,
         } = job;
         let journaled = spec.journaled();
@@ -1039,6 +1088,7 @@ impl Shared {
             .control(control)
             .large_files(self.large_files)
             .converter(self.converter.as_deref())
+            .patience(patience)
             .on_event(&on_event);
         let env = if journaled {
             env.journal(&journal).checkpoints(self.checkpoints)
@@ -1047,28 +1097,33 @@ impl Shared {
         };
         let report = execute(id, &spec, &env);
         let mut state = self.lock();
-        let cut_off = report.outcome == Outcome::Cancelled
-            && state
-                .running_mut(id)
-                .is_some_and(|job| job.cancelled == Some(CancelledBy::Shutdown));
+        let running = state.running_mut(id);
+        let (cancelled, unswept) = running.map_or((None, None), |job| {
+            (job.cancelled, mem::take(&mut job.unswept))
+        });
+        let cut_off =
+            report.outcome == Outcome::Cancelled && cancelled == Some(CancelledBy::Shutdown);
         // One with an item that stays aside is found again at the next start, which sees to it.
         let left_aside = report
             .failures
             .iter()
             .any(|failure| failure.reason == Some(FailureReason::LeftAside));
         if journaled && !cut_off && !left_aside {
-            let left = Remains {
-                // A cancel may have come before it saw to what the runs before it left aside.
-                rings: if report.outcome == Outcome::Cancelled {
-                    spec.rings_left()
-                } else {
-                    Vec::new()
-                },
-                unswept: left_behind(&report),
-                rooms: has_rooms(&spec),
-                ..Remains::default()
+            let mut left = Remains {
+                // The job itself has seen to them, or told of them.
+                partials: Vec::new(),
+                ..Remains::of_runs_before(&spec)
             };
-            state.note_over(id, Some(report.outcome), left.stay());
+            // Only a cancel may have come before it saw to what the runs before it left.
+            if report.outcome != Outcome::Cancelled {
+                left.rings.clear();
+            }
+            // Once it has looked for their temporary files, what it says of them counts.
+            if let Some(unswept) = unswept {
+                left.unswept = unswept;
+            }
+            left.add_left_behind(&report);
+            state.note_over(id, Some(report.outcome), left.are_noted());
             self.remove_left(&mut state, id, left);
         }
         state.running.retain(|job| job.id != id);
@@ -1103,6 +1158,11 @@ impl Shared {
                 state.broadcast(&JobEvent::Progress { id, progress });
             }
             ExecEvent::Waiting(waiting) => state.update(id, |job| job.waiting = waiting),
+            ExecEvent::Unswept(unswept) => {
+                if let Some(job) = state.running_mut(id) {
+                    job.unswept = Some(unswept);
+                }
+            }
             ExecEvent::Away(missing) => {
                 let begins = missing.is_some();
                 state.update(id, |job| job.away = missing);
@@ -1118,7 +1178,7 @@ impl Shared {
     /// Ends the recovery with what the journal thread `found`: reports a journal that could
     /// not be read or compacted, removes the temporary files of the jobs found, lists them and
     /// announces them. `None` when the journal thread ended without an answer.
-    fn finish_recovery(&self, found: Option<rf_core::Result<Recovered>>) {
+    fn finish_recovery(self: &Arc<Self>, found: Option<rf_core::Result<Recovered>>) {
         let (mut jobs, let_go) = match found {
             Some(Ok(found)) => {
                 if let Some(error) = found.compaction {
@@ -1135,6 +1195,7 @@ impl Shared {
                 (Vec::new(), Vec::new())
             }
         };
+        let _working = working(&self.clearing());
         let mut temp_files_removed = 0;
         for job in &mut jobs {
             let rooms = has_rooms(&job.spec);
@@ -1148,19 +1209,16 @@ impl Shared {
             jobs.into_iter().partition(IncompleteJob::has_done_all);
         let mut state = self.lock();
         for job in over {
-            state.note_over(job.id, None, !job.unswept.is_empty());
+            let left = Remains::of_recovered(&job, &job.unswept);
+            state.note_over(job.id, None, left.are_noted());
+            self.remove_left(&mut state, job.id, left);
         }
         for job in let_go {
             let since = job.submitted.elapsed().unwrap_or_default();
             if since > GIVEN_UP_AFTER {
                 state.note_over(job.id, None, false);
             } else {
-                let left = Remains {
-                    rings: job.all_rings(),
-                    rooms: has_rooms(&job.spec),
-                    partials: job.partials,
-                    unswept: job.temp_dirs,
-                };
+                let left = Remains::of_recovered(&job, &job.temp_dirs);
                 self.remove_left(&mut state, job.id, left);
             }
         }
@@ -1169,29 +1227,105 @@ impl Shared {
             jobs,
             temp_files_removed,
         });
+        for root in state.swept_early.take().unwrap_or_default() {
+            self.sweep(&mut state, &root);
+        }
     }
 
     /// Clears away what is `left` of the job `id`, which is not to run again, on a thread of its own, which
     /// the shutdown waits for. A job that the journal keeps for that ([`Record::LetGo`]) is over once
-    /// nothing stays. When the system starts no thread, all of it does.
-    fn remove_left(&self, state: &mut State, id: JobId, left: Remains) {
-        if left.partials.is_empty() && !left.stay() {
+    /// nothing stays. What stays is held for a [`sweep`](Self::sweep).
+    fn remove_left(self: &Arc<Self>, state: &mut State, id: JobId, left: Remains) {
+        if left.is_nothing() {
             return;
         }
-        let vfs = self.vfs.clone();
-        let journal = state.journal.clone();
-        let removal = spawn_thread("rf-jobs-removal".to_owned(), move || {
-            remove_left(&vfs, &left.partials);
-            let folders = &left.unswept;
-            let (_, unswept) = journal::remove_orphans(&vfs, id, folders, &[], left.rooms);
-            if let_go(&vfs, &left.rings) && unswept.is_empty() && left.stay() {
-                journal.append(Record::Finished {
-                    job: id,
-                    outcome: None,
-                });
+        state.held.push(Held::new(id, left));
+        self.clear(state, id);
+    }
+
+    /// Has a thread clear away what is held of the job `id`. One that is at it goes over it once more: it
+    /// may have been where nothing was to be had a moment ago. When the system starts no thread, all of it
+    /// stays.
+    fn clear(self: &Arc<Self>, state: &mut State, id: JobId) {
+        let Some(at) = state.held.iter().position(|held| held.job == id) else {
+            return;
+        };
+        if state.held[at].is_at_it {
+            state.held[at].again = true;
+            return;
+        }
+        let (shared, left) = (Arc::clone(self), state.held[at].left.clone());
+        let has_begun = state.remove_with(move || shared.clear_away(id, left));
+        state.held[at].is_at_it = has_begun;
+    }
+
+    /// What ends the clearing away of what is on a server.
+    fn clearing(&self) -> CancelToken {
+        self.lock().clearing.clone()
+    }
+
+    /// Clears away what is `left` of the job `id`, and holds what stays.
+    fn clear_away(&self, id: JobId, mut left: Remains) {
+        let _working = working(&self.clearing());
+        loop {
+            left = left.cleared(&self.vfs);
+            let mut state = self.lock();
+            let Some(at) = state.held.iter().position(|held| held.job == id) else {
+                return;
+            };
+            if left.is_nothing() {
+                if state.held.remove(at).is_noted {
+                    state.note_over(id, None, false);
+                }
+                return;
+            }
+            let held = &mut state.held[at];
+            if !mem::take(&mut held.again) {
+                held.left = left;
+                held.is_at_it = false;
+                return;
+            }
+        }
+    }
+
+    /// Clears away what is held in `root` and below, and the temporary files there of the recovered jobs,
+    /// but for the large ones they can go on with. An item such a job left aside waits for what becomes of
+    /// the job: two that give it a name at a time would be in each other's way.
+    fn sweep(self: &Arc<Self>, state: &mut State, root: &VPath) {
+        let held = state.held.iter();
+        let held = held.filter(|held| held.left.are_below(root));
+        for id in held.map(|held| held.job).collect::<Vec<_>>() {
+            self.clear(state, id);
+        }
+        let jobs = state.recovered.iter();
+        let jobs = jobs.filter(|job| job.unswept.iter().any(|dir| dir.starts_with(root)));
+        let swept = jobs.map(|job| Swept {
+            job: job.id,
+            folders: job.unswept.clone(),
+            partials: job.partials.clone(),
+            rooms: has_rooms(&job.spec),
+        });
+        let swept: Vec<_> = swept.collect();
+        if swept.is_empty() {
+            return;
+        }
+        let shared = Arc::clone(self);
+        state.remove_with(move || {
+            let _working = working(&shared.clearing());
+            for of in swept {
+                shared.sweep_recovered(&of);
             }
         });
-        state.removals.extend(removal);
+    }
+
+    fn sweep_recovered(&self, of: &Swept) {
+        let (job, folders) = (of.job, &of.folders);
+        let (_, stay) = journal::remove_orphans(&self.vfs, job, folders, &of.partials, of.rooms);
+        let mut state = self.lock();
+        if let Some(job) = state.recovered.iter_mut().find(|known| known.id == job) {
+            job.unswept
+                .retain(|dir| stay.contains(dir) || !folders.contains(dir));
+        }
     }
 
     fn journal_error(&self, message: String) {
@@ -1219,6 +1353,15 @@ impl Shared {
     }
 }
 
+/// A recovered job whose temporary files are looked for once more.
+struct Swept {
+    job: JobId,
+    folders: Vec<VPath>,
+    /// The large files that stay.
+    partials: Vec<Partial>,
+    rooms: bool,
+}
+
 /// A job a worker has taken up, with what it runs with.
 struct Taken {
     id: JobId,
@@ -1226,6 +1369,7 @@ struct Taken {
     /// The worker's handle to the job's control; the state keeps the other.
     control: Control,
     journal: JournalHandle,
+    patience: Patience,
     origin: Origin,
 }
 
@@ -1264,8 +1408,16 @@ struct State {
     scheduling: Scheduling,
     /// The journal thread and the recovery thread, with a journal.
     journal_threads: Vec<JoinHandle<()>>,
-    /// The threads that remove what recovered jobs left.
+    /// What jobs that are over left and is not cleared away yet.
+    held: Vec<Held>,
+    /// While the recovery is under way, the roots that were to be swept meanwhile.
+    swept_early: Option<Vec<VPath>>,
+    /// The threads that remove what jobs left.
     removals: Vec<JoinHandle<()>>,
+    /// Cancelled when the app ends: what clears away then waits for no server.
+    clearing: CancelToken,
+    /// How long the jobs wait before they look again for what is not there.
+    patience: Patience,
     shut_down: bool,
 }
 
@@ -1282,7 +1434,11 @@ impl State {
             workers: BTreeMap::new(),
             scheduling: Scheduling::default(),
             journal_threads: Vec::new(),
+            held: Vec::new(),
+            swept_early: None,
             removals: Vec::new(),
+            clearing: CancelToken::new(),
+            patience: Patience::default(),
             shut_down: false,
         }
     }
@@ -1292,6 +1448,16 @@ impl State {
     fn broadcast(&mut self, event: &JobEvent) {
         self.subscribers
             .retain(|subscriber| subscriber.send(event.clone()).is_ok());
+    }
+
+    /// Starts a thread that clears something away with `remove`, which the shutdown waits for. `false` when
+    /// the system starts none.
+    fn remove_with(&mut self, remove: impl FnOnce() + Send + 'static) -> bool {
+        self.removals.retain(|removal| !removal.is_finished());
+        let removal = spawn_thread("rf-jobs-removal".to_owned(), remove);
+        let has_begun = removal.is_ok();
+        self.removals.extend(removal);
+        has_begun
     }
 
     fn announce_queue(&mut self) {
@@ -1414,6 +1580,7 @@ impl State {
             spec,
             control,
             journal: self.journal.clone(),
+            patience: self.patience,
             origin,
         }
     }
@@ -1479,14 +1646,13 @@ impl State {
     }
 
     /// Ends `job`, taken out of the queue before it ran, as cancelled; an undo or redo gives its
-    /// record back (see [`unrun`](Self::unrun)). With `for_good` (the user's cancel), the
-    /// journal notes the end; without (the app's end), it does not, and the next start
-    /// recovers the job.
-    fn end_unrun(&mut self, job: &QueuedJob, for_good: bool) {
+    /// record back (see [`unrun`](Self::unrun)). With what is `left` of the runs before it (the
+    /// user's cancel), the journal notes the end; without (the app's end), it does not, and the
+    /// next start recovers the job.
+    fn end_unrun(&mut self, job: &QueuedJob, left: Option<&Remains>) {
         self.unrun(job.origin, &job.spec);
-        if for_good && job.spec.journaled() {
-            let aside = !job.spec.rings_left().is_empty();
-            self.note_over(job.id, Some(Outcome::Cancelled), aside);
+        if let Some(left) = left.filter(|_| job.spec.journaled()) {
+            self.note_over(job.id, Some(Outcome::Cancelled), left.are_noted());
         }
         let report = cancelled_report(job.id, &job.spec);
         self.broadcast(&JobEvent::Finished { id: job.id, report });
@@ -1552,11 +1718,10 @@ impl State {
         Some(self.recovered.remove(index))
     }
 
-    /// Notes in the journal that the recovered job `id` was dismissed: it is not found again.
-    /// Notes that the job `id` is not to run again: it is over with `outcome`, or, with items of it that may
-    /// be `aside`, as soon as those have names of their own ([`Shared::remove_left`]).
-    fn note_over(&mut self, id: JobId, outcome: Option<Outcome>, aside: bool) {
-        self.journal.append(if aside {
+    /// Notes in the journal that the job `id` is not to run again: it is over with `outcome`, or, with
+    /// something of it `left`, as soon as that is cleared away ([`Shared::remove_left`]).
+    fn note_over(&mut self, id: JobId, outcome: Option<Outcome>, left: bool) {
+        self.journal.append(if left {
             Record::LetGo { job: id }
         } else {
             Record::Finished { job: id, outcome }
@@ -1571,41 +1736,6 @@ fn beside(lane: LaneId) -> Option<LaneId> {
         LaneId::MAIN => Some(LaneId::CONVERTING),
         LaneId::CONVERTING => Some(LaneId::MAIN),
         _ => None,
-    }
-}
-
-/// Whether the job of `spec` works in folders of its own.
-fn has_rooms(spec: &JobSpec) -> bool {
-    matches!(spec, JobSpec::Convert(_))
-}
-
-/// The folders in which the job of `report` left a file or a folder of its own.
-fn left_behind(report: &JobReport) -> Vec<VPath> {
-    let warnings = report.warnings.iter();
-    let behind = warnings.filter(|warning| warning.reason == Some(FailureReason::TempLeftBehind));
-    let folders: HashSet<_> = behind
-        .filter_map(|warning| warning.target.as_ref()?.parent())
-        .collect();
-    folders.into_iter().collect()
-}
-
-/// What a job that is not to run again may have left on the disks.
-#[derive(Debug, Default)]
-struct Remains {
-    /// Large files it was in the middle of.
-    partials: Vec<Partial>,
-    /// The rings whose first items may be aside.
-    rings: Vec<Ring>,
-    /// The folders in which there may be something under a temporary name of it.
-    unswept: Vec<VPath>,
-    /// Whether that may be a folder of its own ([`has_rooms`]).
-    rooms: bool,
-}
-
-impl Remains {
-    /// Whether the journal keeps the job until it is cleared away ([`Record::LetGo`]).
-    fn stay(&self) -> bool {
-        !self.rings.is_empty() || !self.unswept.is_empty()
     }
 }
 
@@ -1662,6 +1792,8 @@ struct RunningJob {
     waiting: bool,
     /// The drives the job waits for, which went away.
     away: Option<Missing>,
+    /// What it has not cleared away of the runs before it, once it has looked.
+    unswept: Option<Vec<Unswept>>,
     /// Whether the job was paused and not resumed since. It shows once the job is not waiting
     /// for an answer, so a pause made while it planned or waited is kept.
     paused: bool,
@@ -1694,6 +1826,7 @@ impl RunningJob {
             phase: JobState::Planning,
             waiting: false,
             away: None,
+            unswept: None,
             paused: false,
             cancelled: None,
             progress: Progress::default(),
@@ -2277,5 +2410,82 @@ mod tests {
         let mut made = failed(ErrorKind::Unsupported, trash);
         made.outputs.push(v(&std::env::temp_dir().join("a")));
         assert!(!worth_retrying(&made));
+    }
+
+    #[test]
+    fn a_sweep_during_the_recovery_is_done_once_that_is_over() {
+        let (_t, dst, spec) = copy_fixture("a.bin", 10);
+        let name = temp_name(JobId(7), 0);
+        let temp = dst.join(&name);
+        std::fs::write(&temp, "half").unwrap();
+        // The recovery finds the file held.
+        let held = FaultyProvider::local(vec![Fault::FailDeleteOnce { name }]);
+        let (mut e, _events) = taken_up(JobId(8));
+        let shared = Arc::get_mut(&mut e.shared).unwrap();
+        shared.vfs.register(held);
+        shared.lock().swept_early = Some(Vec::new());
+        e.sweep(&v(&dst));
+        let found = IncompleteJob {
+            id: JobId(7),
+            spec,
+            submitted: SystemTime::now(),
+            started: true,
+            temp_dirs: vec![v(&dst)],
+            named: Vec::new(),
+            partials: Vec::new(),
+            places: Vec::new(),
+            given: Vec::new(),
+            rings: Vec::new(),
+            gone: Vec::new(),
+            unswept: Vec::new(),
+        };
+        e.shared.finish_recovery(Some(Ok(Recovered {
+            jobs: vec![found],
+            let_go: Vec::new(),
+            compaction: None,
+        })));
+        let removals = mem::take(&mut e.shared.lock().removals);
+        assert_eq!(removals.len(), 1);
+        for removal in removals {
+            removal.join().unwrap();
+        }
+        assert!(!temp.exists());
+        // The job is there to go on, and knows that nothing of it is in the way.
+        let recovered = e.recovered();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].unswept, []);
+        assert!(e.shared.lock().swept_early.is_none());
+    }
+
+    #[test]
+    fn an_undo_that_did_not_reach_its_server_is_retried() {
+        let spec = JobSpec::Undo(UndoRecord::Renamed {
+            from: v(&std::env::temp_dir().join("a")),
+            to: v(&std::env::temp_dir().join("b")),
+        });
+        let failed = |problem: RemoteProblem| {
+            let mut report = JobReport::new(JobId(1), &spec);
+            report.outcome = Outcome::CompletedWithErrors;
+            report.failures.push(ItemFailure {
+                source: None,
+                target: None,
+                stage: Stage::Undo,
+                kind: problem.kind(),
+                message: String::new(),
+                reason: Some(FailureReason::Server(problem)),
+            });
+            report
+        };
+        for problem in [
+            RemoteProblem::Lost,
+            RemoteProblem::Slow,
+            RemoteProblem::NoHost,
+            RemoteProblem::LoginNeeded,
+            RemoteProblem::NotTrusted,
+            RemoteProblem::Refused,
+        ] {
+            assert!(worth_retrying(&failed(problem)), "{problem:?}");
+        }
+        assert!(!worth_retrying(&failed(RemoteProblem::TooOld)));
     }
 }

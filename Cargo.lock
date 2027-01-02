@@ -7254,6 +7254,7 @@ dependencies = [
  "proptest",
  "rf-core",
  "rf-platform",
+ "rf-remote",
  "rf-sync",
  "rf-vfs",
  "serde",

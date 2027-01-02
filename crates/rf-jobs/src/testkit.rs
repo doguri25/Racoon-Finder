@@ -14,9 +14,9 @@ use std::time::{Duration, Instant, SystemTime};
 use rf_core::{Entry, Error, Result, Scheme, VPath, VolumeId};
 use rf_vfs::{
     CancelToken, Capabilities, DataRanges, DeleteMode, Deleted, DiskId, DiskSpace, LinkTarget,
-    LocalProvider, MakeMode, MakeStream, Medium, MetadataPatch, Mount, Password, Presence,
-    Provider, ReadStream, RenameMode, Shortcut, TrashItem, Vfs, WatchHandle, WatchSink, WriteMode,
-    WriteStream,
+    LocalProvider, MakeMode, MakeStream, Medium, MetadataPatch, Mount, NameFolding, Password,
+    Presence, Provider, ReadStream, RenameMode, Shortcut, TrashItem, Vfs, WatchHandle, WatchSink,
+    WriteMode, WriteStream, fold_name,
 };
 
 use crate::conflict::{Conflict, ConflictAnswer};
@@ -405,6 +405,9 @@ pub enum Fault {
     ReadOnly { under: VPath },
     /// `fs_name` gives this name.
     FsName(String),
+    /// Two names that differ in case or form alone are one, as on the disk of a Mac, for `stat`,
+    /// `create_dir` and `remove_dir`, whatever the disk does that the test runs on.
+    FoldsNames,
     /// `changed` gives nothing, as on a disk that keeps no such time.
     NoChangeTimes,
     /// `space` gives this space.
@@ -981,6 +984,29 @@ impl FaultyProvider {
         entry
     }
 
+    /// `path` as the disk spells it, when it takes that name for another under [`Fault::FoldsNames`].
+    fn spelled(&self, path: &VPath) -> Result<VPath> {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return Ok(path.clone());
+        };
+        if !self.faults.contains(&Fault::FoldsNames) {
+            return Ok(path.clone());
+        }
+        let key = |name: &OsStr| fold_name(name, NameFolding::CaseAndForm);
+        let mut there = None;
+        self.inner
+            .list(&folder, &CancelToken::new(), &mut |batch| {
+                let found = batch
+                    .into_iter()
+                    .find(|entry| key(&entry.name) == key(name));
+                there = there.take().or(found);
+            })?;
+        match there {
+            Some(entry) => Ok(folder.join(&entry.name)?),
+            None => Ok(path.clone()),
+        }
+    }
+
     /// Waits at a [`Fault::HoldAt`] of `path` until [`FaultyProvider::release`].
     fn hold_at(&self, path: &VPath) {
         self.hold_if(|fault| matches!(fault, Fault::HoldAt { path: at } if at == path));
@@ -1160,7 +1186,8 @@ impl Provider for FaultyProvider {
             let error = io::Error::from(io::ErrorKind::PermissionDenied);
             Err(Error::io("stat", path.clone(), error))
         } else {
-            self.inner.stat(path).map(|e| self.identity_of(path, e))
+            let spelled = self.spelled(path)?;
+            self.inner.stat(&spelled).map(|e| self.identity_of(path, e))
         };
         self.hold_again_at(path);
         found
@@ -1178,7 +1205,7 @@ impl Provider for FaultyProvider {
             return Err(Error::io("create_dir", path.clone(), error));
         }
         let _changing = self.change();
-        self.inner.create_dir(path)
+        self.inner.create_dir(&self.spelled(path)?)
     }
 
     fn create_file(&self, path: &VPath) -> Result<()> {
@@ -1612,7 +1639,7 @@ impl Provider for FaultyProvider {
             return Err(Error::io("remove_dir", path.clone(), error));
         }
         let changing = self.change();
-        self.inner.remove_dir(path)?;
+        self.inner.remove_dir(&self.spelled(path)?)?;
         drop(changing);
         self.counters().did.push(Did::RemovedDir(path.clone()));
         Ok(())

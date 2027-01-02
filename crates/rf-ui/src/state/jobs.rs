@@ -1116,11 +1116,12 @@ impl AppState {
         }
         if report.outcome == Outcome::Completed
             && matches!(work, JobWork::Create | JobWork::Rename)
+            && !makes_folders(&report.spec)
             && let (Some(side), Some(output)) = (origin, report.outputs.first())
         {
             effects.extend(self.select_outputs(side, slice::from_ref(output), marks.as_deref()));
         }
-        effects.extend(self.select_made_links(work, origin, &report, marks.as_deref()));
+        effects.extend(self.select_made(work, origin, &report, marks.as_deref()));
         effects.extend(self.select_unpacked(work, origin, &report, marks.as_deref()));
         effects.extend(self.select_renamed(origin, &report, marks.as_deref()));
         let asked_again = self.walk_on(walk.as_ref(), &report, &mut effects);
@@ -1243,6 +1244,8 @@ impl AppState {
             text
         } else if report.outcome == Outcome::Aborted {
             words::job_stopped(work, failures.len(), not_reached(report))
+        } else if kept_folders(failures, report) {
+            words::folders_kept(failures.len())
         } else {
             words::items_failed(failures.len())
         };
@@ -1352,6 +1355,11 @@ impl AppState {
                 let undo = report.undo.clone().map(ToastAction::Undo);
                 (words::renamed(names), undo)
             }
+            (Outcome::Completed, JobWork::Create) if makes_folders(&report.spec) => {
+                let count = top_level_count(&report.spec);
+                let text = words::items_done(work, count, report.done.dirs, report.skipped);
+                (text, report.undo.clone().map(ToastAction::Undo))
+            }
             (Outcome::Completed, JobWork::Sync) => {
                 let undo = report.undo.clone().map(ToastAction::Undo);
                 (words::outcome(Outcome::Completed, work), undo)
@@ -1450,9 +1458,9 @@ impl AppState {
         }
     }
 
-    /// What a link job made is selected in the pane it was asked in, so that the new links are
-    /// what the next key acts on (OPS-08); see [`AppState::select_outputs`].
-    fn select_made_links(
+    /// What a job made of links or of many folders is selected in the pane it was asked in, so that they
+    /// are what the next key acts on (OPS-08, EDU-02); see [`AppState::select_outputs`].
+    fn select_made(
         &mut self,
         work: JobWork,
         origin: Option<usize>,
@@ -1461,7 +1469,7 @@ impl AppState {
     ) -> Vec<Effect> {
         match origin {
             Some(side)
-                if work == JobWork::Link
+                if (work == JobWork::Link || makes_folders(&report.spec))
                     && matches!(
                         report.outcome,
                         Outcome::Completed | Outcome::CompletedWithErrors
@@ -1750,8 +1758,8 @@ pub(super) fn submit(spec: JobSpec, origin: Option<usize>) -> Effect {
 
 /// What 다시 시도 of the window of the failed items of `report` submits (XFER-09): for a copy or
 /// a move, the transfer of the failed items alone, with the mode, the targets and the policies
-/// of the job they come from; for a send to the trash and a delete for good, the paths that
-/// failed, with the method and the error policy of the job, but not what the trash refused
+/// of the job they come from; for folders of a list of names, the names that gave none; for a send
+/// to the trash and a delete for good, the paths that failed, with the method and the error policy of the job, but not what the trash refused
 /// (offered for a delete for good of its own); for a restore from the trash and a delete from
 /// it (an emptying is one, of the items its question counted), the items that failed, as the
 /// trash's list showed them (`rf_jobs::retry_spec`; a delete for good asks again before it
@@ -1770,6 +1778,7 @@ pub(super) fn retry_of(report: &JobReport) -> Option<Retry> {
         JobSpec::Transfer(_)
             | JobSpec::Delete(_)
             | JobSpec::RenameMany { .. }
+            | JobSpec::MakeFolders { .. }
             | JobSpec::Sync(_)
             | JobSpec::Dedupe(_)
             | JobSpec::RestoreFromTrash { .. }
@@ -1878,6 +1887,7 @@ pub(super) fn top_level_count(spec: &JobSpec) -> usize {
         JobSpec::Delete(delete) => delete.paths.len(),
         JobSpec::DeleteCopies(delete) => delete.copies.len(),
         JobSpec::MakeLink { links } => links.len(),
+        JobSpec::MakeFolders { names, .. } => names.len(),
         JobSpec::Pack(pack) => pack.sources.len(),
         JobSpec::Convert(convert) => convert.sources.len(),
         JobSpec::ComposeNames { items, .. } => items.len(),
@@ -1918,10 +1928,25 @@ fn renames_many(spec: &JobSpec) -> bool {
     matches!(spec, JobSpec::RenameMany { .. })
 }
 
+/// Whether the job of `spec` makes folders of a list of names, which are told of as many items are.
+fn makes_folders(spec: &JobSpec) -> bool {
+    matches!(spec, JobSpec::MakeFolders { .. })
+}
+
+/// Whether the `failures` of the job of `report` are folders alone that its undo left where they are, since
+/// something is in them by now: that is as it should be.
+fn kept_folders(failures: &[&ItemFailure], report: &JobReport) -> bool {
+    let undoes = matches!(report.spec, JobSpec::Undo(UndoRecord::FoldersMade { .. }));
+    undoes
+        && failures
+            .iter()
+            .all(|failure| failure.kind == ErrorKind::DirectoryNotEmpty)
+}
+
 /// Whether the job of `spec`, which ended as `work`, made or renamed one item, which the window tells of in
 /// a line alone.
 pub(super) fn gives_one_name(work: JobWork, spec: &JobSpec) -> bool {
-    matches!(work, JobWork::Create | JobWork::Rename) && !renames_many(spec)
+    matches!(work, JobWork::Create | JobWork::Rename) && !renames_many(spec) && !makes_folders(spec)
 }
 
 /// The paths of the items the job that left `record` worked on.
@@ -1941,6 +1966,7 @@ fn record_paths(record: &UndoRecord) -> Vec<&VPath> {
         UndoRecord::LinksMade { at: links } | UndoRecord::LinksRemoved { links } => {
             links.iter().map(|(link, _, _)| link).collect()
         }
+        UndoRecord::FoldersMade { at } | UndoRecord::FoldersRemoved { at } => at.iter().collect(),
         UndoRecord::Synced { steps, .. } => steps.iter().flat_map(record_paths).collect(),
         // A record added after this was written.
         _ => Vec::new(),

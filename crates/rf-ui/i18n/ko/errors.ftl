@@ -30,6 +30,19 @@ error-part-missing = 나눠 담은 압축 파일의 한 조각이 없습니다
 error-out-of-memory = 메모리가 모자라거나, 필요한 메모리가 너무 커서 할 수 없습니다
 error-other = 알 수 없는 오류가 났습니다
 
+# 서버에 연결하거나 서버의 파일을 다루다가 난 오류 (words::server_problem).
+error-login-needed = 서버의 비밀번호가 필요합니다
+error-login-refused = 사용자 이름이나 비밀번호가 맞지 않습니다
+error-not-trusted = 서버를 확인하지 못해 연결하지 않았습니다
+error-no-host = 서버를 찾을 수 없으니 주소를 확인해 주세요
+error-not-that-service = 서버가 이 종류의 연결을 받지 않으니 종류와 포트를 확인해 주세요
+error-too-old = 서버의 암호화 방식이 너무 오래되어 연결할 수 없습니다
+error-bad-key-file = 키 파일을 읽을 수 없거나 키의 암호가 맞지 않습니다
+error-server-lost = 서버와 연결이 끊겼습니다
+error-server-slow = 서버가 제때 답하지 않아 중단했습니다
+error-name-refused = 서버가 받지 않았으니 이름이나 권한을 확인해 주세요
+error-server-odd = 서버의 답을 알아볼 수 없습니다
+
 # $reason: 위의 오류 하나.
 error-cannot-open = 열 수 없습니다: { $reason }
 error-cannot-transfer = 복사하거나 옮길 수 없습니다: { $reason }

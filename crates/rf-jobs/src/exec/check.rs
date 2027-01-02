@@ -25,11 +25,13 @@ pub(super) struct Sum {
 }
 
 /// Hashes content as it goes by.
+#[derive(Clone)]
 pub(super) struct Tally {
     bytes: u64,
     hasher: Hasher,
 }
 
+#[derive(Clone)]
 enum Hasher {
     Xxh3(Box<xxhash_rust::xxh3::Xxh3>),
     Blake3(Box<blake3::Hasher>),

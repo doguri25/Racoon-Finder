@@ -102,7 +102,7 @@ impl JobSpec {
             JobSpec::Rename { from, to } => is_in(from) || is_in(to),
             JobSpec::ComposeNames { items, .. } => items.iter().any(is_in),
             JobSpec::RenameMany { items, .. } => items.iter().any(|item| is_in(&item.path)),
-            JobSpec::Create { parent, .. } => is_in(parent),
+            JobSpec::Create { parent, .. } | JobSpec::MakeFolders { parent, .. } => is_in(parent),
             JobSpec::MakeLink { links } => links.iter().any(|(_, at, _)| is_in(at)),
             JobSpec::Pack(pack) => pack.sources.iter().chain([&pack.target]).any(is_in),
             JobSpec::Convert(convert) => convert.sources.iter().any(is_in),
@@ -158,6 +158,10 @@ impl Claims {
                     .iter()
                     .flat_map(|item| [Some(of_disk(&item.path)), new(item)]);
                 paths.written.extend(ends.flatten());
+            }
+            JobSpec::MakeFolders { parent, names } => {
+                let made = names.iter().filter_map(|name| parent.join(name).ok());
+                paths.written.extend(made.map(|path| of_disk(&path)));
             }
             JobSpec::Pack(pack) => {
                 paths.read.extend(pack.sources.iter().map(of_disk));
@@ -623,6 +627,32 @@ mod tests {
             assert!(job.works_in(&path(folder)));
         }
         assert!(!job.works_in(&path("d")));
+    }
+
+    /// A job that makes folders is in the way of one that works on any of them, and of no other in the
+    /// folder they are in. What no folder can be called is none of them.
+    #[test]
+    fn a_job_that_makes_folders_claims_each_of_them() {
+        let job = JobSpec::MakeFolders {
+            parent: path("d"),
+            names: ["a", "../b", "c"].map(Into::into).to_vec(),
+        };
+        let (claims, paths) = Claims::of(&job);
+        assert_eq!(
+            (paths.read.len(), &*paths.written),
+            (0, &[path("d/a"), path("d/c")][..])
+        );
+        assert!(claims.items.is_some());
+        assert!(job.works_in(&path("d")) && !job.works_in(&path("e")));
+        let made = vec![path("d/a"), path("d/c")];
+        for record in [
+            UndoRecord::FoldersMade { at: made.clone() },
+            UndoRecord::FoldersRemoved { at: made.clone() },
+        ] {
+            let undo = JobSpec::Undo(record);
+            assert_eq!(Claims::of(&undo).1.written, made);
+            assert!(undo.works_in(&path("d")) && !undo.works_in(&path("e")));
+        }
     }
 
     #[test]

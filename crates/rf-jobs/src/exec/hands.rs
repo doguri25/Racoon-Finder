@@ -15,12 +15,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use rf_core::{Entry, Error, VPath};
-use rf_vfs::{Provider, WriteMode};
+use rf_vfs::{Provider, working};
 
 use super::check::{self, Sum, Tally, written_half};
 use super::desk::Desk;
 use super::file::{Dressed, Source, dress, open_failed, write_content};
-use super::partial::Begun;
+use super::partial::{Begun, is_maybe_made, open_new};
 use super::shortcuts::{OnServer, Shortcuts, copy_on_server};
 use super::{At, Failed};
 use crate::control::Control;
@@ -101,10 +101,11 @@ pub(super) fn write(desk: &mut dyn Desk, piece: &Piece, verify: Verify) -> Resul
     }
     // An item that is no regular file by now is refused by the open itself.
     let mut reader = piece.src.open_read(&piece.source).map_err(open_failed)?;
-    let writer = piece
-        .dst
-        .open_write(&piece.temp, WriteMode::CreateNew)
-        .at(Stage::Write)?;
+    let writer = open_new(&*piece.dst, &piece.temp, &mut *reader, &piece.source);
+    let writer = writer.inspect_err(|failed| {
+        let made = is_maybe_made(&*piece.dst, failed);
+        piece.made.store(made, Ordering::Release);
+    })?;
     piece.made.store(true, Ordering::Release);
     let begun = Begun {
         writer,
@@ -357,6 +358,7 @@ fn work(
     verify: Verify,
     tell: &Sender<Said>,
 ) {
+    let _working = working(&control.cancel_token());
     while let Some(Task { at, piece, written }) = queue.next() {
         let mut desk = Hand {
             at,

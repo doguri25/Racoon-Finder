@@ -6,6 +6,8 @@ toast-undo = 되돌리기
 toast-details = 자세히
 undo-order = 나중에 한 작업이 있어 먼저 그 작업을 되돌려야 합니다
 undo-busy = 되돌리기나 다시 실행이 진행 중입니다. 끝난 뒤에 다시 해 보세요
+# 한꺼번에 만든 폴더를 되돌렸을 때 그사이 무엇이 들어간 폴더.
+undo-folders-kept = 비어 있지 않은 폴더 { $count }개는 남겨 두었습니다
 
 ## 되돌리기 기록의 머리
 
@@ -31,6 +33,8 @@ history-sync = 폴더 동기화
 history-hardlink = 하드 링크로 바꾼 파일
 history-link = 링크 만들기
 history-unlink = 링크 지우기
+# 폴더 여럿을 만든 기록의 줄 전체.
+undo-folders-made = 폴더 { $count }개 만들기
 # 이 판이 모르는 기록의 줄 전체.
 history-other = 작업
 # 여러 항목.

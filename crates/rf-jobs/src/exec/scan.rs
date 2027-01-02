@@ -101,21 +101,23 @@ pub(crate) fn scan_transfer(ctx: &mut Ctx<'_>, spec: &TransferSpec) -> Option<Pl
     let mut moved = Vec::new();
     for item in &spec.items {
         let (source, target) = (&item.source, &item.target);
-        if spec.mode == TransferMode::Move
-            && let Some(path) = was_moved(ctx, item, spec.options.compose)
-        {
-            ctx.report.outputs.push(path.clone());
-            ctx.report.moved_before.push(MovedItem {
-                from: source.clone(),
-                to: path.clone(),
-            });
-            moved.push(path);
-            continue;
-        }
         match ctx.attempt(spec.options.errors, Some(source), Some(target), |ctx| {
-            scan_item(ctx, &mut survey, item)
+            if spec.mode == TransferMode::Move
+                && let Some(path) = was_moved(ctx, item, spec.options.compose)?
+            {
+                return Ok(Found::Moved(path));
+            }
+            scan_item(ctx, &mut survey, item).map(Found::Source)
         }) {
-            Attempt::Done(scanned) => found.push((item, scanned)),
+            Attempt::Done(Found::Source(scanned)) => found.push((item, scanned)),
+            Attempt::Done(Found::Moved(path)) => {
+                ctx.report.outputs.push(path.clone());
+                ctx.report.moved_before.push(MovedItem {
+                    from: source.clone(),
+                    to: path.clone(),
+                });
+                moved.push(path);
+            }
             Attempt::Skipped => {}
             Attempt::Stop => return None,
         }
@@ -199,6 +201,14 @@ pub(crate) fn joined(path: &VPath) -> Option<VPath> {
 pub(crate) fn name_there(name: &OsStr, joins: bool) -> Cow<'_, OsStr> {
     let whole = if joins { composed(name) } else { None };
     whole.map_or(Cow::Borrowed(name), Cow::Owned)
+}
+
+/// What the plan finds of an item of the job.
+#[derive(Debug)]
+enum Found {
+    Source(Scanned),
+    /// An earlier run has moved it here.
+    Moved(VPath),
 }
 
 /// A source of the job as `scan_item` found it.

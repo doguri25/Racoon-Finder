@@ -2,10 +2,11 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::io::{self, BufWriter, Write};
 use std::time::{Duration, SystemTime};
 
-use rf_core::{ErrorKind, VPath};
+use rf_core::{ErrorKind, RemoteProblem, VPath};
 use rf_platform::LinkKind;
 use rf_sync::Delete;
 use rf_vfs::convert::NotMade;
@@ -95,8 +96,9 @@ pub struct ItemFailure {
     /// The error's log text, in English. The UI words its own message from `stage`, `kind` and
     /// `reason`.
     pub message: String,
-    /// Why the job refused the item itself, when it did (see [`FailureReason`]); `None` for an
-    /// ordinary error of the system or of a provider, which `stage` and `kind` word.
+    /// Why the job refused the item itself, when it did, or what was wrong with the server (see
+    /// [`FailureReason`]); `None` for any other error of the system or of a provider, which `stage` and
+    /// `kind` word.
     pub reason: Option<FailureReason>,
 }
 
@@ -123,8 +125,9 @@ impl ItemFailure {
 /// Why a job refused an item, or part of one, itself: a rule of the job, not an error of the
 /// system. Many of these share one [`Stage`] and one [`ErrorKind`] (most are `Unsupported`), so
 /// the UI picks its wording by the reason (I18N-02); the English `message` is for the log only.
-/// An ordinary error of the system or of a provider has none. Each variant says the stage and
-/// the kind it comes with; a warning (`JobReport::warnings`) says so.
+/// An ordinary error of the system or of a provider has none, but for one of a server
+/// ([`Server`](Self::Server)). Each variant says the stage and the kind it comes with; a warning
+/// (`JobReport::warnings`) says so.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FailureReason {
@@ -295,6 +298,9 @@ pub enum FailureReason {
     /// `Write`), `InvalidPath` or `FileTooLarge`: the target file system or the OS cannot hold
     /// the item as it is.
     Issue(IssueKind),
+    /// At any stage, with the kind the problem has: what went wrong with a server. Some of these kinds are
+    /// an archive's too, and the kind alone would not tell a wrong login from a wrong password of one.
+    Server(RemoteProblem),
 }
 
 impl FailureReason {
@@ -358,7 +364,27 @@ impl FailureReason {
             Self::TempLeftBehind => "temp_left_behind",
             Self::NotConverted(why) => why.name(),
             Self::Issue(issue) => issue.name(),
+            Self::Server(problem) => problem_name(*problem),
         }
+    }
+}
+
+/// The word the log writes for a `problem` with a server.
+const fn problem_name(problem: RemoteProblem) -> &'static str {
+    match problem {
+        RemoteProblem::LoginNeeded => "login_needed",
+        RemoteProblem::LoginRefused => "login_refused",
+        RemoteProblem::NotTrusted => "not_trusted",
+        RemoteProblem::NoHost => "no_host",
+        RemoteProblem::NotThatService => "not_that_service",
+        RemoteProblem::TooOld => "too_old",
+        RemoteProblem::BadKeyFile => "bad_key_file",
+        RemoteProblem::Lost => "server_lost",
+        RemoteProblem::Slow => "server_slow",
+        RemoteProblem::Refused => "server_refused",
+        RemoteProblem::Odd => "server_odd",
+        // A later kind has no word of its own yet.
+        _ => "server",
     }
 }
 
@@ -644,6 +670,9 @@ impl JobReport {
 ///   in, with what its copy job left: it is looked at again before it goes. The retry is
 ///   `DeleteCopiesSpec::resumed`, since this run may have deleted part of a copied folder.
 /// - Links retry each link that failed, as asked.
+/// - Folders are made again of each name that failed, but not of one that gives no folder; and the undo
+///   of that, and the redo, are done again for each folder that failed, and for no other: what has come
+///   to the places of the others since is not the job's.
 /// - A sync does again what failed of it, a folder that goes whole with all that is below it: what is
 ///   there already is passed over. What was not as the comparison saw it is not tried again.
 /// - A job that leaves one of the files alike tries again each other one that failed, but not one that
@@ -711,10 +740,39 @@ pub fn retry_spec(original: &JobSpec, failed: &[ItemFailure]) -> Option<JobSpec>
                 before: None,
             })
         }
+        JobSpec::MakeFolders { parent, names } => {
+            let is_failed =
+                |name: &&OsString| parent.join(name).is_ok_and(|path| failed_at(&path, failed));
+            let names: Vec<_> = names.iter().filter(is_failed).cloned().collect();
+            (!names.is_empty()).then(|| JobSpec::MakeFolders {
+                parent: parent.clone(),
+                names,
+            })
+        }
+        JobSpec::Undo(
+            record @ (UndoRecord::FoldersMade { at } | UndoRecord::FoldersRemoved { at }),
+        ) => {
+            let at = at.iter().filter(|path| failed_at(path, failed));
+            let at: Vec<_> = at.cloned().collect();
+            let is_undo = matches!(record, UndoRecord::FoldersMade { .. });
+            (!at.is_empty()).then_some(JobSpec::Undo(if is_undo {
+                UndoRecord::FoldersMade { at }
+            } else {
+                UndoRecord::FoldersRemoved { at }
+            }))
+        }
         JobSpec::Rename { .. } | JobSpec::Create { .. } | JobSpec::Pack(_) | JobSpec::Undo(_) => {
             (!failed.is_empty()).then(|| original.clone())
         }
     }
+}
+
+/// Whether one of the `failed` ones is the item at `path`, or was to be.
+fn failed_at(path: &VPath, failed: &[ItemFailure]) -> bool {
+    failed.iter().any(|failure| {
+        let ends = [&failure.source, &failure.target];
+        ends.into_iter().flatten().any(|end| end == path)
+    })
 }
 
 /// Making files of another kind again of what `failed`: of all of them where they were to be one. A source

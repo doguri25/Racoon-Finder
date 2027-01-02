@@ -21,7 +21,9 @@ use rf_vfs::{Deleted, Provider, TrashStamp};
 
 use super::delete::{deleted_not_trashed, sent_stamp, trash_one};
 use super::rename::depth;
-use super::{At, Attempt, Ctx, Failed, Stopped, link, rename, repack, simple, sync, transfer};
+use super::{
+    At, Attempt, Ctx, Failed, Stopped, folders, link, rename, repack, simple, sync, transfer,
+};
 use crate::copies::{self, Compared};
 use crate::report::{FailureReason, Stage, Totals};
 use crate::spec::{
@@ -56,6 +58,8 @@ const MOVE_BACK: TransferOptions = TransferOptions {
 /// - `Synced`: see [`undo_sync`], also of a job that put hard links in the places of files.
 /// - `LinksMade`: see `link::undo_links`, which removes only a link that is still as the job made
 ///   it; `LinksRemoved`: `link::remake_links`.
+/// - `FoldersMade`: see `folders::undo`, which takes away those that are empty still;
+///   `FoldersRemoved`: `folders::make_again`.
 pub(crate) fn run_undo(ctx: &mut Ctx<'_>, record: &UndoRecord) {
     match record {
         UndoRecord::Copied {
@@ -82,6 +86,8 @@ pub(crate) fn run_undo(ctx: &mut Ctx<'_>, record: &UndoRecord) {
         UndoRecord::Restored { items } => trash_again(ctx, items, &mut Swaps::default()),
         UndoRecord::LinksMade { at } => link::undo_links(ctx, at),
         UndoRecord::LinksRemoved { links } => link::remake_links(ctx, links),
+        UndoRecord::FoldersMade { at } => folders::undo(ctx, at),
+        UndoRecord::FoldersRemoved { at } => folders::make_again(ctx, at),
         UndoRecord::Synced { steps, by, .. } => undo_sync(ctx, steps, *by),
     }
 }
@@ -721,52 +727,15 @@ fn moved_record(
 }
 
 /// Removes the new empty item `path` that a create job made (a folder or a file, `kind`), if it
-/// is still that: a folder with `remove_dir`, which removes only an empty one, and a file of no
-/// bytes with `delete_leaf`, which never removes a folder. An item that is gone is skipped. A
-/// folder with something in it fails as `Stage::Undo` with `DirectoryNotEmpty`, a file with
-/// something in it as [`left`] ("is not empty", `NotEmpty`), and an item of another kind (a
-/// link, say) as [`left`] ("changed after it was created", `ChangedSinceCreated`); each stays.
-/// The undo's record makes it again (`UndoRecord::Removed`).
+/// is still that (see [`take_away`]). An item that is gone is skipped. The undo's record makes it again
+/// (`UndoRecord::Removed`).
 fn remove_created(ctx: &mut Ctx<'_>, path: &VPath, kind: CreateKind) {
     let is_dir = kind == CreateKind::Dir;
     let mut totals = Totals::default();
     count(&mut totals, is_dir);
     totals.bytes = repack::weight(ctx, path);
-    let packed = path.holder().is_some();
     ctx.planned(totals);
-    let removed = ctx.attempt(ERRORS, Some(path), None, |ctx| {
-        ctx.check().at(Stage::Undo)?;
-        let provider = ctx.provider(path).at(Stage::Undo)?;
-        let now = match provider.stat(path) {
-            Ok(now) => now,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(Failed::new(Stage::Undo, error)),
-        };
-        ctx.working_on(path);
-        match (kind, now.kind) {
-            (CreateKind::Dir, EntryKind::Dir) if packed => {
-                if !ctx.list(&*provider, path).at(Stage::Undo)?.is_empty() {
-                    return Err(repack::not_empty(path));
-                }
-                repack::take_out(ctx, vec![path.clone()], Stage::Undo)?;
-            }
-            (CreateKind::File, EntryKind::File) if packed && now.size == 0 => {
-                repack::take_out(ctx, vec![path.clone()], Stage::Undo)?;
-            }
-            (CreateKind::Dir, EntryKind::Dir) => provider.remove_dir(path).at(Stage::Undo)?,
-            (CreateKind::File, EntryKind::File) if now.size == 0 => {
-                provider.delete_leaf(path).at(Stage::Undo)?;
-            }
-            (CreateKind::File, EntryKind::File) => {
-                return Err(left(path, "is not empty", FailureReason::NotEmpty));
-            }
-            _ => {
-                let reason = FailureReason::ChangedSinceCreated;
-                return Err(left(path, "changed after it was created", reason));
-            }
-        }
-        Ok(true)
-    });
+    let removed = ctx.attempt(ERRORS, Some(path), None, |ctx| take_away(ctx, path, kind));
     match removed {
         Attempt::Done(true) => {
             ctx.report.undo = Some(UndoRecord::Removed {
@@ -778,6 +747,51 @@ fn remove_created(ctx: &mut Ctx<'_>, path: &VPath, kind: CreateKind) {
         Attempt::Done(false) => ctx.report.skipped += 1,
         Attempt::Skipped | Attempt::Stop => {}
     }
+}
+
+/// Takes away the item `path` that a job made empty (a folder or a file, `kind`), if it is still that:
+/// a folder with `remove_dir`, which removes only an empty one, and a file of no bytes with
+/// `delete_leaf`, which never removes a folder. `false` when it is gone. A folder with something in it
+/// fails as `Stage::Undo` with `DirectoryNotEmpty`, a file with something in it as [`left`] ("is not
+/// empty", `NotEmpty`), and an item of another kind (a link, say) as [`left`] ("changed after it was
+/// created", `ChangedSinceCreated`); each stays.
+pub(super) fn take_away(ctx: &mut Ctx<'_>, path: &VPath, kind: CreateKind) -> Result<bool, Failed> {
+    ctx.check().at(Stage::Undo)?;
+    let packed = path.holder().is_some();
+    let provider = ctx.provider(path).at(Stage::Undo)?;
+    let now = match provider.stat(path) {
+        Ok(now) => now,
+        Err(error) if ctx.is_gone(&error) => return Ok(false),
+        Err(error) => return Err(Failed::new(Stage::Undo, error)),
+    };
+    ctx.working_on(path);
+    match (kind, now.kind) {
+        (CreateKind::Dir, EntryKind::Dir) if packed => {
+            if !ctx.list(&*provider, path).at(Stage::Undo)?.is_empty() {
+                return Err(repack::not_empty(path));
+            }
+            repack::take_out(ctx, vec![path.clone()], Stage::Undo)?;
+        }
+        (CreateKind::File, EntryKind::File) if packed && now.size == 0 => {
+            repack::take_out(ctx, vec![path.clone()], Stage::Undo)?;
+        }
+        (CreateKind::Dir, EntryKind::Dir) => match provider.remove_dir(path) {
+            // Somebody was quicker.
+            Err(error) if ctx.is_gone(&error) => return Ok(false),
+            removed => removed.at(Stage::Undo)?,
+        },
+        (CreateKind::File, EntryKind::File) if now.size == 0 => {
+            provider.delete_leaf(path).at(Stage::Undo)?;
+        }
+        (CreateKind::File, EntryKind::File) => {
+            return Err(left(path, "is not empty", FailureReason::NotEmpty));
+        }
+        _ => {
+            let reason = FailureReason::ChangedSinceCreated;
+            return Err(left(path, "changed after it was created", reason));
+        }
+    }
+    Ok(true)
 }
 
 /// Makes the empty folder or file (`kind`) that an undo removed again, at its own `path`: no

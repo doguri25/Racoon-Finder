@@ -5,22 +5,28 @@ use std::collections::HashMap;
 use std::io::{self, Read};
 use std::time::{Duration, SystemTime};
 
-use rf_core::{Entry, EntryKind, Error, ErrorKind, VPath};
+use rf_core::{Entry, EntryKind, Error, ErrorKind, Scheme, VPath};
 use rf_vfs::{MetadataPatch, NameFolding, Provider, RenameMode};
 
 use super::{Place, Walk, existing_at, holds, is_same_item};
 use crate::conflict::{Decision, MTIME_TOLERANCE, decide};
 use crate::copies::{Compared, same_file};
 use crate::exec::file::Source;
+use crate::exec::partial::skip_to;
 use crate::exec::scan::joined;
 use crate::exec::{At, COPY_CHUNK, Ctx, Failed};
 use crate::preflight::FsKind;
 use crate::report::Stage;
-use crate::spec::{Resumes, TransferItem};
+use crate::spec::{Resumes, TransferItem, Verify};
 
 /// How far the clock that files get their times from may be behind the one a job is dated by: a tick of
 /// the system.
 const FILE_CLOCK_LAG: Duration = Duration::from_millis(20);
+
+/// How much of a whole file on a server is fetched to tell it from another one of its size and time. Most
+/// kinds of files that differ anywhere do so at their end, where many have sums or a table of what is in
+/// them.
+const LAST_PART: u64 = 64 << 10;
 
 /// What is known of the runs before this one.
 #[derive(Debug)]
@@ -63,7 +69,8 @@ impl Again {
 /// - It is at its target or at its numbered name already ([`Place::There`]): a file of its size and
 ///   time that the system has seen change since the job was asked for, or a link to the same. A file
 ///   that was there before, or on a disk that does not tell, is compared first, byte by byte, and so is
-///   what a move takes away.
+///   what a move takes away. Of one on a server only the last part is compared ([`LAST_PART`]), unless the
+///   job moves or is to check its copies: all of it would come down the line that it went up.
 /// - It is a folder that got a numbered name: what is in it goes there.
 ///
 /// What this run itself has put there is another item (`a/report.txt` and `b/report.txt`), and so is
@@ -133,9 +140,18 @@ fn is_there(
                 return Ok(false);
             }
             let made = |again: &Again| dst.changed(path).is_some_and(|at| at >= again.since);
-            if !walk.moving && ctx.runs.again.as_ref().is_some_and(made) {
+            let is_far = path.scheme() == Scheme::Remote && ctx.check.by == Verify::No;
+            let is_same = if walk.moving {
+                same_content(ctx, from, dst, path)?
+            } else if ctx.runs.again.as_ref().is_some_and(made) {
                 ctx.pass_over(from.entry.size, from.path);
-            } else if !same_content(ctx, from, dst, path)? {
+                true
+            } else if is_far {
+                same_end(ctx, from, dst, path)?
+            } else {
+                same_content(ctx, from, dst, path)?
+            };
+            if !is_same {
                 return Ok(false);
             }
             let attributes = MetadataPatch::attributes_of(from.entry);
@@ -202,6 +218,28 @@ pub(super) fn same_content(
     same
 }
 
+/// Whether the file `path` of a server, which is as long as `from`, ends as that does ([`LAST_PART`]). What
+/// comes before is counted as done.
+fn same_end(
+    ctx: &mut Ctx<'_>,
+    from: Source<'_>,
+    dst: &dyn Provider,
+    path: &VPath,
+) -> Result<bool, Failed> {
+    let counted = ctx.counted();
+    let start = from.entry.size.saturating_sub(LAST_PART);
+    let mut ours = from.provider.open_read(from.path).at(Stage::Read)?;
+    let mut theirs = dst.open_read(path).at(Stage::Verify)?;
+    skip_to(&mut *ours, start, from.path)?;
+    skip_to(&mut *theirs, start, path)?;
+    ctx.pass_over(start, from.path);
+    let same = are_alike(ctx, (&mut *ours, from.path), (&mut *theirs, path));
+    if !matches!(same, Ok(true)) {
+        ctx.take_back_to(counted);
+    }
+    same
+}
+
 fn compare(
     ctx: &mut Ctx<'_>,
     from: Source<'_>,
@@ -210,13 +248,23 @@ fn compare(
 ) -> Result<bool, Failed> {
     let mut ours = from.provider.open_read(from.path).at(Stage::Read)?;
     let mut theirs = dst.open_read_back(path).at(Stage::Verify)?;
+    are_alike(ctx, (&mut *ours, from.path), (&mut *theirs, path))
+}
+
+/// Whether the rest of the source, `ours`, is the rest of the file that looks like its copy, `theirs`. What
+/// is read of it is counted.
+fn are_alike(
+    ctx: &mut Ctx<'_>,
+    (ours, source): (&mut dyn Read, &VPath),
+    (theirs, path): (&mut dyn Read, &VPath),
+) -> Result<bool, Failed> {
     let (mut a, mut b) = (vec![0; COPY_CHUNK], vec![0; COPY_CHUNK]);
     let mut first = true;
     loop {
         ctx.check().at(Stage::Verify)?;
-        let read = fill(&mut *ours, &mut a)
-            .map_err(|e| Failed::new(Stage::Read, Error::io("read", from.path.clone(), e)))?;
-        let there = fill(&mut *theirs, &mut b)
+        let read = fill(ours, &mut a)
+            .map_err(|e| Failed::new(Stage::Read, Error::io("read", source.clone(), e)))?;
+        let there = fill(theirs, &mut b)
             .map_err(|e| Failed::new(Stage::Verify, Error::io("verify", path.clone(), e)))?;
         if a[..read] != b[..there] {
             return Ok(false);
@@ -224,7 +272,7 @@ fn compare(
         if read == 0 {
             return Ok(true);
         }
-        ctx.add_bytes(read as u64, from.path, first && read == COPY_CHUNK);
+        ctx.add_bytes(read as u64, source, first && read == COPY_CHUNK);
         first = false;
     }
 }
@@ -246,28 +294,35 @@ fn fill(reader: &mut (impl Read + ?Sized), buffer: &mut [u8]) -> io::Result<usiz
 /// Where an earlier run of a move has put the item of the job `item`: its source is gone, from a
 /// folder that is still there, and something is at its target, under a name with its letters joined if
 /// the job may have joined them (`compose`): there first if it did on such a disk, coming from another.
-/// `None` when it is still to be moved, or gone without a trace.
+/// `None` when it is still to be moved, or gone without a trace. It fails where that cannot be told: a
+/// server may want a password first, or the line to it may be broken.
 pub(in crate::exec) fn was_moved(
     ctx: &Ctx<'_>,
     item: &TransferItem,
     compose: bool,
-) -> Option<VPath> {
-    let again = ctx.runs.again.as_ref()?;
-    let src = ctx.provider(&item.source).ok()?;
-    let gone = src
-        .stat(&item.source)
-        .is_err_and(|error| error.kind() == ErrorKind::NotFound);
-    if !gone {
-        return None;
+) -> Result<Option<VPath>, Failed> {
+    let Some(again) = ctx.runs.again.as_ref() else {
+        return Ok(None);
+    };
+    if planned_at(ctx, &item.source)?.is_some() {
+        return Ok(None);
     }
     // The folder of a drive that is not there now is gone too.
-    let left = src.stat(&item.source.parent()?).ok()?;
+    let left = match item.source.parent() {
+        Some(folder) => planned_at(ctx, &folder)?,
+        None => None,
+    };
+    let (Some(left), Some(folder)) = (left, item.target.parent()) else {
+        return Ok(None);
+    };
     let mut places = vec![item.target.clone()];
     if compose && let Some(whole) = joined(&item.target) {
-        let folder = item.target.parent()?;
-        let dst = ctx.provider(&folder).ok()?;
+        let Some(there) = planned_at(ctx, &folder)? else {
+            return Ok(None);
+        };
+        let dst = ctx.provider(&folder).at(Stage::Plan)?;
         let renamed = matches!(
-            (left.volume_id, dst.stat(&folder).ok()?.volume_id),
+            (left.volume_id, there.volume_id),
             (Some(from), Some(to)) if from == to
         );
         let joins =
@@ -275,8 +330,21 @@ pub(in crate::exec) fn was_moved(
         places.insert(usize::from(!joins), whole);
     }
     let named = again.name_of(&item.source, &item.target).cloned();
-    let mut places = named.into_iter().chain(places);
-    places.find(|path| ctx.provider(path).and_then(|dst| dst.stat(path)).is_ok())
+    for path in named.into_iter().chain(places) {
+        if planned_at(ctx, &path)?.is_some() {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+/// What is at `path` as the job is planned; `None` only when it is sure that nothing is.
+fn planned_at(ctx: &Ctx<'_>, path: &VPath) -> Result<Option<Entry>, Failed> {
+    match ctx.provider(path).and_then(|provider| provider.stat(path)) {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Failed::new(Stage::Plan, error)),
+    }
 }
 
 /// How much room `source`, which `entry` describes and which takes `size` bytes, still needs where

@@ -186,6 +186,11 @@ fn stale_of(record: &UndoRecord, listings: &mut Listings<'_>) -> Option<Stale> {
             .take(CHECKED_ITEMS)
             .any(|(link, _, _)| missing(link))
             .then_some(Stale::Missing),
+        UndoRecord::FoldersMade { at } => at
+            .iter()
+            .take(CHECKED_ITEMS)
+            .any(missing)
+            .then_some(Stale::Missing),
         UndoRecord::Copied { created, .. } => {
             let mut changed = false;
             for item in created.iter().take(CHECKED_ITEMS) {

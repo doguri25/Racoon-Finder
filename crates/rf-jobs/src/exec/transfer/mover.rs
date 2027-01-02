@@ -1007,7 +1007,7 @@ fn settle_move(
                 over: None,
             };
             // A server can answer with an error and have done it.
-            if item.has_its_name(dst) {
+            if item.is_named_after(&error, dst) {
                 return Ok(Way::Renamed { path, commit });
             }
             ctx.lately.unsure(item);

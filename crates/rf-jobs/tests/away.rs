@@ -298,6 +298,40 @@ fn an_undo_waits_for_its_drive() {
     }
 }
 
+/// Folders are made, taken away and made again on a drive that is pulled out in the middle: none of them
+/// counts as gone, or as one that cannot be made.
+#[test]
+fn folders_wait_for_their_drive() {
+    let f = fx();
+    let mut job = JobSpec::MakeFolders {
+        parent: v(&f.dst),
+        names: vec!["a".into(), "b".into(), "c".into()],
+    };
+    for left in [3, 0, 3] {
+        let disk = FaultyProvider::local(vec![
+            Fault::Drive {
+                under: v(&f.dst),
+                after: None,
+            },
+            Fault::HoldAtStat {
+                path: v(f.dst.join("b")),
+                call: 0,
+            },
+        ]);
+        let (report, times) = std::thread::scope(|scope| {
+            let run = scope.spawn(|| put_back(&disk, &job));
+            assert!(disk.wait_held(WAIT));
+            disk.unplug();
+            disk.release();
+            run.join().unwrap()
+        });
+        assert_whole(&report);
+        assert_eq!((times, report.skipped, report.done.dirs), (1, 0, 3));
+        assert_eq!(tree(&f.dst).len(), left);
+        job = JobSpec::Undo(report.undo.unwrap());
+    }
+}
+
 #[test]
 fn a_tree_is_copied_and_moved_whole_wherever_its_drive_is_pulled_out() {
     let names: Vec<String> = (0..12).map(|i| format!("t/{}/{i}.txt", i % 3)).collect();

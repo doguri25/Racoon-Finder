@@ -31,6 +31,19 @@ error-part-missing = A part of the split archive is missing
 error-out-of-memory = There is not enough memory, or it asks for too much
 error-other = An unknown error occurred
 
+# What went wrong with a server (words::server_problem).
+error-login-needed = The server needs a password
+error-login-refused = The user name or password is not correct
+error-not-trusted = Not connected, because the server could not be verified
+error-no-host = The server could not be found; check the address
+error-not-that-service = The server does not accept this type of connection; check the type and port
+error-too-old = The server's encryption is too old to connect
+error-bad-key-file = The key file cannot be read, or its passphrase is not correct
+error-server-lost = The connection to the server was lost
+error-server-slow = The server did not answer in time
+error-name-refused = The server refused it; check the name and your permissions
+error-server-odd = The server's answer could not be understood
+
 # $reason: one of the errors above.
 error-cannot-open = Can't open: { $reason }
 error-cannot-transfer = Can't copy or move: { $reason }

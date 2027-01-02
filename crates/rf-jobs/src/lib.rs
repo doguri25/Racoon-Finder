@@ -12,6 +12,7 @@ pub mod naming;
 pub mod pieces;
 pub mod preflight;
 pub mod progress;
+mod remains;
 pub mod report;
 pub mod resolver;
 pub mod spec;

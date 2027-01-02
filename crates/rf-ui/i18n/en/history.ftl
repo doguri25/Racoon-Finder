@@ -6,6 +6,11 @@ toast-undo = Undo
 toast-details = Details
 undo-order = A later job has to be undone first
 undo-busy = An undo or redo is in progress. Try again when it's done
+# The folders made at once that an undo left, as something has come into them since.
+undo-folders-kept = { $count ->
+        [one] 1 folder was kept because it is not empty
+       *[other] { $count } folders were kept because they are not empty
+    }
 
 ## The heads of the undo history
 
@@ -37,6 +42,11 @@ history-sync = Sync Folders
 history-hardlink = Files Replaced with Hard Links
 history-link = Create Link
 history-unlink = Remove Link
+# The whole row of a record of several folders made at once.
+undo-folders-made = { $count ->
+        [one] Making 1 folder
+       *[other] Making { $count } folders
+    }
 # The whole row of a record this version does not know.
 history-other = Job
 # Several items.

@@ -253,6 +253,7 @@ fn targets(report: &JobReport) -> Vec<&VPath> {
             UndoRecord::LinksMade { at: links } | UndoRecord::LinksRemoved { links } => {
                 paths.extend(links.iter().map(|(at, ..)| at));
             }
+            UndoRecord::FoldersMade { at } | UndoRecord::FoldersRemoved { at } => paths.extend(at),
             UndoRecord::Trashed { items } | UndoRecord::Restored { items } => {
                 paths.extend(items.iter().map(|one| &one.original));
             }
@@ -777,10 +778,12 @@ impl<'a> Following<'a> {
             }
             UndoRecord::Created { path, .. } => self.free(std::iter::once(path)),
             UndoRecord::LinksMade { at } => self.free(at.iter().map(|(at, ..)| at)),
+            UndoRecord::FoldersMade { at } => self.free(at.iter()),
             UndoRecord::Removed { path, .. } => self.gone(&[path]),
             UndoRecord::LinksRemoved { links } => {
                 self.gone(&links.iter().map(|(at, ..)| at).collect::<Vec<_>>());
             }
+            UndoRecord::FoldersRemoved { at } => self.gone(&at.iter().collect::<Vec<_>>()),
             UndoRecord::Trashed { items } => self.went_to_trash(items),
             UndoRecord::Restored { items } => self.restored(items),
             _ => {}

@@ -489,6 +489,59 @@ fn one_without_that_comes_to_a_free_place_has_none() {
     }
 }
 
+/// The record of the folders `paths` that a job made.
+fn folders_made(paths: &[&str]) -> UndoRecord {
+    UndoRecord::FoldersMade {
+        at: paths.iter().map(|path| at(path)).collect(),
+    }
+}
+
+#[test]
+fn a_new_folder_has_nothing_of_one_that_was_there_before() {
+    // Another program took the first two away while the app did not look. The job passed the third over.
+    let labels = [
+        ("a/1/", Label::Red),
+        ("a/1/x.txt", Label::Blue),
+        ("a/2/", Label::Green),
+        ("a/3/", Label::Gray),
+    ];
+    let mut all = known(&one(), &labels);
+    let followed = all.follow(&left(folders_made(&["a/1", "a/2"])));
+    assert!(followed.changed.contains(&at("a/1")), "{followed:?}");
+    for path in ["a/1", "a/1/x.txt", "a/2"] {
+        assert_eq!(label_at(&all, path), None, "{path}");
+    }
+    assert_eq!(label_at(&all, "a/3"), Some(Label::Gray));
+    is_counted(&all);
+}
+
+#[test]
+fn a_label_given_to_a_new_folder_while_others_are_made_stays() {
+    let mut all = known(&one(), &[("a/2/", Label::Gray)]);
+    let mut done = left(folders_made(&["a/1", "a/2"]));
+    done.started = SystemTime::UNIX_EPOCH;
+    label_it(&mut all, "a/1/", Label::Red);
+    all.follow(&done);
+    assert_eq!(label_at(&all, "a/1"), Some(Label::Red));
+}
+
+#[test]
+fn folders_that_an_undo_took_away_leave_nothing_to_those_made_again() {
+    let mut all = known(&one(), &[("a/1/", Label::Red), ("a/2/", Label::Blue)]);
+    let done = left(folders_made(&["a/1", "a/2"]));
+    // The second was not empty any more.
+    let removed = UndoRecord::FoldersRemoved {
+        at: vec![at("a/1")],
+    };
+    let back = undone(&done, removed);
+    all.follow(&back);
+    assert_eq!(label_at(&all, "a/1"), None);
+    assert_eq!(label_at(&all, "a/2"), Some(Label::Blue));
+    all.follow(&undone(&back, folders_made(&["a/1"])));
+    assert_eq!(label_at(&all, "a/1"), None);
+    is_counted(&all);
+}
+
 #[test]
 fn what_the_user_gave_while_the_job_ran_stays() {
     // It shows in the list before the job has ended.

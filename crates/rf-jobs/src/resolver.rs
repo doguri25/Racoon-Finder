@@ -41,9 +41,10 @@ pub enum PreflightAnswer {
 /// A password a job needs to go on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PasswordAsk {
-    /// The file that is locked, or has locked items in it.
+    /// The file that is locked, or has locked items in it; or the root of a server that wants to know who
+    /// asks.
     pub archive: VPath,
-    /// Whether the one given just before was wrong.
+    /// Whether the one given just before was wrong, or the one that is kept for a server.
     pub wrong: bool,
 }
 
@@ -74,9 +75,9 @@ pub trait Resolver: Send + Sync {
     /// The pre-flight check found `issues` on the target before anything was written.
     fn preflight(&self, job: JobId, issues: &[Issue]) -> PreflightAnswer;
 
-    /// An item is in an archive that needs a password. A wrong one is asked for again, until one is
-    /// right or none comes: with `None` every item of the archive that needs one fails, and the job
-    /// asks no more for that archive. The archive's provider remembers the right one: whoever
+    /// An item is in an archive, or on a server, that needs a password. A wrong one is asked for again,
+    /// until one is right or none comes: with `None` every item there that needs one fails, and the job
+    /// asks no more for that archive or server. The provider remembers the right one: whoever
     /// answers has it forgotten when the time comes (`Provider::forget`). The default implementation
     /// knows none.
     fn password(&self, job: JobId, ask: &PasswordAsk) -> Option<Password> {

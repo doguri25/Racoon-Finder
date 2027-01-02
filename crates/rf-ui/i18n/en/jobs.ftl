@@ -206,6 +206,14 @@ job-ended =
        *[other] The job
     } ended
 
+## The items a job's row tells of (words::job_detail)
+
+# A job that makes folders of several names. " → folder" comes after it.
+job-make-folders = { $count ->
+        [one] Make 1 folder
+       *[other] Make { $count } folders
+    }
+
 ## The progress of a job's row (words::job_progress, words::time_left)
 
 job-planning = Preparing
@@ -470,6 +478,7 @@ job-gone-instead =
         [windows] Recycle Bin
        *[other] Trash
     }
+# $work may also be folders: several folders made at once.
 job-undone =
     Undid { $work ->
         [copy] the copy
@@ -491,6 +500,7 @@ job-undone =
         }
         [hardlink] replacing files with hard links
         [create] the new item
+        [folders] the new folders
         [link] the links
         [restore] the restore
         [undo] the undo

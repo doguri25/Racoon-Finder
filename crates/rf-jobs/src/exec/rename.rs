@@ -919,23 +919,26 @@ fn is_there(provider: &dyn Provider, ring: &Ring, name: &str) -> rf_core::Result
 /// [`settle`]s the `rings` that a job left when it was cut off, where that can be done now.
 pub(crate) fn settle_all(vfs: &Vfs, rings: &[Ring]) {
     for ring in rings {
-        if let Ok(provider) = vfs.provider(&ring.at) {
+        if let Ok(provider) = vfs.provider(&ring.at)
+            && provider.is_at_hand(&ring.at)
+        {
             let _ = settle(&*provider, ring, &mut None);
         }
     }
 }
 
 /// [`settle_all`] for a job that is not to run again: an item whose names are both taken gets a numbered
-/// one, so that it does not stay under the name of the app. `false` when one may stay so all the same, for
-/// its drive is not there or something holds it.
-pub(crate) fn let_go(vfs: &Vfs, rings: &[Ring]) -> bool {
+/// one, so that it does not stay under the name of the app. Gives the rings of which one may stay so all the
+/// same, for its drive is not there, nobody is connected to its server, or something holds it.
+pub(crate) fn let_go(vfs: &Vfs, rings: Vec<Ring>) -> Vec<Ring> {
     let mut waits = WAITS;
-    let mut all = true;
-    for ring in rings {
+    let stays = |ring: &Ring| {
         let provider = vfs.provider(&ring.at);
-        all &= provider.is_ok_and(|provider| let_one_go(&*provider, ring, &mut waits));
-    }
-    all
+        !provider.is_ok_and(|provider| {
+            provider.is_at_hand(&ring.at) && let_one_go(&*provider, ring, &mut waits)
+        })
+    };
+    rings.into_iter().filter(stays).collect()
 }
 
 fn let_one_go(provider: &dyn Provider, ring: &Ring, waits: &mut u32) -> bool {

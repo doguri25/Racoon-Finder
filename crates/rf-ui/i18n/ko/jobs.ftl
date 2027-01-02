@@ -159,6 +159,11 @@ job-ended =
        *[other] 작업을 끝냈습니다
     }
 
+## 작업 줄이 말하는 항목 (words::job_detail)
+
+# 이름 여럿으로 폴더를 만드는 작업. 뒤에 " → 폴더"가 붙는다.
+job-make-folders = 폴더 { $count }개 만들기
+
 ## 작업 줄의 진행 (words::job_progress, words::time_left)
 
 job-planning = 준비 중
@@ -327,6 +332,7 @@ job-trash-some-gone = 항목 { $count }개를 휴지통으로 보냈고, { $gone
 job-items-failed = 항목 { $count }개를 처리하지 못했습니다
 # 알림 뒤에 " · "로 붙는다.
 job-gone-instead = { $count }개는 휴지통 대신 영구 삭제되었습니다
+# $work에는 folders도 온다: 한꺼번에 만든 폴더 여럿.
 job-undone =
     { $work ->
         [copy] 복사를 되돌렸습니다
@@ -342,6 +348,7 @@ job-undone =
         [dupes] 중복 파일을 휴지통으로 보내기를 되돌렸습니다
         [hardlink] 하드 링크로 바꾸기를 되돌렸습니다
         [create] 만들기를 되돌렸습니다
+        [folders] 폴더 만들기를 되돌렸습니다
         [link] 링크 만들기를 되돌렸습니다
         [restore] 복원을 되돌렸습니다
         [undo] 되돌리기를 되돌렸습니다

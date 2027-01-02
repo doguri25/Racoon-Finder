@@ -567,8 +567,9 @@ fn sync_entry(dir: &Path, file: &Path) -> io::Result<()> {
 /// A folder stays whatever its name, but for one of a job that works in folders of its own (`rooms`),
 /// which goes with what is in it; and so does every item of another job or of the user.
 /// Returns how many items it removed, and the folders that could not be listed or in which an item could
-/// not be removed. A large file the job was in the middle of (one of `partials`) is skipped: it is gone on
-/// with, or goes when the job is dismissed.
+/// not be removed. One on a server that nobody is connected to is among these without being asked
+/// about: this connects to nothing. A large file the job was in the middle of (one of `partials`) is
+/// skipped: it is gone on with, or goes when the job is dismissed.
 pub(crate) fn remove_orphans(
     vfs: &Vfs,
     job: JobId,
@@ -583,6 +584,10 @@ pub(crate) fn remove_orphans(
             unswept.push(dir.clone());
             continue;
         };
+        if !provider.is_at_hand(dir) {
+            unswept.push(dir.clone());
+            continue;
+        }
         let mut stays = false;
         let mut entries = Vec::new();
         let listed = provider.list(dir, &CancelToken::new(), &mut |batch| {
@@ -612,6 +617,10 @@ pub(crate) fn remove_orphans(
                 Ok(()) => removed += 1,
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
                 Err(_) => stays = true,
+            }
+            // The next one would only wait for the server again.
+            if stays && !provider.is_at_hand(dir) {
+                break;
             }
         }
         if stays {
@@ -1214,6 +1223,36 @@ mod tests {
         assert_eq!(ids(t.path()), [A]);
     }
 
+    /// A job that makes folders is found again as it was asked for, and so is an undo of one, cut off or
+    /// not begun: what is done of them they see on the disk.
+    #[test]
+    fn the_record_reads_back() {
+        let t = tempfile::tempdir().unwrap();
+        let d = VPath::local(t.path()).unwrap();
+        let job = JobSpec::MakeFolders {
+            parent: d.clone(),
+            names: vec!["01 가은".into(), "a b".into()],
+        };
+        let at = vec![d.join("01 가은").unwrap(), d.join("a b").unwrap()];
+        let undo = JobSpec::Undo(UndoRecord::FoldersMade { at: at.clone() });
+        let redo = JobSpec::Undo(UndoRecord::FoldersRemoved { at });
+        for spec in [job, undo, redo] {
+            let t = tempfile::tempdir().unwrap();
+            let submitted = Record::Submitted {
+                job: A,
+                spec: spec.clone(),
+                at: golden_time(),
+            };
+            write(t.path(), vec![submitted, Record::Started { job: A }]);
+            let mut found = jobs(t.path());
+            assert_eq!(found.len(), 1);
+            let found = found.remove(0);
+            assert_eq!((&found.spec, found.started), (&spec, true));
+            assert_eq!(found.rest(), spec);
+            assert!(spec.can_run_again());
+        }
+    }
+
     #[test]
     fn dismissed_jobs_are_gone() {
         let (t, _, _) = a_done_b_running();
@@ -1379,6 +1418,18 @@ mod tests {
     #[cfg(windows)]
     const CREATE_LINE: &str = r#"{"v":1,"rec":{"Submitted":{"job":4,"spec":{"Create":{"parent":"remote://p/d","name":{"Windows":[110,101,119]},"kind":"Dir"}},"at":{"secs_since_epoch":1000000000,"nanos_since_epoch":500}}}}"#;
 
+    #[cfg(unix)]
+    const MAKE_FOLDERS_LINE: &str = r#"{"v":1,"rec":{"Submitted":{"job":7,"spec":{"MakeFolders":{"parent":"remote://p/d","names":[{"Unix":[97]},{"Unix":[98]}]}},"at":{"secs_since_epoch":1000000000,"nanos_since_epoch":500}}}}"#;
+    #[cfg(windows)]
+    const MAKE_FOLDERS_LINE: &str = r#"{"v":1,"rec":{"Submitted":{"job":7,"spec":{"MakeFolders":{"parent":"remote://p/d","names":[{"Windows":[97]},{"Windows":[98]}]}},"at":{"secs_since_epoch":1000000000,"nanos_since_epoch":500}}}}"#;
+
+    fn make_folders_golden() -> JobSpec {
+        JobSpec::MakeFolders {
+            parent: remote(&["d"]),
+            names: vec!["a".into(), "b".into()],
+        }
+    }
+
     /// The delete of copies of [`golden`], with every field set.
     fn delete_copies_golden() -> JobSpec {
         JobSpec::DeleteCopies(DeleteCopiesSpec {
@@ -1431,7 +1482,7 @@ mod tests {
 
     /// One record of every kind, one submitted spec of every kind, and the line format 1
     /// writes for each. A file name is stored as the OS gives it (bytes on Unix, UTF-16 units
-    /// on Windows), so the line of the create differs by OS.
+    /// on Windows), so the lines of what makes an item differ by OS.
     /// A large file that was cut off after `end` bytes.
     fn partial_golden(end: u64) -> Partial {
         Partial {
@@ -1849,6 +1900,14 @@ mod tests {
                 r#"{"v":1,"rec":{"Submitted":{"job":6,"spec":{"MakeLink":{"links":[["remote://p/a.txt","remote://p/d/a.txt - 바로 가기.lnk","Shortcut"]]}},"at":{"secs_since_epoch":1000000000,"nanos_since_epoch":500}}}}"#,
             ),
             (
+                Record::Submitted {
+                    job: JobId(7),
+                    spec: make_folders_golden(),
+                    at,
+                },
+                MAKE_FOLDERS_LINE,
+            ),
+            (
                 Record::Finished {
                     job: JobId(1),
                     outcome: Some(Outcome::CompletedWithErrors),
@@ -2230,6 +2289,27 @@ mod tests {
             ),
             synced_golden(b),
         ]
+        .into_iter()
+        .chain(folders_golden())
+        .collect()
+    }
+
+    /// The records of many folders, for [`undo_golden`].
+    fn folders_golden() -> [(UndoRecord, &'static str); 2] {
+        [
+            (
+                UndoRecord::FoldersMade {
+                    at: vec![remote(&["d", "a"]), remote(&["d", "b"])],
+                },
+                r#"{"FoldersMade":{"at":["remote://p/d/a","remote://p/d/b"]}}"#,
+            ),
+            (
+                UndoRecord::FoldersRemoved {
+                    at: vec![remote(&["d", "a"])],
+                },
+                r#"{"FoldersRemoved":{"at":["remote://p/d/a"]}}"#,
+            ),
+        ]
     }
 
     fn synced_golden(original: VPath) -> (UndoRecord, &'static str) {
@@ -2293,9 +2373,11 @@ mod tests {
             UndoRecord::LinksMade { .. } => 8,
             UndoRecord::LinksRemoved { .. } => 9,
             UndoRecord::Synced { .. } => 10,
+            UndoRecord::FoldersMade { .. } => 11,
+            UndoRecord::FoldersRemoved { .. } => 12,
         };
         let kinds: Vec<_> = golden.iter().map(|(record, _)| kind(record)).collect();
-        assert_eq!(kinds, (0..11).collect::<Vec<_>>());
+        assert_eq!(kinds, (0..13).collect::<Vec<_>>());
     }
 
     /// The stamp of an item a trash sent is kept through the journal: a recovered undo of that

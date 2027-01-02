@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use rf_core::VPath;
-use rf_vfs::{Block, Medium, Provider, ReadStream};
+use rf_vfs::{Block, CancelToken, Medium, Provider, ReadStream, working};
 
 use super::Ctx;
 use super::file::Source;
@@ -143,6 +143,7 @@ impl Drop for Stop<'_> {
 }
 
 /// Reads `reader` to its end on a thread of its own, in blocks of `size` bytes, while `take` takes them.
+/// The work of this thread that a cancel ends ([`CancelToken::current`]) is that of the other one too.
 /// When `take` returns, that thread ends with what it is reading, and is waited for. `None` when there is
 /// no thread to be had: nothing was read then, and `take` was not called.
 pub(super) fn read_ahead<T>(
@@ -160,7 +161,11 @@ pub(super) fn read_ahead<T>(
     thread::scope(|scope| {
         let stopping = &stopped;
         // The channels are this thread's: when it ends, whoever waits hears of it.
-        let reads = move || fill(reader, stopping, &empty, &give);
+        let cancel = CancelToken::current();
+        let reads = move || {
+            let _working = cancel.as_ref().map(working);
+            fill(reader, stopping, &empty, &give);
+        };
         let hand = thread::Builder::new()
             .name("read-ahead".to_owned())
             .spawn_scoped(scope, reads)

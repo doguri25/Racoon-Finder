@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime};
 use fluent_bundle::FluentValue;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use rf_core::{Cloud, EntryKind, ErrorKind, Missing, Os, Tag, VPath};
+use rf_core::{Cloud, EntryKind, ErrorKind, Missing, Os, RemoteProblem, Tag, VPath};
 use rf_jobs::{
     Compared, ConflictPolicy, CopiedBy, CopyFound, CreateKind, DedupeAct, DeleteMethod,
     FailureReason, IssueKind, ItemFailure, JobKind, JobSpec, JobState, MovedItem, Outcome,
@@ -1257,9 +1257,30 @@ pub fn failure_reason(reason: &FailureReason) -> String {
         FailureReason::Issue(issue) => {
             return issue_and(issue, refused_because(issue));
         }
+        FailureReason::Server(problem) => return server_problem(*problem).to_owned(),
         _ => "failure-unknown",
     })
     .to_owned()
+}
+
+/// What went wrong with a server: a login it refused, say, which is another thing than the wrong password
+/// of an archive, though both are of one [`ErrorKind`].
+pub fn server_problem(problem: RemoteProblem) -> &'static str {
+    t_static(match problem {
+        RemoteProblem::LoginNeeded => "error-login-needed",
+        RemoteProblem::LoginRefused => "error-login-refused",
+        RemoteProblem::NotTrusted => "error-not-trusted",
+        RemoteProblem::NoHost => "error-no-host",
+        RemoteProblem::NotThatService => "error-not-that-service",
+        RemoteProblem::TooOld => "error-too-old",
+        RemoteProblem::BadKeyFile => "error-bad-key-file",
+        RemoteProblem::Lost => "error-server-lost",
+        RemoteProblem::Slow => "error-server-slow",
+        RemoteProblem::Refused => "error-name-refused",
+        RemoteProblem::Odd => "error-server-odd",
+        // Any problem added after this was written.
+        _ => "error-other",
+    })
 }
 
 /// Why a file was not made into another kind (CONV): the message's key. A refusal of the disk and a
@@ -2320,6 +2341,13 @@ fn detail(spec: &JobSpec, folder: impl Fn(&VPath) -> String) -> String {
         JobSpec::Create { parent, name, .. } => {
             format!("{} → {}", name.to_string_lossy(), folder(parent))
         }
+        JobSpec::MakeFolders { parent, names } => {
+            let made = match names.as_slice() {
+                [one] => one.to_string_lossy().into_owned(),
+                many => t("job-make-folders", &[("count", count(many.len()))]),
+            };
+            format!("{made} → {}", folder(parent))
+        }
         // The archive with its folder, as a target of a copy.
         JobSpec::Pack(pack) => {
             let names: Vec<&VPath> = pack.sources.iter().collect();
@@ -2694,7 +2722,10 @@ pub fn undone(record: &UndoRecord) -> String {
         UndoRecord::Trashed { .. } => JobWork::Trash,
         UndoRecord::RenamedMany { items } if joins_letters(items) => JobWork::Compose,
         UndoRecord::Renamed { .. } | UndoRecord::RenamedMany { .. } => JobWork::Rename,
-        UndoRecord::Created { .. } => JobWork::Create,
+        UndoRecord::FoldersMade { at } if at.len() > 1 => {
+            return t("job-undone", &[("work", "folders".into())]);
+        }
+        UndoRecord::Created { .. } | UndoRecord::FoldersMade { .. } => JobWork::Create,
         UndoRecord::LinksMade { .. } => JobWork::Link,
         UndoRecord::Synced { by, .. } => match by {
             SyncedBy::Sync => JobWork::Sync,
@@ -2704,6 +2735,12 @@ pub fn undone(record: &UndoRecord) -> String {
         _ => JobWork::Other,
     };
     work.says("job-undone", &[])
+}
+
+/// The notice of an undo that left `n` of the folders it was to take away, as they are not empty any more:
+/// `비어 있지 않은 폴더 2개는 남겨 두었습니다`.
+pub fn folders_kept(n: usize) -> String {
+    t("undo-folders-kept", &[("count", count(n))])
 }
 
 /// Whether the names of `items` had or have split letters, and nothing else about them has changed: the
@@ -2998,6 +3035,8 @@ pub fn history_action(record: &UndoRecord, redo: bool) -> String {
         (UndoRecord::Created { path, .. }, true) | (UndoRecord::Removed { path, .. }, false) => {
             put(t_static("history-delete"), named(path))
         }
+        (UndoRecord::FoldersMade { at }, redo) => folders_row(at, !redo),
+        (UndoRecord::FoldersRemoved { at }, redo) => folders_row(at, redo),
         (UndoRecord::Trashed { items: trashed }, false)
         | (UndoRecord::Restored { items: trashed }, true) => {
             put(t_static("history-to-trash"), originals(trashed))
@@ -3024,6 +3063,21 @@ pub fn history_action(record: &UndoRecord, redo: bool) -> String {
         // A record added after this was written.
         _ => t_static("history-other").to_owned(),
     }
+}
+
+/// The row of a job that `made` the folders `at`, or took them away. One is a new folder as any other.
+fn folders_row(at: &[VPath], made: bool) -> String {
+    let what = match at {
+        [one] => clip_middle(&name_of(one), HISTORY_NAME_CELLS),
+        many if made => return t("undo-folders-made", &[("count", count(many.len()))]),
+        many => t("history-items", &[("count", count(many.len()))]),
+    };
+    let label = t_static(if made {
+        "history-new-folder"
+    } else {
+        "history-delete"
+    });
+    format!("{label}: {what}")
 }
 
 /// What the row of a record that `by` left begins with.
@@ -5769,6 +5823,47 @@ mod tests {
     }
 
     #[test]
+    fn undo_names_the_folders_made() {
+        let at = |names: &[&str]| names.iter().map(|name| path(name)).collect::<Vec<_>>();
+        let three = at(&["반/1", "반/2", "반/3"]);
+        let made = UndoRecord::FoldersMade { at: three.clone() };
+        let removed = UndoRecord::FoldersRemoved { at: three };
+        assert_eq!(history_action(&made, false), "폴더 3개 만들기");
+        assert_eq!(history_action(&made, true), "삭제: 3개 항목");
+        // The row of a redo says what it does, and that of a redo that was undone what it did.
+        assert_eq!(history_action(&removed, true), "폴더 3개 만들기");
+        assert_eq!(history_action(&removed, false), "삭제: 3개 항목");
+        assert_eq!(undone(&made), "폴더 만들기를 되돌렸습니다");
+        // One is a new folder as any other.
+        let made = UndoRecord::FoldersMade { at: at(&["반/1"]) };
+        assert_eq!(history_action(&made, false), "새 폴더: 1");
+        assert_eq!(history_action(&made, true), "삭제: 1");
+        assert_eq!(undone(&made), "만들기를 되돌렸습니다");
+
+        let english = Localizer::new(Lang::En);
+        for (key, n, said) in [
+            ("undo-folders-made", 1, "Making 1 folder"),
+            ("undo-folders-made", 3, "Making 3 folders"),
+            ("job-make-folders", 1, "Make 1 folder"),
+            ("job-make-folders", 3, "Make 3 folders"),
+            (
+                "undo-folders-kept",
+                1,
+                "1 folder was kept because it is not empty",
+            ),
+            (
+                "undo-folders-kept",
+                3,
+                "3 folders were kept because they are not empty",
+            ),
+        ] {
+            assert_eq!(english.text(key, &[("count", count(n))]), said);
+        }
+        let undone = english.text("job-undone", &[("work", "folders".into())]);
+        assert_eq!(undone, "Undid the new folders");
+    }
+
+    #[test]
     fn a_long_name_in_a_history_row_is_cut_in_the_middle() {
         let long = "가".repeat(40);
         let renamed = UndoRecord::Renamed {
@@ -6022,6 +6117,48 @@ mod tests {
             failure_reason(&FailureReason::SourceCutShort),
             "복사하는 동안 원본 파일이 줄어들어 사본을 만들지 않았습니다"
         );
+    }
+
+    #[test]
+    fn every_problem_of_a_server_has_words() {
+        let problems = [
+            RemoteProblem::LoginNeeded,
+            RemoteProblem::LoginRefused,
+            RemoteProblem::NotTrusted,
+            RemoteProblem::NoHost,
+            RemoteProblem::NotThatService,
+            RemoteProblem::TooOld,
+            RemoteProblem::BadKeyFile,
+            RemoteProblem::Lost,
+            RemoteProblem::Slow,
+            RemoteProblem::Refused,
+            RemoteProblem::Odd,
+        ];
+        // None shares its words with an error that is no server's: the kinds alone are not enough.
+        let mut seen: HashSet<_> = ERROR_KINDS.into_iter().map(error_kind).collect();
+        for problem in problems {
+            let words = server_problem(problem);
+            assert!(is_korean(words), "{problem:?}: {words:?}");
+            assert!(
+                !words.contains(". "),
+                "{problem:?} is one sentence: {words:?}"
+            );
+            assert!(
+                seen.insert(words),
+                "{problem:?} shares its words: {words:?}"
+            );
+        }
+        let failure = ItemFailure {
+            source: None,
+            target: None,
+            stage: rf_jobs::Stage::Write,
+            kind: RemoteProblem::LoginRefused.kind(),
+            message: String::new(),
+            reason: Some(FailureReason::Server(RemoteProblem::LoginRefused)),
+        };
+        let words = "사용자 이름이나 비밀번호가 맞지 않습니다";
+        assert_eq!(item_failure(&failure), words);
+        assert_eq!(error_ask_reason(&failure), words);
     }
 
     #[test]
@@ -6720,6 +6857,12 @@ mod tests {
             kind: CreateKind::Dir,
         };
         assert_eq!(job_detail(&create), "새 폴더 → 작업");
+        let folders = |names: &[&str]| JobSpec::MakeFolders {
+            parent: path("작업"),
+            names: names.iter().map(OsString::from).collect(),
+        };
+        assert_eq!(job_detail(&folders(&["1", "2"])), "폴더 2개 만들기 → 작업");
+        assert_eq!(job_detail(&folders(&["1"])), "1 → 작업");
         // A recovered job shows where, the middle of a long path left out.
         assert_eq!(
             recovered_job(&copy, "2026-10-28 22:08", true),

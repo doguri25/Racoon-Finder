@@ -968,9 +968,9 @@ pub(crate) fn finish_dir(ctx: &mut Ctx<'_>, source: &VPath, entry: &Entry, to: &
     }
     let mut patch = MetadataPatch::times_of(entry);
     patch.attributes = MetadataPatch::attributes_of(entry).attributes;
-    if let Err(error) = dst.set_metadata(to, &patch) {
-        ctx.warn_metadata(error, Some(source), Some(to));
-    }
+    let came = dst.set_metadata(to, &patch);
+    // A cancel ends the job at its next step.
+    let _ = ctx.see_to_metadata((&*dst, to), &patch, came, source, to);
 }
 
 /// Where an item goes.

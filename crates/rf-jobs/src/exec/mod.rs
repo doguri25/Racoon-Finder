@@ -9,6 +9,7 @@ mod dedupe;
 mod delete;
 mod desk;
 mod file;
+mod folders;
 mod hands;
 mod lately;
 mod link;
@@ -37,9 +38,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use rf_core::{Entry, EntryKind, Error, ErrorKind, FileId, Os, PathError, VPath, VolumeId};
+use rf_core::{
+    Entry, EntryKind, Error, ErrorKind, FileId, Os, PathError, RemoteProblem, Scheme, VPath,
+    VolumeId,
+};
 use rf_vfs::convert::Converter;
-use rf_vfs::{Provider, Vfs};
+use rf_vfs::{MetadataPatch, Provider, Vfs, working};
 
 use crate::conflict::{Conflict, ConflictAction};
 use crate::control::Control;
@@ -51,7 +55,8 @@ use crate::progress::{PROGRESS_INTERVAL, Progress, SPEED_WINDOW, SpeedMeter};
 use crate::report::{FailureReason, ItemFailure, JobReport, Outcome, Stage, Totals};
 use crate::resolver::{ErrorAction, PasswordAsk, Resolver};
 use crate::spec::{
-    ConflictPolicy, ErrorPolicy, FolderNames, JobKind, JobSpec, Partial, TransferSpec, Verify,
+    ConflictPolicy, ErrorPolicy, FolderNames, JobKind, JobSpec, Partial, TransferSpec, Unswept,
+    Verify,
 };
 
 use self::away::Places;
@@ -97,6 +102,9 @@ pub enum ExecEvent {
     /// The drives or network folders the job waits for, which are not there; `None` once they are back
     /// or the job is cancelled.
     Away(Option<Missing>),
+    /// Where the runs of the job before it may still have left temporary files, once it has looked. Somebody
+    /// else has to see to them: the job does not look again.
+    Unswept(Vec<Unswept>),
 }
 
 /// What a job runs with: where it finds the providers, who answers its questions, which
@@ -209,7 +217,8 @@ impl fmt::Debug for ExecEnv<'_> {
 }
 
 /// Runs the job `spec` as job `id` to its end and reports what happened. It blocks: call it
-/// on a worker thread, never on the UI thread.
+/// on a worker thread, never on the UI thread. All it asks of a provider meanwhile ends with its
+/// control ([`CancelToken::current`](rf_vfs::CancelToken::current)), on the threads it starts as well.
 ///
 /// The job plans first (it counts what it will do and sends [`ExecEvent::Planned`]), then
 /// runs, then sends a last [`ExecEvent::Progress`]. A panic anywhere in the job, the event
@@ -222,6 +231,7 @@ impl fmt::Debug for ExecEnv<'_> {
 /// [`Outcome::Completed`] otherwise.
 pub fn execute(id: JobId, spec: &JobSpec, env: &ExecEnv<'_>) -> JobReport {
     let started = Instant::now();
+    let _working = working(&env.control.cancel_token());
     let mut ctx = Ctx::new(id, env, JobReport::new(id, spec));
     let run = panic::catch_unwind(AssertUnwindSafe(|| run(&mut ctx, spec)));
     if let Err(payload) = run {
@@ -267,6 +277,7 @@ fn run(ctx: &mut Ctx<'_>, spec: &JobSpec) {
             rename::run_rename_many(ctx, items, before.as_deref());
         }
         JobSpec::Create { parent, name, kind } => simple::run_create(ctx, parent, name, *kind),
+        JobSpec::MakeFolders { parent, names } => folders::run(ctx, parent, names),
         JobSpec::MakeLink { links } => link::run_make_links(ctx, links),
         JobSpec::Pack(pack) => pack::run_pack(ctx, pack),
         JobSpec::Convert(convert) => convert::run_convert(ctx, convert),
@@ -395,16 +406,23 @@ impl Failed {
         self.reason.as_deref() == Some(reason)
     }
 
-    /// What is locked, and the archive it is in, when the step failed for want of a password.
-    fn locked(&self) -> Option<(VPath, VPath)> {
+    /// What is locked, and the archive or the server it is in, when the step failed for want of a
+    /// password.
+    fn locked(&self) -> Option<Locked> {
         let Cause::Error(Error::Io { path, .. }) = &self.cause else {
             return None;
         };
-        let wants_one = [ErrorKind::PasswordNeeded, ErrorKind::PasswordWrong];
-        if !wants_one.contains(&self.cause.kind()) {
+        let kind = self.cause.kind();
+        if ![ErrorKind::PasswordNeeded, ErrorKind::PasswordWrong].contains(&kind) {
             return None;
         }
-        Some((path.clone(), path.holder()?))
+        let server = root_of_server(path);
+        Some(Locked {
+            item: path.clone(),
+            // An archive does not say which password it was that did not fit: nobody has given one yet.
+            was_refused: server.is_some() && kind == ErrorKind::PasswordWrong,
+            holder: server.or_else(|| path.holder())?,
+        })
     }
 
     /// Names `path` as the path that was being written, unless a path is named already.
@@ -423,14 +441,14 @@ impl Failed {
 
     /// The record of this failure for a step on `source` and `target`; the item it is about, if one is
     /// named, is the source instead, and the path that was being written the target. The reason is the
-    /// one given, else the issue of a failure of an issue, else none.
+    /// one given, else the issue of a failure of an issue, else what was wrong with a server, else none.
     pub(crate) fn record(self, source: Option<&VPath>, target: Option<&VPath>) -> ItemFailure {
         let reason = self
             .reason
             .map(|reason| *reason)
             .or_else(|| match &self.cause {
                 Cause::Issue(issue) => Some(FailureReason::Issue(issue.clone())),
-                Cause::Error(_) => None,
+                Cause::Error(error) => error.remote_problem().map(FailureReason::Server),
             });
         ItemFailure {
             source: self.source.map(|path| *path).or_else(|| source.cloned()),
@@ -441,6 +459,46 @@ impl Failed {
             reason,
         }
     }
+}
+
+/// What a step failed on that needs a password.
+#[derive(Debug)]
+struct Locked {
+    item: VPath,
+    /// The file of the archive, or the root of the server.
+    holder: VPath,
+    /// Whether there was a password already, which the server did not take.
+    was_refused: bool,
+}
+
+/// The root of the server `path` is on, if it is on one.
+fn root_of_server(path: &VPath) -> Option<VPath> {
+    if path.scheme() != Scheme::Remote {
+        return None;
+    }
+    VPath::new(Scheme::Remote, path.authority()?, &[]).ok()
+}
+
+/// What a step that is done again was done again for.
+#[derive(Debug, Default)]
+struct Tries {
+    /// Whether somebody gave a password.
+    password: bool,
+    /// See [`Ctx::waits_for_place`].
+    blips: u32,
+    /// The most bytes it got done.
+    furthest: u64,
+}
+
+/// What becomes of a step that failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    /// It is done again.
+    Again,
+    /// It has failed.
+    Failed,
+    /// It has failed, for want of a password that nobody knows.
+    Locked,
 }
 
 /// Tags the error of a result with the step it happened in.
@@ -797,7 +855,8 @@ pub(crate) struct Ctx<'e> {
     /// Whether a metadata step has failed with `Unsupported` before, which is warned about
     /// once per job (see [`warn_metadata`](Self::warn_metadata)).
     metadata_unsupported: bool,
-    /// The archives nobody gave the password of: what is locked in them fails without a question.
+    /// The archives and servers nobody gave the password of: what is locked in them fails without a
+    /// question.
     locked: HashSet<VPath>,
     /// What a transfer put at its targets, by [`fold_path`], when two of its items go to one name
     /// (see [`watch_own_items`](Self::watch_own_items)); `None` when no two do.
@@ -1105,12 +1164,12 @@ impl<'e> Ctx<'e> {
     /// and skips it (for every later failure too with `apply_to_all`), `Abort` records it and
     /// stops the job.
     ///
-    /// A step that needs the password of an archive is no failure while somebody may know it: the
-    /// resolver is asked for it whatever the policy says (see [`unlock`](Self::unlock)), and with
+    /// A step that needs the password of an archive or a server is no failure while somebody may know
+    /// it: the resolver is asked for it whatever the policy says (see [`unlock`](Self::unlock)), and with
     /// the right one `op` runs again. Without one the step fails, and nobody is asked what to do
     /// about it.
     ///
-    /// A step that failed because a drive or a network folder is not there any more is no failure
+    /// A step that failed because a drive, a network folder or a server is not there any more is no failure
     /// either: the job waits until that is back, whatever the policy says, and `op` runs again.
     ///
     /// `report.done.bytes` keeps only the bytes of steps that worked: a step that fails or is
@@ -1139,8 +1198,7 @@ impl<'e> Ctx<'e> {
         target: Option<&VPath>,
         mut op: impl FnMut(&mut Ctx<'e>) -> Result<T, Failed>,
     ) -> Attempt<T> {
-        let mut tried = false;
-        let mut blips = 0;
+        let mut tries = Tries::default();
         loop {
             let result = op(self);
             let counted = std::mem::take(&mut self.step_bytes);
@@ -1149,24 +1207,14 @@ impl<'e> Ctx<'e> {
                 Err(failed) => failed,
             };
             self.report.done.bytes = self.report.done.bytes.saturating_sub(counted);
-            match self.is_worth_another_try(&mut failed, &mut blips) {
-                Ok(true) => continue,
-                Ok(false) => {}
+            let stays_locked = match self.goes_again(&mut failed, counted, &mut tries) {
+                Ok(Next::Again) => continue,
+                Ok(next) => next == Next::Locked,
                 Err(_) => {
                     self.stop(Stopped::Cancelled);
                     return Attempt::Stop;
                 }
-            }
-            let mut stays_locked = false;
-            if self.interactive
-                && let Some((item, archive)) = failed.locked()
-            {
-                match self.unlock(&item, &archive, &mut tried) {
-                    Ok(true) => continue,
-                    Ok(false) => stays_locked = true,
-                    Err(error) => failed.cause = error.into(),
-                }
-            }
+            };
             let failure = failed.record(source, target);
             let action = match policy {
                 _ if self.skip_failures => ErrorAction::Skip,
@@ -1219,6 +1267,40 @@ impl<'e> Ctx<'e> {
         })
     }
 
+    /// What becomes of a step that `failed` after it had got `counted` bytes done: it runs again once what
+    /// it lacked is there, a drive or a password. Fails once the job is cancelled.
+    fn goes_again(
+        &mut self,
+        failed: &mut Failed,
+        counted: u64,
+        tries: &mut Tries,
+    ) -> rf_core::Result<Next> {
+        // A line that breaks time and again still gets a large file there, as long as each time it gets
+        // further than before.
+        if counted >= tries.furthest.saturating_add(self.env.checkpoints.bytes) {
+            tries.furthest = counted;
+            tries.blips = 0;
+        }
+        loop {
+            if self.is_worth_another_try(failed, &mut tries.blips)? {
+                return Ok(Next::Again);
+            }
+            let locked = failed.locked().filter(|_| self.interactive);
+            let Some(locked) = locked else {
+                return Ok(Next::Failed);
+            };
+            match self.unlock(&locked, &mut tries.password) {
+                Ok(true) => return Ok(Next::Again),
+                Ok(false) => return Ok(Next::Locked),
+                // That may be a server that went away meanwhile.
+                Err(error) => {
+                    failed.cause = error.into();
+                    failed.lost = None;
+                }
+            }
+        }
+    }
+
     /// Whether a step that `failed` is to run again, since a drive was not there and is now, with what
     /// the job had put on it. Fails once the job is cancelled. See
     /// [`waits_for_place`](Self::waits_for_place) for `blips`.
@@ -1241,13 +1323,19 @@ impl<'e> Ctx<'e> {
         }
     }
 
-    /// Asks for the password of `archive` until it opens `item` in it: `true` once it does, `false`
-    /// when none comes, and then the job asks no more for this archive. `tried` says whether one
-    /// was given for this step before. An error is what else is wrong with the archive.
-    fn unlock(&mut self, item: &VPath, archive: &VPath, tried: &mut bool) -> rf_core::Result<bool> {
+    /// Asks for the password of what is `locked` until that opens: `true` once it does, `false` when
+    /// none comes, and then the job asks no more for this archive or server. `tried` says whether one
+    /// was given for this step before. An error is what else is wrong with the archive or the server.
+    fn unlock(&mut self, locked: &Locked, tried: &mut bool) -> rf_core::Result<bool> {
+        let Locked {
+            item,
+            holder: archive,
+            was_refused,
+        } = locked;
         if self.locked.contains(archive) {
             return Ok(false);
         }
+        *tried |= was_refused;
         loop {
             let ask = PasswordAsk {
                 archive: archive.clone(),
@@ -1390,13 +1478,50 @@ impl<'e> Ctx<'e> {
         source: Option<&VPath>,
         target: Option<&VPath>,
     ) {
-        if error.kind() == ErrorKind::Unsupported {
+        self.warn_undressed(Failed::new(Stage::Metadata, error), source, target);
+    }
+
+    /// [`warn_metadata`](Self::warn_metadata) of what `failed`.
+    fn warn_undressed(&mut self, failed: Failed, source: Option<&VPath>, target: Option<&VPath>) {
+        if failed.cause.kind() == ErrorKind::Unsupported {
             if self.metadata_unsupported {
                 return;
             }
             self.metadata_unsupported = true;
         }
-        self.warn(Failed::new(Stage::Metadata, error), source, target);
+        self.warn(failed, source, target);
+    }
+
+    /// Sees to it that the item at `path` of `dst`, a copy of `source` that is to be at `target`, has what
+    /// `patch` says, once that `came` of giving it that. A failure is a warning
+    /// ([`warn_metadata`](Self::warn_metadata)); but where the line to a server broke, the server is waited
+    /// for and told again: a file there without its time is taken for another one than its source. Fails
+    /// once the job is cancelled.
+    pub(crate) fn see_to_metadata(
+        &mut self,
+        (dst, path): (&dyn Provider, &VPath),
+        patch: &MetadataPatch,
+        mut came: rf_core::Result<()>,
+        source: &VPath,
+        target: &VPath,
+    ) -> rf_core::Result<()> {
+        let mut blips = 0;
+        while let Err(error) = came {
+            if error.kind() == ErrorKind::Cancelled {
+                return Err(error);
+            }
+            let is_cut = error.remote_problem().is_some_and(|problem| {
+                use RemoteProblem::{Lost, NoHost, Slow};
+                matches!(problem, Lost | NoHost | Slow)
+            });
+            let mut failed = Failed::new(Stage::Metadata, error);
+            if !is_cut || !self.waits_for_place(&mut failed, &mut blips)? {
+                self.warn_undressed(failed, Some(source), Some(target));
+                break;
+            }
+            came = dst.set_metadata(path, patch);
+        }
+        Ok(())
     }
 
     /// Every child of the folder `dir` of `provider`. All the batches are gathered before the

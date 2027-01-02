@@ -206,17 +206,19 @@ fn copy_once(ctx: &mut Ctx<'_>, from: Source<'_>, goal: Goal<'_>) -> Result<(), 
     }
     // An item that is no regular file by now (a FIFO put in the file's place) is refused by
     // the open itself (`Provider::open_read`).
-    let reader = src.open_read(source).map_err(open_failed)?;
+    let mut reader = src.open_read(source).map_err(open_failed)?;
     let (tmp, begun) = if let Some(left) = partial::take_up(ctx, from, dst, target)? {
         left
     } else if let Some(done) = shortcut_once(ctx, from, goal, &tmp) {
         return done;
     } else {
-        let begun = Begun::new(ctx, from, dst, &tmp)?;
-        (tmp, begun)
+        match Begun::new(ctx, from, &mut *reader, dst, &tmp) {
+            Ok(begun) => (tmp, begun),
+            Err(failed) => return Err(not_begun(ctx, source, dst, &tmp, failed)),
+        }
     };
     // Only now is there a file of ours at `tmp`. If `CreateNew` failed, whatever is at that
-    // path is not ours and stays.
+    // path is not ours and stays, but for what a server may have made.
     let mut guard = TempGuard::new(ctx, dst, &tmp, Some(source));
     let mut done = finish_copy(ctx, from, goal, reader, begun, &tmp);
     let stays = match &mut done {
@@ -227,6 +229,24 @@ fn copy_once(ctx: &mut Ctx<'_>, from: Source<'_>, goal: Goal<'_>) -> Result<(), 
         guard.disarm();
     }
     done
+}
+
+/// What `failed` as the temporary file `tmp` of `source` was to be made, which goes all the same where a
+/// server may have made it.
+fn not_begun(
+    ctx: &mut Ctx<'_>,
+    source: &VPath,
+    dst: &dyn Provider,
+    tmp: &VPath,
+    mut failed: Failed,
+) -> Failed {
+    if partial::is_maybe_made(dst, &failed) {
+        let mut guard = TempGuard::new(ctx, dst, tmp, Some(source));
+        if ctx.sweeps(&mut failed, tmp) {
+            guard.disarm();
+        }
+    }
+    failed
 }
 
 /// [`copy_once`] for a file that need not be read for it. `None` when it must be, and nothing was made.
@@ -302,7 +322,7 @@ fn finish_made(
     goal: Goal<'_>,
     tmp: &VPath,
 ) -> Result<(), Failed> {
-    dress(from, goal.dst, tmp).tell(ctx, from.path, goal.target);
+    dress(from, goal.dst, tmp).see_to(ctx, from, goal, tmp)?;
     if let Some(folder) = goal.own_folder {
         refuse_own_folder(from.provider, folder, tmp, from.path)?;
     }
@@ -317,11 +337,22 @@ pub(super) struct Dressed {
 }
 
 impl Dressed {
-    /// Warns of it.
-    fn tell(self, ctx: &mut Ctx<'_>, source: &VPath, target: &VPath) {
-        for error in [self.extras, self.times].into_iter().flatten() {
-            ctx.warn_metadata(error, Some(source), Some(target));
+    /// Warns of it, once a server that the line to broke has had another chance. Fails once the job is
+    /// cancelled.
+    fn see_to(
+        self,
+        ctx: &mut Ctx<'_>,
+        from: Source<'_>,
+        goal: Goal<'_>,
+        tmp: &VPath,
+    ) -> Result<(), Failed> {
+        if let Some(error) = self.extras {
+            ctx.warn_metadata(error, Some(from.path), Some(goal.target));
         }
+        let times = MetadataPatch::times_of(from.entry);
+        let came = self.times.map_or(Ok(()), Err);
+        ctx.see_to_metadata((goal.dst, tmp), &times, came, from.path, goal.target)
+            .at(Stage::Metadata)
     }
 }
 
@@ -368,12 +399,13 @@ pub(super) fn name_made(
         commit,
         own_folder,
     };
-    dressed.tell(ctx, from.path, target);
-    let mut done = match own_folder {
-        Some(folder) => refuse_own_folder(from.provider, folder, temp.path(), from.path),
-        None => Ok(()),
-    }
-    .and_then(|()| give_name_and_attributes(ctx, from, goal, temp.path()));
+    let mut done = dressed
+        .see_to(ctx, from, goal, temp.path())
+        .and_then(|()| match own_folder {
+            Some(folder) => refuse_own_folder(from.provider, folder, temp.path(), from.path),
+            None => Ok(()),
+        })
+        .and_then(|()| give_name_and_attributes(ctx, from, goal, temp.path()));
     let stays = match &mut done {
         Ok(()) => true,
         Err(failed) => ctx.sweeps(failed, temp.path()),
@@ -424,7 +456,7 @@ fn give_name(
         over,
     };
     if let Err(error) = dst.rename(temp, target, commit)
-        && !file.has_its_name(dst)
+        && !file.is_named_after(&error, dst)
     {
         if let Some(sent) = sent {
             ctx.give_back(dst, sent);

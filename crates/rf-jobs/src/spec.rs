@@ -185,7 +185,7 @@ pub struct Resumes {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<KnownVolume>,
     /// The folders they made temporary files in that could not be looked through since: what is left
-    /// of those files goes first.
+    /// of those files goes first, or after the job where nobody can look until then.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unswept: Vec<Unswept>,
 }
@@ -551,6 +551,15 @@ pub enum JobSpec {
         name: OsString,
         kind: CreateKind,
     },
+    /// Makes an empty folder in `parent` for each of `names` (EDU-02). A name that is taken, by a folder
+    /// or by anything else, is passed over: what is there stays as it is, and no numbered name comes
+    /// beside it. So a run after one that was cut off makes what is missing. A name that cannot be one
+    /// fails alone. Its kind is [`JobKind::Create`], and the report's undo record is
+    /// [`UndoRecord::FoldersMade`], of those this run made.
+    MakeFolders {
+        parent: VPath,
+        names: Vec<OsString>,
+    },
     /// Makes links (OPS-08): for each `(target, at, kind)` a link of `kind` to `target`, called
     /// as `at` says, and under the first free numbered name when that is taken (`a - 바로 가기
     /// (2).lnk`). The targets are never touched, and a target that is not there still gets its
@@ -686,7 +695,7 @@ impl JobSpec {
             Self::Rename { .. } | Self::ComposeNames { .. } | Self::RenameMany { .. } => {
                 JobKind::Rename
             }
-            Self::Create { .. } => JobKind::Create,
+            Self::Create { .. } | Self::MakeFolders { .. } => JobKind::Create,
             Self::MakeLink { .. } => JobKind::Link,
             Self::Pack(_) => JobKind::Pack,
             Self::Convert(_) => JobKind::Convert,
@@ -750,6 +759,17 @@ impl JobSpec {
         }
     }
 
+    /// The folders in which runs of this job before it may have left temporary files ([`Resumes`]).
+    pub(crate) fn unswept_left(&self) -> Vec<Unswept> {
+        match self {
+            Self::Transfer(spec) => {
+                let before = spec.resumes.as_ref();
+                before.map_or_else(Vec::new, |before| before.unswept.clone())
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// The rings that runs of this job before it left ([`Ring`]).
     pub(crate) fn rings_left(&self) -> Vec<Ring> {
         match self {
@@ -771,10 +791,10 @@ impl JobSpec {
     /// Whether the job writes a journal. A rename or a create is one atomic step and needs
     /// none; a transfer or a delete works through many items one by one and keeps one, and so
     /// does an undo, which may move, copy or trash as many, and a job that makes several
-    /// links, gives many names or joins the letters of many. A link job leaves no temporary file for recovery to
-    /// remove; its journal lines let
-    /// the next start say that it was cut off. Run again, it numbers the links that were made
-    /// already, as a copy under `ConflictPolicy::AutoRename` does. The jobs on the trash keep
+    /// links or folders, gives many names or joins the letters of many. A link job leaves no temporary
+    /// file for recovery to remove; its journal lines let the next start say that it was cut off. Run
+    /// again, it numbers the links that were made already, as a copy under `ConflictPolicy::AutoRename`
+    /// does; a job that makes folders passes those over that are there. The jobs on the trash keep
     /// none: each item is one rename or one delete, and what a crash cut off is seen in the trash
     /// itself. Nor does a copy made to be opened ([`TransferSpec::to_open`]).
     pub fn journaled(&self) -> bool {
@@ -783,6 +803,7 @@ impl JobSpec {
             Self::Delete(_)
             | Self::DeleteCopies(_)
             | Self::MakeLink { .. }
+            | Self::MakeFolders { .. }
             | Self::ComposeNames { .. }
             | Self::RenameMany { .. }
             | Self::Pack(_)

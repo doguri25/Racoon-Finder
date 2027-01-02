@@ -139,6 +139,9 @@ impl UndoRecord {
             UndoRecord::LinksMade { at: links } | UndoRecord::LinksRemoved { links } => {
                 links.iter().map(|(at, ..)| at).collect()
             }
+            UndoRecord::FoldersMade { at } | UndoRecord::FoldersRemoved { at } => {
+                at.iter().collect()
+            }
         })
     }
 }
@@ -225,6 +228,15 @@ pub enum UndoRecord {
     LinksRemoved {
         links: Vec<(VPath, LinkKind, VPath)>,
     },
+    /// The empty folders a job made, in the order it made them, and not one that was there before. An undo
+    /// takes away those that are empty still, and leaves every other.
+    FoldersMade {
+        at: Vec<VPath>,
+    },
+    /// The folders an undo took away: a redo makes them again at the very same places.
+    FoldersRemoved {
+        at: Vec<VPath>,
+    },
     /// What a sync did, or an undo of one, step by step in the order it was done, each as the record of
     /// a job that does only that: what gave way to copies went to the trash, the copies were made, and
     /// what was to go went to the trash. An undo goes from the last step to the first.
@@ -243,7 +255,7 @@ pub enum UndoRecord {
 
 impl UndoRecord {
     /// The number of items the record covers: the length of its list for a copy, a move, a
-    /// trash, a restore, for links, for many names and for a sync, and 1 for the others.
+    /// trash, a restore, for links, for folders, for many names and for a sync, and 1 for the others.
     pub fn item_count(&self) -> usize {
         match self {
             Self::Copied { created, .. } => created.len(),
@@ -251,6 +263,7 @@ impl UndoRecord {
             Self::RenamedMany { items } => items.len(),
             Self::Trashed { items } | Self::Restored { items } => items.len(),
             Self::LinksMade { at: links } | Self::LinksRemoved { links } => links.len(),
+            Self::FoldersMade { at } | Self::FoldersRemoved { at } => at.len(),
             Self::Synced { items, .. } => *items,
             Self::Renamed { .. } | Self::Created { .. } | Self::Removed { .. } => 1,
         }
