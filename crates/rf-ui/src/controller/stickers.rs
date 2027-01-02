@@ -22,6 +22,7 @@ use turns::{Followings, Turn};
 use super::{Controller, Posted, spawn_worker};
 use crate::config_file::Saver;
 use crate::loader::{LoadEvent, Proved, Snapshot};
+use crate::state::menu::MenuItem;
 use crate::state::{AppState, StickerMenu, WornMenu, is_on};
 use crate::stickers::Stickers;
 use crate::stickers::file::{self, FILE, Loaded, News};
@@ -535,6 +536,15 @@ impl Controller {
             self.stickers.learned(since, proved);
             self.share_stickers();
         }
+    }
+
+    /// The menu of the labels that the search window can ask for ([`AppState::search_labels`]).
+    pub(super) fn search_labels(&self) -> Vec<MenuItem> {
+        let state = self.state.borrow();
+        state
+            .as_ref()
+            .map(AppState::search_labels)
+            .unwrap_or_default()
     }
 
     /// What the filter box's menu has about labels and tags ([`AppState::worn_menu`]).

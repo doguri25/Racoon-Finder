@@ -107,6 +107,8 @@ enum About {
     /// `batch-kinds`, `batch-variables:AT` and `batch-presets`: a menu of the window that gives many
     /// items new names.
     Batch(BatchMenu),
+    /// `search-labels`: the labels that the search window can ask for.
+    SearchLabels,
 }
 
 /// What a row of the sidebar that is no favorite was as its menu opened, which makes the menu's items.
@@ -175,6 +177,7 @@ impl About {
                 .ok()
                 .map(|at| About::Batch(BatchMenu::Variables { at })),
             "batch-presets" => Some(About::Batch(BatchMenu::Presets)),
+            "search-labels" => Some(About::SearchLabels),
             _ => None,
         }
     }
@@ -614,6 +617,10 @@ fn items_of(window: &MainWindow, about: About) -> (String, Vec<MenuItem>) {
         ),
         About::FavoritesBlank { .. } => (word("sidebar-menu-name"), favorites_blank_menu(&word)),
         About::Batch(menu) => batch_items(window, menu),
+        About::SearchLabels => {
+            let items = crate::windows::with_window(window, super::Controller::search_labels);
+            (word("column-label"), items.unwrap_or_default())
+        }
         About::AddFolder { of, .. } => match of {
             RowIs::Trash => (word("trash-menu-name"), trash_menu(&word, &key)),
             RowIs::Collection => (word("collection-menu-name"), collection_menu(&word, &key)),
@@ -1017,6 +1024,9 @@ fn carry_out(window: &MainWindow, about: About, id: &MenuId) {
         }
         About::Batch(menu) => {
             crate::windows::with_window(window, |c| c.batch_menu_chosen(menu, id.as_str()));
+        }
+        About::SearchLabels => {
+            window.invoke_search_chosen("label".into(), id.as_str().parse().unwrap_or_default());
         }
     }
 }

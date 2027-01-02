@@ -60,7 +60,7 @@ use crate::pick::{POLICIES, PickPurpose, PickRequest, Picker, overwrites, valida
 use crate::places::{Place, PlaceKind, recent_slot, worn_slot};
 use crate::preview::{DocumentPreview, Drawer, FontPreview, PreviewContent};
 use crate::properties::{self, Properties, Verdict};
-use crate::search::{SearchError, SearchField, SearchKind};
+use crate::search::{SearchError, SearchField, SearchKind, SearchLabel};
 use crate::selection::Selection;
 use crate::settings::{DragDefault, FilterBy, FontScale, OpenIn};
 use crate::state::drop_rule::DropChoice;
@@ -363,7 +363,9 @@ impl PaneModels {
             },
             deep: deep.is_some(),
             deep_title: deep
-                .map_or_else(String::new, |d| words::deep_title(d.asked()))
+                .map_or_else(String::new, |d| {
+                    words::deep_title(d.asked(), |label| tab.worn().label_name(label))
+                })
                 .into(),
             deep_note: deep
                 .map_or_else(String::new, |d| words::deep_note(d, tab.unfiltered()))
@@ -4018,8 +4020,9 @@ pub fn pattern_view(dialog: &PatternDialog) -> PatternView {
 }
 
 /// The search window (찾기): the texts its fields were given (it takes them when `serial`
-/// changes), its choices, and why the fields ask for nothing, with the fields that are wrong.
-pub fn search_view(dialog: &SearchDialog) -> SearchView {
+/// changes), its choices, and why the fields ask for nothing, with the fields that are wrong. `label` is what
+/// the chosen label is called.
+pub fn search_view(dialog: &SearchDialog, label: &str) -> SearchView {
     let form = &dialog.form;
     let number = |at: Option<usize>| at.and_then(|at| i32::try_from(at).ok()).unwrap_or(0);
     let texts = SearchField::ALL.map(|field| SharedString::from(dialog.initial.text(field)));
@@ -4027,6 +4030,8 @@ pub fn search_view(dialog: &SearchDialog) -> SearchView {
         let about = |error: &SearchError| error.fields().contains(&field);
         dialog.errors.iter().any(about)
     });
+    let offers = dialog.words.offers.iter();
+    let offers = offers.map(|tag| SharedString::from(tag.text()));
     SearchView {
         serial: dialog.serial,
         place: words::search_place(&folder_label(&dialog.folder)).into(),
@@ -4036,6 +4041,16 @@ pub fn search_view(dialog: &SearchDialog) -> SearchView {
         content_regex: form.content_regex,
         match_case: form.match_case,
         kind: number(SearchKind::ALL.iter().position(|kind| *kind == form.kind)),
+        label: number(SearchLabel::all().position(|label| label == form.label)),
+        label_name: label.into(),
+        label_color: match form.label {
+            SearchLabel::Is(label) => i32::from(label.number()),
+            SearchLabel::Any | SearchLabel::Some => 0,
+        },
+        tags: form.tags.as_str().into(),
+        tags_taken: dialog.takes,
+        offers: offers.collect::<Vec<_>>().as_slice().into(),
+        offer_at: dialog.words.at.map_or(-1, |at| number(Some(at))),
         by_created: form.by_created,
         readonly: form.readonly,
         hidden: form.hidden,

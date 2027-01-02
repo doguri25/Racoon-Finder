@@ -31,7 +31,7 @@ const LONGEST: Duration = Duration::from_secs(5);
 const FOLDERS_LISTED: usize = 200;
 
 /// Which disks the folders of the items are on, each asked once.
-struct Disks {
+pub(super) struct Disks {
     vfs: Vfs,
     stickers: Arc<Stickers>,
     folders: HashMap<VPath, OnceLock<Option<DiskSeen>>>,
@@ -40,7 +40,11 @@ struct Disks {
 }
 
 impl Disks {
-    fn new<'a>(vfs: Vfs, stickers: Arc<Stickers>, items: impl Iterator<Item = &'a VPath>) -> Disks {
+    pub(super) fn new<'a>(
+        vfs: Vfs,
+        stickers: Arc<Stickers>,
+        items: impl Iterator<Item = &'a VPath>,
+    ) -> Disks {
         let folders = items.filter_map(VPath::parent);
         Disks {
             vfs,
@@ -51,7 +55,7 @@ impl Disks {
     }
 
     /// The disk that the item at `path` is on, or would be; `None` when it does not tell. Blocks.
-    fn of(&self, path: &VPath) -> Option<&DiskSeen> {
+    pub(super) fn of(&self, path: &VPath) -> Option<&DiskSeen> {
         let folder = self.folders.get(&path.parent()?)?;
         folder.get_or_init(|| self.ask(path)).as_ref()
     }
@@ -77,7 +81,7 @@ impl Disks {
     }
 
     /// All disks found so far, one that is mounted in another before that.
-    fn all(&self) -> Vec<DiskSeen> {
+    pub(super) fn all(&self) -> Vec<DiskSeen> {
         let mut all: Vec<DiskSeen> = Vec::new();
         for (_, disk) in &*self.found() {
             if !all.contains(disk) {
@@ -237,7 +241,7 @@ impl Worker {
         self.ask_for(&items, teller, &is_enough, &mut { list }, &later);
     }
 
-    fn tell(&self, event: LoadEvent) {
+    pub(super) fn tell(&self, event: LoadEvent) {
         if !self.cancel.is_cancelled() {
             emit(&self.shared, event);
         }

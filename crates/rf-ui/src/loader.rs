@@ -51,9 +51,11 @@ use crate::stickers::meet::Met;
 
 mod collected;
 mod disks;
+mod sought;
 mod wearing;
 
 pub use disks::{Proved, ShownList, Snapshot};
+use sought::{query_again, query_below};
 
 /// What a tab asks the [`Loader`] for: the listing of `path` in the order `sort`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -476,6 +478,7 @@ impl Loader {
             .collect();
         let names = asked.rows.iter().map(|row| row.name.as_os_str());
         let listed: HashSet<&OsStr> = names.filter(|name| was.contains(name)).collect();
+        let query = query_again(&self.vfs, asked, |name| listed.contains(name));
         // The names a rename has taken away, unless a later one gave them back: the disk may
         // still find the item under one that differs from its new name in case alone.
         let fold = |name: &OsStr| fold_name(name, NameFolding::CaseAndForm);
@@ -505,7 +508,7 @@ impl Loader {
                     &asked.folder,
                     name,
                     keep,
-                    &asked.deep.query,
+                    &query,
                     &asked.deep.scope,
                     MAX_FOUND,
                     cancel,
@@ -1239,7 +1242,10 @@ impl Worker {
         deep: &DeepRequest,
     ) -> rf_core::Result<()> {
         let (folder, generation) = (&request.path, request.generation);
-        self.look(generation).below(folder, &request.stickers);
+        let (query, mut asked) = query_below(&self.vfs, folder, deep, &request.stickers);
+        if query.places.is_none() {
+            self.look(generation).below(folder, &request.stickers);
+        }
         let mut sort = request.sort;
         let mut aside = request.aside_for(sort);
         let mut rows: Vec<Row> = Vec::new();
@@ -1253,7 +1259,11 @@ impl Worker {
             put_in_order(rows, order, aside);
             true
         };
-        let found = |rows: &[Row], sort: SortSpec, done: Option<Walked>| {
+        let mut found = |rows: &[Row], sort: SortSpec, done: Option<Walked>| {
+            for seen in asked.take_new() {
+                let seen = Box::new(seen);
+                self.tell(LoadEvent::Disk { generation, seen });
+            }
             emit(
                 &self.shared,
                 LoadEvent::Found {
@@ -1268,7 +1278,7 @@ impl Worker {
         let walked = walk(
             provider,
             folder,
-            &deep.query,
+            &query,
             &deep.scope,
             MAX_FOUND,
             &self.cancel,
@@ -1449,7 +1459,9 @@ mod tests {
             deep: Arc::new(DeepRequest {
                 query: Query::default(),
                 scope: Scope::default(),
+                sought: None,
             }),
+            stickers: Snapshot::default(),
             items: items
                 .iter()
                 .map(|(name, was)| Touched {
@@ -1539,7 +1551,9 @@ mod tests {
                     ..Query::default()
                 },
                 scope: Scope::default(),
+                sought: None,
             }),
+            stickers: Snapshot::default(),
             items: vec![Touched {
                 name: "sub".into(),
                 was: None,

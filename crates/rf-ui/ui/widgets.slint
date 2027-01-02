@@ -710,6 +710,7 @@ export component Field inherits Rectangle {
     // shows at the cursor but is not in `text`, and `edited` comes only once it is committed.
     // Enter meanwhile is not `accepted`: it would take the text without the syllable.
     out property <bool> composing: input.preedit-text != "";
+    out property <string> letters: input.preedit-text;
     out property <bool> has-focus: input.has-focus;
     // The place of the cursor in the text, in bytes.
     out property <int> cursor: input.cursor-position-byte-offset;

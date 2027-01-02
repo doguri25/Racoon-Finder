@@ -122,17 +122,17 @@ use crate::places::{self, Place};
 use crate::preview::{self, PREVIEW_DELAY};
 use crate::properties::{MeasureNews, Tally};
 use crate::resolver::Question;
-use crate::search::{SearchField, SearchKind};
+use crate::search::{SearchField, SearchKind, SearchLabel};
 use crate::settings::{
     FilterBy, FontScale, Look, OnError, PickStart, Session, Settings, Waiting, WindowSession,
 };
 use crate::state::long_press::Spot;
 use crate::state::{
     AppState, ClipboardFailure, ClipboardWork, CollectionAsk, Column, DropSpot, EJECT_COMMAND,
-    Effect, Ejects, Flight, Hover, JobSeed, LEFT, Layout, LinkFacts, MenuShown, Paging, PathForm,
-    PickedIn, RIGHT, RecentAt, SavedPlace, Screen, ShellWork, SideRow, StickerAsk, Subfolders,
-    TRASH_COMMANDS, TreeMode, USAGE_COMMAND, Unkept, asked_target, by_trash, dropped_effect,
-    preview_width, start_folders, start_place,
+    Effect, Ejects, Flight, Hover, JobSeed, LEFT, Layout, LinkFacts, MenuShown, OfferKey, Paging,
+    PathForm, PickedIn, RIGHT, RecentAt, SavedPlace, Screen, ShellWork, SideRow, StickerAsk,
+    Subfolders, TRASH_COMMANDS, TreeMode, USAGE_COMMAND, Unkept, asked_target, by_trash,
+    dropped_effect, preview_width, start_folders, start_place,
 };
 use crate::stickers::past::Said;
 use crate::ui_bridge::{
@@ -1345,8 +1345,20 @@ fn connect_search(window: &MainWindow, id: WindowId) {
     window.on_search_chosen(move |name, value| {
         let at = usize::try_from(value).unwrap_or(0);
         let on = value != 0;
+        let offer = match name.as_str() {
+            "offer-up" => Some(OfferKey::Up),
+            "offer-down" => Some(OfferKey::Down),
+            "offer-take" => Some(OfferKey::Take(at)),
+            "offer-close" => Some(OfferKey::Close),
+            _ => None,
+        };
+        if let Some(key) = offer {
+            change(&|state| state.search_offer(key));
+            return;
+        }
         change(&|state| {
             state.search_changed(|form| match name.as_str() {
+                "label" => form.label = SearchLabel::all().nth(at).unwrap_or_default(),
                 "name-by" => form.name_by = SEARCH_NAMES.get(at).copied().unwrap_or_default(),
                 "content-regex" => form.content_regex = on,
                 "match-case" => form.match_case = on,
@@ -1358,6 +1370,10 @@ fn connect_search(window: &MainWindow, id: WindowId) {
                 _ => {}
             });
         });
+    });
+    window.on_search_composed(move |letters, at| {
+        let at = usize::try_from(at).unwrap_or(0);
+        change(&|state| state.search_composed(&letters, at));
     });
     window.on_search_cleared(move || change(&AppState::search_cleared));
     window.on_search_accepted(move || {
@@ -5006,8 +5022,9 @@ impl Controller {
     /// ([`Loader::recheck`]): the answer ([`LoadEvent::Rechecked`]) lets the tab's next look go.
     /// A look that was stopped does not answer: its tab has another generation by then, or the
     /// window rests.
-    fn look_again(&self, asked: Recheck) {
+    fn look_again(&self, mut asked: Recheck) {
         let id = self.id;
+        asked.stickers = Snapshot(self.stickers.all());
         let loader = self.loader.clone();
         let generation = asked.generation;
         let cancel = self
@@ -6375,7 +6392,8 @@ impl Controller {
                 window.set_pattern_view(ui_bridge::pattern_view(dialog));
             }
             Some(Modal::Search(dialog)) => {
-                window.set_search_view(ui_bridge::search_view(dialog));
+                let label = state.search_label_name(dialog.form.label);
+                window.set_search_view(ui_bridge::search_view(dialog, &label));
             }
             Some(Modal::Batch(batch)) => {
                 window.set_batch_view(self.batch.view(batch));

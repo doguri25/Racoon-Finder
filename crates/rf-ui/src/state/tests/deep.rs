@@ -597,7 +597,7 @@ fn a_renamed_row_keeps_its_folder() {
 }
 
 /// Ends the job `spec`, followed as `work`, with the report `edit` makes.
-fn ended(
+pub(super) fn ended(
     state: &mut AppState,
     spec: &JobSpec,
     work: JobWork,
@@ -618,7 +618,7 @@ fn ended(
     })
 }
 
-fn rechecks(effects: &[Effect]) -> Vec<&Recheck> {
+pub(super) fn rechecks(effects: &[Effect]) -> Vec<&Recheck> {
     effects
         .iter()
         .filter_map(|effect| match effect {

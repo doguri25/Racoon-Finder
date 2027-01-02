@@ -13,7 +13,8 @@
 //! ([`under_heads`]).
 //!
 //! No watch follows such a list: what a job of the app changes is looked at again
-//! ([`Tab::recheck`]), one look after another, and F5 walks again.
+//! ([`Tab::recheck`]), one look after another, and F5 walks again. A search for a label or for tags
+//! follows these besides, by which its rows are found ([`Tab::follow_sought`]).
 //!
 //! [`Loader::request`]: crate::loader::Loader::request
 //! [`LoadEvent::Found`]: crate::loader::LoadEvent::Found
@@ -30,10 +31,19 @@ use serde::{Deserialize, Serialize};
 use super::{INLINE_SORT_ROWS, LoadStatus, Row, Tab, put_in_order};
 use crate::collections;
 use crate::gathered::{is_gathered, wears_at};
-use crate::loader::LoadRequest;
-use crate::search::Search;
+use crate::loader::{LoadRequest, Snapshot};
+use crate::search::{Search, Sought};
 use crate::state::Column;
-use crate::stickers::Wears;
+use crate::stickers::sought::Most;
+use crate::stickers::{Stickers, Wears};
+
+/// For how much the rows of a search for a label or for tags are looked at again one by one when that is
+/// another. To tell it takes the thread of the window some milliseconds at most; for more the search is run
+/// again, which takes no longer then.
+const MOST_AGAIN: Most = Most {
+    items: 10_000,
+    others: 1_000,
+};
 
 /// Which rows a flat view has, kept with the settings: `flat_view = "files"`, `"all"` or
 /// `"by-folder"`.
@@ -74,10 +84,12 @@ impl Asked {
                     visibility,
                     ..Scope::default()
                 },
+                sought: None,
             },
             Asked::Search(search) => DeepRequest {
                 query: search.query.clone(),
                 scope: search.scope(visibility),
+                sought: search.sought.clone(),
             },
         }
     }
@@ -88,6 +100,9 @@ impl Asked {
 pub struct DeepRequest {
     pub query: Query,
     pub scope: Scope,
+    /// What the items have to wear: the worker walks no folder then, but looks at those that are known to
+    /// wear it.
+    pub sought: Option<Arc<Sought>>,
 }
 
 /// An item below a tab's folder that a job of the app changed, made or took away, by the name
@@ -111,6 +126,19 @@ pub struct Recheck {
     pub deep: Arc<DeepRequest>,
     pub items: Vec<Touched>,
     pub rows: Vec<Row>,
+    /// The labels and tags as they are when the worker starts, for a search by them.
+    pub stickers: Snapshot,
+}
+
+/// What follows for the rows of a search for a label or for tags from what these are now
+/// ([`Tab::follow_sought`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FollowSought {
+    Nothing,
+    /// Some items are to be looked at again ([`Tab::next_look`]).
+    Look,
+    /// So many that it has to be searched again.
+    Search,
 }
 
 /// Where a tab is, or was: its folder, and what it lists of what is below it when it does not
@@ -165,6 +193,8 @@ pub struct Deep {
     looking: Vec<Touched>,
     /// What jobs touched since, for the next look.
     waiting: Vec<Touched>,
+    /// The labels and tags that the rows of a search for some are by, but for what is still looked at.
+    by: Option<Snapshot>,
 }
 
 impl Deep {
@@ -178,6 +208,7 @@ impl Deep {
             touched: Vec::new(),
             looking: Vec::new(),
             waiting: Vec::new(),
+            by: None,
         }
     }
 
@@ -523,6 +554,7 @@ impl Tab {
         deep.found = 0;
         deep.touched.clear();
         deep.drop_looks();
+        deep.by = None;
         let request = Arc::new(deep.asked.request(self.filter));
         if !holds {
             self.all.clear();
@@ -685,7 +717,37 @@ impl Tab {
         self.next_look()
     }
 
-    fn next_look(&mut self) -> Option<Recheck> {
+    /// Brings a search for a label or for tags up to what `stickers` say: what wears something else since the
+    /// last time, or was renamed, is kept for the next look. A walk that was asked for just now is by them.
+    pub(crate) fn follow_sought(&mut self, stickers: &Arc<Stickers>) -> FollowSought {
+        let Some(deep) = &mut self.deep else {
+            return FollowSought::Nothing;
+        };
+        let Asked::Search(search) = &deep.asked else {
+            return FollowSought::Nothing;
+        };
+        let Some(sought) = &search.sought else {
+            return FollowSought::Nothing;
+        };
+        let now = Snapshot(Arc::clone(stickers));
+        if deep.by.as_ref() == Some(&now) {
+            return FollowSought::Nothing;
+        }
+        let Some(before) = deep.by.replace(now) else {
+            return FollowSought::Nothing;
+        };
+        match stickers.sought_since(&before.0, &self.location, sought, MOST_AGAIN) {
+            None => FollowSought::Search,
+            Some(since) if since.is_empty() => FollowSought::Nothing,
+            Some(since) => {
+                self.note_touched(&since);
+                FollowSought::Look
+            }
+        }
+    }
+
+    /// The next look at what was touched, unless one is under way or nothing was.
+    pub(crate) fn next_look(&mut self) -> Option<Recheck> {
         let deep = self.deep.as_mut()?;
         if !deep.looking.is_empty() || deep.waiting.is_empty() {
             return None;
@@ -697,6 +759,7 @@ impl Tab {
             deep: Arc::new(deep.asked.request(self.filter)),
             items: deep.looking.clone(),
             rows: self.all.clone(),
+            stickers: Snapshot::default(),
         })
     }
 

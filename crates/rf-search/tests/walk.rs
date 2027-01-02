@@ -2,14 +2,16 @@
 //! that cannot be read, files kept online).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::Cursor;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 
 use rf_core::{Attributes, Entry, EntryKind, Error, ErrorKind, Os, Result, Scheme, VPath};
 use rf_search::{
-    ContentPattern, Kinds, NamePattern, PatternSyntax, Query, Scope, Step, Walked, item_path,
-    look_again, walk,
+    ContentPattern, Kinds, KnownPlaces, NamePattern, PatternSyntax, Places, Query, Scope,
+    SizeRange, Step, TimeBy, TimeRange, Walked, item_path, look_again, walk,
 };
 use rf_vfs::{
     CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, LocalProvider, Provider, ReadStream,
@@ -314,8 +316,13 @@ struct Fake {
     folders: HashMap<String, Vec<Entry>>,
     broken: HashSet<String>,
     opened: std::sync::Mutex<Vec<String>>,
+    /// The folders listed so far, and the items looked at one by one.
+    listed: std::sync::Mutex<Vec<String>>,
+    looked: std::sync::Mutex<Vec<String>>,
     /// Cancelled once this folder is listed.
     stop_at: Option<(String, CancelToken)>,
+    /// The look at this item takes at least so long.
+    slow: Option<(&'static str, Duration)>,
 }
 
 impl Fake {
@@ -342,6 +349,7 @@ impl Provider for Fake {
         sink: &mut dyn FnMut(Vec<Entry>),
     ) -> Result<()> {
         let key = Fake::key(dir);
+        self.listed.lock().expect("no panic").push(key.clone());
         if let Some((at, token)) = &self.stop_at
             && *at == key
         {
@@ -362,12 +370,28 @@ impl Provider for Fake {
         Ok(())
     }
     fn stat(&self, path: &VPath) -> Result<Entry> {
+        self.looked.lock().expect("no panic").push(Fake::key(path));
+        if let Some((at, long)) = self.slow
+            && at == Fake::key(path)
+        {
+            std::thread::sleep(long);
+        }
+        if *path == far_root() {
+            return Ok(dir("root"));
+        }
+        if self.broken.contains(&Fake::key(path)) {
+            return no(path);
+        }
         let siblings = path
             .parent()
             .and_then(|dir| self.folders.get(&Fake::key(&dir)));
         let mut found = siblings.into_iter().flatten();
         let entry = found.find(|entry| path.file_name() == Some(&entry.name));
-        entry.map_or_else(|| no(path), |entry| Ok(entry.clone()))
+        let gone = || {
+            let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
+            Err(Error::io("stat", path.clone(), gone))
+        };
+        entry.map_or_else(gone, |entry| Ok(entry.clone()))
     }
     fn create_dir(&self, path: &VPath) -> Result<()> {
         no(path)
@@ -516,7 +540,7 @@ fn a_walk_that_is_stopped_ends_at_once() {
 
 /// What a walk of `root` finds now at its item `name` (with `/` between the folders).
 fn again(root: &VPath, name: &str, keep: bool, query: &Query, scope: &Scope) -> BTreeSet<String> {
-    let name: std::path::PathBuf = name.split('/').collect();
+    let name: PathBuf = name.split('/').collect();
     let found = look_again(
         &LocalProvider::new(),
         root,
@@ -528,7 +552,7 @@ fn again(root: &VPath, name: &str, keep: bool, query: &Query, scope: &Scope) -> 
         &CancelToken::new(),
     )
     .expect("looked at");
-    assert_eq!(found.unread, [] as [std::path::PathBuf; 0]);
+    assert_eq!(found.unread, [] as [PathBuf; 0]);
     names(&found.found)
 }
 
@@ -661,4 +685,443 @@ fn an_item_the_walk_does_not_come_to_is_not_found_again() {
             set(&[])
         );
     }
+}
+
+/// Places that are known: those at `ways` below `root`, with `/` between their folders. Those of `others`
+/// are on a disk that is not there.
+#[derive(Debug)]
+struct Known {
+    root: VPath,
+    ways: Vec<&'static str>,
+    others: Vec<&'static str>,
+}
+
+fn way(name: &str) -> PathBuf {
+    name.split('/').collect()
+}
+
+impl Places for Known {
+    fn has(&self, path: &VPath) -> bool {
+        let mut ways = self.ways.iter().filter(|way| !self.others.contains(way));
+        ways.any(|name| item_path(&self.root, way(name).as_os_str()).as_ref() == Some(path))
+    }
+
+    fn below(&self, root: &VPath) -> Vec<OsString> {
+        let deep = |path: &VPath| std::iter::successors(path.parent(), VPath::parent).count();
+        let ways = self.ways.iter().map(|name| way(name));
+        ways.filter(|way| {
+            item_path(&self.root, way.as_os_str())
+                .is_some_and(|path| path != *root && path.starts_with(root))
+        })
+        .map(|way| {
+            let from = deep(root) - deep(&self.root);
+            way.components().skip(from).collect::<PathBuf>().into()
+        })
+        .collect()
+    }
+}
+
+/// `query`, for what is known at `ways` below `root` alone.
+fn at_places(root: &VPath, ways: &[&'static str], query: Query) -> Query {
+    Query {
+        places: Some(KnownPlaces(Arc::new(Known {
+            root: root.clone(),
+            ways: ways.to_vec(),
+            others: Vec::new(),
+        }))),
+        ..query
+    }
+}
+
+/// The names in `list`, each with how often it is there.
+fn times(list: &std::sync::Mutex<Vec<String>>) -> std::collections::BTreeMap<String, usize> {
+    let mut times = std::collections::BTreeMap::new();
+    for name in list.lock().expect("no panic").iter() {
+        *times.entry(name.clone()).or_default() += 1;
+    }
+    times
+}
+
+#[test]
+fn known_places_are_looked_at_and_no_folder_is_walked() {
+    let fake = Fake {
+        folders: HashMap::from([
+            ("root".to_owned(), vec![dir("a"), dir("b"), file("top")]),
+            (
+                "root/a".to_owned(),
+                vec![file("1"), file("2"), file("3"), dir("full")],
+            ),
+            ("root/a/full".to_owned(), vec![file("4")]),
+            ("root/b".to_owned(), vec![file("5")]),
+        ]),
+        ..Fake::default()
+    };
+    // A folder is found itself, not what is in it. One of them is named twice, one is gone, and so is
+    // the folder of another.
+    let ways = ["top", "a/1", "a/2", "a/full", "a/1", "b/gone", "no/6"];
+    let query = at_places(&far_root(), &ways, Query::default());
+    let (found, walked) = find(&fake, &far_root(), &query, &Scope::default());
+    assert_eq!(names(&found), set(&["top", "a/1", "a/2", "a/full"]));
+    assert_eq!(times(&fake.listed).len(), 0, "no folder was listed");
+    let looked = times(&fake.looked);
+    assert!(looked.values().all(|times| *times == 1), "{looked:?}");
+    assert!(!looked.contains_key("root/a/3") && !looked.contains_key("root/no/6"));
+    // The root, `a`, `b` and `no`.
+    assert_eq!(walked.folders, 4);
+    assert_eq!((walked.unread_folders, walked.limited), (0, false));
+    // The root itself has to be there.
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let gone = VPath::local(dir.path().join("gone")).expect("a path");
+    let error = walk(
+        &LocalProvider::new(),
+        &gone,
+        &at_places(&gone, &["a"], Query::default()),
+        &Scope::default(),
+        10,
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .expect_err("no folder");
+    assert_eq!(error.kind(), ErrorKind::NotFound);
+}
+
+/// Another disk may have the place of the one that an item was on: it is not looked at there.
+#[test]
+fn a_place_that_is_none_by_now_is_not_looked_at() {
+    let fake = Fake {
+        folders: HashMap::from([
+            ("root".to_owned(), vec![dir("a"), dir("b")]),
+            ("root/a".to_owned(), vec![file("1"), file("2")]),
+            ("root/b".to_owned(), vec![file("3")]),
+        ]),
+        ..Fake::default()
+    };
+    let root = far_root();
+    let query = Query {
+        places: Some(KnownPlaces(Arc::new(Known {
+            root: root.clone(),
+            ways: vec!["a/1", "a/2", "b/3"],
+            others: vec!["a/2", "b/3"],
+        }))),
+        ..Query::default()
+    };
+    let (found, walked) = find(&fake, &root, &query, &Scope::default());
+    assert_eq!(names(&found), set(&["a/1"]));
+    assert!(!times(&fake.looked).contains_key("root/a/2"));
+    assert_eq!((walked.unread_folders, walked.unread_files), (0, 0));
+    let again = |name: &str| {
+        let (keep, cancel) = (true, CancelToken::new());
+        let scope = Scope::default();
+        let name = OsStr::new(name);
+        look_again(&fake, &root, name, keep, &query, &scope, 10, &cancel).expect("looked at")
+    };
+    assert_eq!(names(&again("a").found), set(&["a/1"]));
+    assert_eq!(names(&again("b/3").found), set(&[]));
+}
+
+#[test]
+fn a_search_for_no_known_place_finds_nothing() {
+    let (_dir, root) = tree();
+    let query = at_places(&root, &[], Query::default());
+    let (found, _) = find(&LocalProvider::new(), &root, &query, &Scope::default());
+    assert_eq!(found, []);
+    // It is another search than one for everything, and the same as itself alone.
+    assert_ne!(query, Query::default());
+    assert_eq!(query, query.clone());
+    assert_ne!(query, at_places(&root, &[], Query::default()));
+}
+
+#[test]
+fn the_other_conditions_hold_too() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    write(dir.path(), "sub/small.txt", b"needle");
+    write(dir.path(), "sub/large.txt", &[b'x'; 2_000]);
+    write(dir.path(), "sub/needle.md", b"needle");
+    write(dir.path(), "sub/unknown.txt", b"needle");
+    let root = VPath::local(dir.path()).expect("a path");
+    let ways = ["sub", "sub/small.txt", "sub/large.txt", "sub/needle.md"];
+    let found = |query: Query| {
+        let query = at_places(&root, &ways, query);
+        names(&find(&LocalProvider::new(), &root, &query, &Scope::default()).0)
+    };
+    assert_eq!(found(Query::default()), set(&ways));
+    assert_eq!(
+        found(named("*.txt")),
+        set(&["sub/small.txt", "sub/large.txt"])
+    );
+    let of_kind = |kinds| Query {
+        kinds,
+        ..Query::default()
+    };
+    assert_eq!(found(of_kind(Kinds::Folders)), set(&["sub"]));
+    assert_eq!(
+        found(of_kind(Kinds::Extensions(&["md"]))),
+        set(&["sub/needle.md"])
+    );
+    let size = SizeRange {
+        min: Some(1_000),
+        max: None,
+    };
+    let large = Query {
+        size,
+        ..Query::default()
+    };
+    assert_eq!(found(large), set(&["sub/large.txt"]));
+    let before = |seconds| Query {
+        time: TimeRange {
+            by: TimeBy::Modified,
+            from: None,
+            until: Some(UNIX_EPOCH + Duration::from_secs(seconds)),
+        },
+        ..Query::default()
+    };
+    assert_eq!(found(before(1)), set(&[]));
+    assert_eq!(found(before(u64::from(u32::MAX))), set(&ways));
+    let holding = Query {
+        content: ContentPattern::new("needle", false, true).expect("a pattern"),
+        ..named("*.txt")
+    };
+    assert_eq!(found(holding), set(&["sub/small.txt"]));
+}
+
+#[test]
+fn known_files_that_cannot_be_read_are_counted() {
+    let mut online = file("online");
+    online.attributes = Attributes::OFFLINE;
+    let fake = Fake {
+        folders: HashMap::from([
+            ("root".to_owned(), vec![dir("a")]),
+            (
+                "root/a".to_owned(),
+                vec![online, file("locked"), file("here"), file("unknown")],
+            ),
+        ]),
+        ..Fake::default()
+    };
+    let query = Query {
+        content: ContentPattern::new("needle", false, true).expect("a pattern"),
+        ..Query::default()
+    };
+    let ways = ["a/online", "a/locked", "a/here"];
+    let query = at_places(&far_root(), &ways, query);
+    let (found, walked) = find(&fake, &far_root(), &query, &Scope::default());
+    assert_eq!(names(&found), set(&["a/here"]));
+    assert_eq!((walked.unread_files, walked.unread_folders), (2, 0));
+    let opened: Vec<String> = times(&fake.opened).into_keys().collect();
+    assert_eq!(opened, ["root/a/here", "root/a/locked"]);
+}
+
+/// A place that cannot be looked at may be there: its folder is counted as one that could not be read,
+/// once.
+#[test]
+fn places_that_cannot_be_looked_at_are_counted_by_their_folders() {
+    let fake = Fake {
+        folders: HashMap::from([
+            ("root".to_owned(), vec![dir("bad"), dir("shut"), file("a")]),
+            ("root/bad".to_owned(), vec![file("1"), file("2")]),
+            ("root/shut".to_owned(), vec![file("3")]),
+        ]),
+        broken: HashSet::from([
+            "root/bad/1".to_owned(),
+            "root/bad/2".to_owned(),
+            "root/shut".to_owned(),
+        ]),
+        ..Fake::default()
+    };
+    let ways = ["bad/1", "bad/2", "shut/3", "shut/4", "a"];
+    let query = at_places(&far_root(), &ways, Query::default());
+    let (found, walked) = find(&fake, &far_root(), &query, &Scope::default());
+    assert_eq!(names(&found), set(&["a"]));
+    assert_eq!((walked.unread_files, walked.unread_folders), (0, 2));
+}
+
+#[test]
+fn the_depth_and_the_excluded_folders_hold() {
+    let (_dir, root) = tree();
+    let ways = [
+        "a.txt",
+        "사진",
+        "사진/b.jpg",
+        "사진/여름/c.JPG",
+        "사진/여름/바다/d.jpg",
+        "node_modules",
+        "node_modules/x/e.jpg",
+    ];
+    let query = at_places(&root, &ways, Query::default());
+    let found = |scope: &Scope| names(&find(&LocalProvider::new(), &root, &query, scope).0);
+    assert_eq!(found(&Scope::default()), set(&ways));
+    let depth = |depth| Scope {
+        depth: Some(depth),
+        ..Scope::default()
+    };
+    assert_eq!(found(&depth(0)), set(&["a.txt", "사진", "node_modules"]));
+    assert_eq!(
+        found(&depth(1)),
+        set(&["a.txt", "사진", "node_modules", "사진/b.jpg"])
+    );
+    let without = Scope {
+        excluded: pattern("NODE_modules;바다", PatternSyntax::Wildcard),
+        ..Scope::default()
+    };
+    assert_eq!(
+        found(&without),
+        set(&["a.txt", "사진", "사진/b.jpg", "사진/여름/c.JPG"])
+    );
+}
+
+#[test]
+fn a_hidden_folder_on_the_way_hides_it() {
+    let mut hidden = dir("hidden");
+    hidden.attributes = Attributes::HIDDEN;
+    let mut secret = file("secret");
+    secret.attributes = Attributes::HIDDEN;
+    let fake = Fake {
+        folders: HashMap::from([
+            ("root".to_owned(), vec![hidden, dir("a")]),
+            ("root/hidden".to_owned(), vec![dir("sub")]),
+            ("root/hidden/sub".to_owned(), vec![file("1")]),
+            ("root/a".to_owned(), vec![secret, file("2")]),
+        ]),
+        ..Fake::default()
+    };
+    let ways = ["hidden/sub/1", "a/secret", "a/2"];
+    let query = at_places(&far_root(), &ways, Query::default());
+    let (found, _) = find(&fake, &far_root(), &query, &Scope::default());
+    assert_eq!(names(&found), set(&["a/2"]));
+    assert!(!times(&fake.looked).contains_key("root/hidden/sub"));
+    let all = Scope {
+        visibility: rf_vfs::VisibilityFilter {
+            show_hidden: true,
+            show_system: false,
+        },
+        ..Scope::default()
+    };
+    let (found, _) = find(&fake, &far_root(), &query, &all);
+    assert_eq!(names(&found), set(&ways));
+}
+
+/// A walk does not go through a link, so that what is known behind one is not found there.
+#[cfg(unix)]
+#[test]
+fn a_known_place_behind_a_link_is_not_found() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    write(dir.path(), "real/a.txt", b"x");
+    std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("link")).expect("linked");
+    let root = VPath::local(dir.path()).expect("a path");
+    let query = at_places(
+        &root,
+        &["real/a.txt", "link", "link/a.txt"],
+        Query::default(),
+    );
+    let (found, _) = find(&LocalProvider::new(), &root, &query, &Scope::default());
+    assert_eq!(names(&found), set(&["link", "real/a.txt"]));
+}
+
+#[test]
+fn a_look_at_known_places_stops_at_its_limit_and_when_it_is_told() {
+    let many = ["1", "2", "3", "4"];
+    let fake = Fake {
+        folders: HashMap::from([(
+            "root".to_owned(),
+            many.iter().map(|name| file(name)).collect(),
+        )]),
+        ..Fake::default()
+    };
+    let run = |limit, cancel: &CancelToken| {
+        let mut found = 0;
+        walk(
+            &fake,
+            &far_root(),
+            &at_places(&far_root(), &many, Query::default()),
+            &Scope::default(),
+            limit,
+            cancel,
+            &mut |step| {
+                if let Step::Found(entries) = step {
+                    found += entries.len();
+                }
+            },
+        )
+        .map(|walked| (found, walked.limited))
+    };
+    assert_eq!(run(3, &CancelToken::new()).expect("walked"), (3, true));
+    assert_eq!(run(4, &CancelToken::new()).expect("walked"), (4, false));
+    let stopped = CancelToken::new();
+    stopped.cancel();
+    assert!(matches!(run(4, &stopped), Err(Error::Cancelled)));
+}
+
+/// Each folder that is gone costs a question to the disk, which may be a slow one: what was found before
+/// does not wait for the last of them.
+#[test]
+fn what_was_found_shows_while_folders_are_asked_for_that_are_gone() {
+    let fake = Fake {
+        folders: HashMap::from([
+            ("root".to_owned(), vec![dir("a")]),
+            ("root/a".to_owned(), vec![file("1")]),
+        ]),
+        // Longer than anything waits to be told.
+        slow: Some(("root/b", Duration::from_millis(250))),
+        ..Fake::default()
+    };
+    let mut before = Vec::new();
+    walk(
+        &fake,
+        &far_root(),
+        &at_places(&far_root(), &["a/1", "b/2", "c/3"], Query::default()),
+        &Scope::default(),
+        10,
+        &CancelToken::new(),
+        &mut |step| {
+            if !times(&fake.looked).contains_key("root/c") {
+                before.push(step);
+            }
+        },
+    )
+    .expect("walked");
+    assert!(times(&fake.looked).contains_key("root/c"));
+    let found = before.iter().filter_map(|step| match step {
+        Step::Found(entries) => Some(names(entries)),
+        Step::Progress { .. } => None,
+    });
+    assert_eq!(found.collect::<Vec<_>>(), [set(&["a/1"])]);
+    // The root, `a` and `b`.
+    assert_eq!(before.last(), Some(&Step::Progress { folders: 3 }));
+}
+
+#[test]
+fn a_known_place_is_looked_at_again_as_long_as_it_is_known() {
+    let (_dir, root) = tree();
+    let ways = ["사진/b.jpg", "사진/여름", "사진/여름/c.JPG"];
+    let query = at_places(&root, &ways, Query::default());
+    let deep = Scope::default();
+    for keep in [false, true] {
+        assert_eq!(
+            again(&root, "사진/b.jpg", keep, &query, &deep),
+            set(&["사진/b.jpg"])
+        );
+        // It is there, but is none of those that are known: also a row that was kept goes then.
+        assert_eq!(again(&root, "a.txt", keep, &query, &deep), set(&[]));
+        // Of a folder those below it that are known, and itself when it is one.
+        assert_eq!(again(&root, "사진", keep, &query, &deep), set(&ways));
+        assert_eq!(
+            again(&root, "사진/여름", keep, &query, &deep),
+            set(&["사진/여름", "사진/여름/c.JPG"])
+        );
+    }
+    // A known one that has another name now than the one that is looked for stays when it is to be kept.
+    let named = at_places(&root, &ways, named("*.png"));
+    assert_eq!(again(&root, "사진/b.jpg", false, &named, &deep), set(&[]));
+    assert_eq!(
+        again(&root, "사진/b.jpg", true, &named, &deep),
+        set(&["사진/b.jpg"])
+    );
+    let shallow = Scope {
+        depth: Some(1),
+        ..Scope::default()
+    };
+    assert_eq!(
+        again(&root, "사진", false, &query, &shallow),
+        set(&["사진/b.jpg", "사진/여름"])
+    );
 }

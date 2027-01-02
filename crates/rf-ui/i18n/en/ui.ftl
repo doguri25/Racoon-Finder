@@ -788,6 +788,7 @@ search-kind-pictures = Pictures
 search-kind-videos = Videos
 search-kind-audio = Music
 search-kind-archives = Archives
+search-tags-hint = e.g. travel, work
 search-size = Size
 search-size-min = Smallest size
 search-size-min-hint = Smallest, e.g. 10 MB

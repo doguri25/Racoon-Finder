@@ -608,6 +608,8 @@ pub(super) mod tests {
         /// The folders and the items asked about: which disk they are on, and what they are.
         pub(in crate::loader) mount: Vec<VPath>,
         pub(in crate::loader) stat: Vec<VPath>,
+        /// The folders that were listed.
+        pub(in crate::loader) list: Vec<VPath>,
         /// How many questions wait for a silent disk, and how many did in all.
         waiting: usize,
     }
@@ -744,6 +746,7 @@ pub(super) mod tests {
             _: &CancelToken,
             sink: &mut dyn FnMut(Vec<Entry>),
         ) -> Result<()> {
+            self.known().list.push(dir.clone());
             let files = self.known().folders.get(dir).cloned();
             files.map_or_else(
                 || no(dir),
@@ -1143,6 +1146,7 @@ pub(super) mod tests {
             deep: Some(Arc::new(DeepRequest {
                 query: Query::default(),
                 scope: Scope::default(),
+                sought: None,
             })),
             ..request(at("e/one"), &stickers)
         };
@@ -1470,6 +1474,7 @@ pub(super) mod tests {
             deep: Some(Arc::new(DeepRequest {
                 query: Query::default(),
                 scope: Scope::default(),
+                sought: None,
             })),
             ..request(at("e"), &stickers)
         };

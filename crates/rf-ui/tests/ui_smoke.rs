@@ -7110,7 +7110,11 @@ fn the_search_window_holds_its_words(window: &MainWindow, words: &Localizer, lan
             )
             .into(),
         has_system: true,
-        ..search_view()
+        // As long a name as a label can have.
+        label: 2,
+        label_name: "아주 긴 이름의 라벨 ".repeat(3).into(),
+        label_color: 1,
+        ..view_with_offers("", 0, &["아주 긴 이름의 태그 ".repeat(5).as_str(); 5], 0)
     });
     window.set_dialog(DialogKind::Search);
     slint::platform::update_timers_and_animations();
@@ -7134,7 +7138,9 @@ fn the_search_window_holds_its_words(window: &MainWindow, words: &Localizer, lan
         "audio",
         "archives",
     ];
-    let rows: [Vec<ElementHandle>; 6] = [
+    let label = one(&say("column-label"), AccessibleRole::Combobox);
+    let rows: [Vec<ElementHandle>; 7] = [
+        vec![label, field("column-tags")],
         vec![
             field("search-name"),
             radio("pattern-wildcards"),
@@ -7162,6 +7168,24 @@ fn the_search_window_holds_its_words(window: &MainWindow, words: &Localizer, lan
     for (number, row) in rows.iter().enumerate() {
         lies_in_a_row(&frame, row, 20.0, &format!("{lang:?} search {number}"));
     }
+    // What a field needs for a few words stays for the tags beside the longest name.
+    let tags = field("column-tags");
+    assert!(tags.size().width >= 150.0, "{lang:?}: {:?}", tags.size());
+    // The tags that are offered lie in it too, over what is below their field.
+    tags.mock_single_click(slint::platform::PointerEventButton::Left);
+    slint::platform::update_timers_and_animations();
+    let list = one(&say("tags-used"), AccessibleRole::List);
+    let (from, under) = (tags.absolute_position(), list.absolute_position());
+    assert!(
+        under.y >= from.y + tags.size().height,
+        "{lang:?}: below the field"
+    );
+    assert!(
+        under.y + list.size().height <= at.y + size.height,
+        "{lang:?}: the offers end at {}, the window at {}",
+        under.y + list.size().height,
+        at.y + size.height
+    );
 }
 
 /// A coarse guard, which sees a row that grows past its dialog by far and no small overflow: the
@@ -17991,12 +18015,14 @@ fn the_pack_window_says_why_it_cannot_pack() {
 
 /// The search window as Rust shows it when it opens: nothing in it but the name.
 fn search_view() -> SearchView {
-    let texts = ["보고", "", "", "", "", "", "", ""].map(SharedString::from);
+    let texts = ["보고", "", "", "", "", "", "", "", ""].map(SharedString::from);
     SearchView {
         serial: 1,
         place: "사진부터 그 아래 폴더까지".into(),
         texts: ModelRc::from(texts),
-        wrong: ModelRc::from([false; 8]),
+        wrong: ModelRc::from([false; 9]),
+        label_name: "상관없음".into(),
+        offer_at: -1,
         ok_enabled: true,
         ..SearchView::default()
     }
@@ -18010,6 +18036,13 @@ fn search_window(view: SearchView) -> (MainWindow, Calls) {
     window.on_search_edited(move |field, text| record.note(format!("{field}: {text}")));
     let record = calls.clone();
     window.on_search_chosen(move |name, value| record.note(format!("{name} {value}")));
+    let record = calls.clone();
+    window.on_search_composed(move |letters, at| record.note(format!("composed {letters} {at}")));
+    let record = calls.clone();
+    window.on_app_menu_wanted(move |name| {
+        record.note(format!("menu {name}"));
+        false
+    });
     let record = calls.clone();
     window.on_search_cleared(move || record.note("cleared"));
     let record = calls.clone();
@@ -18064,6 +18097,24 @@ fn fill_the_search_window(has_system: bool) {
     press(&window, Key::LeftArrow);
     press(&window, Key::RightArrow);
     assert_eq!(calls.take(), ["kind 0", "kind 1"]);
+    // The label: its menu, or the one beside it.
+    tab();
+    press(&window, Key::RightArrow);
+    press(&window, Key::LeftArrow);
+    chord(&window, &[" "]);
+    press(&window, Key::DownArrow);
+    assert_eq!(
+        calls.take(),
+        [
+            "label 1",
+            "label 0",
+            "menu search-labels",
+            "menu search-labels"
+        ]
+    );
+    tab();
+    chord(&window, &["t"]);
+    assert_eq!(calls.take(), ["8: t"]);
     tab();
     chord(&window, &["1"]);
     tab();
@@ -18115,7 +18166,7 @@ fn fill_the_search_window(has_system: bool) {
 /// (조건 지우기) go to its fields.
 #[test]
 fn the_search_window_says_why_it_cannot_search_and_takes_new_texts() {
-    let mut wrong = [false; 8];
+    let mut wrong = [false; 9];
     wrong[2] = true;
     let (window, calls) = search_window(SearchView {
         wrong: ModelRc::from(wrong),
@@ -18152,7 +18203,7 @@ fn the_search_window_says_why_it_cannot_search_and_takes_new_texts() {
     assert_eq!(name().as_deref(), Some("보고"));
     window.set_search_view(SearchView {
         serial: 2,
-        texts: ModelRc::from([""; 8].map(SharedString::from)),
+        texts: ModelRc::from([""; 9].map(SharedString::from)),
         ok_enabled: false,
         ..search_view()
     });
@@ -18161,6 +18212,120 @@ fn the_search_window_says_why_it_cannot_search_and_takes_new_texts() {
     // The name has the keys again.
     chord(&window, &["a"]);
     assert_eq!(calls.take(), ["0: a"]);
+}
+
+/// The search window as Rust shows it while `tags` is in the field of the tags and `offers` are offered.
+fn view_with_offers(tags: &str, taken: i32, offers: &[&str], at: i32) -> SearchView {
+    let offers: Vec<SharedString> = offers.iter().map(|tag| (*tag).into()).collect();
+    SearchView {
+        tags: tags.into(),
+        tags_taken: taken,
+        offers: ModelRc::new(slint::VecModel::from(offers)),
+        offer_at: at,
+        ..search_view()
+    }
+}
+
+/// Below the field of the tags those in use are offered: the arrows and Enter are about them while they show,
+/// and Esc closes them before the window.
+#[test]
+fn the_search_window_offers_the_tags_in_use() {
+    let settle = slint::platform::update_timers_and_animations;
+    let (window, calls) = search_window(view_with_offers("", 0, &[], -1));
+    let field = || labelled(&window, "태그", AccessibleRole::TextInput).remove(0);
+    let offers = || {
+        let shows = |tag: &&str| !labelled(&window, tag, AccessibleRole::ListItem).is_empty();
+        ["trip", "travel"].into_iter().filter(shows).count()
+    };
+    field().mock_single_click(slint::platform::PointerEventButton::Left);
+    settle();
+    // None yet: ↓ asks for them, and Enter searches.
+    press(&window, Key::DownArrow);
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["offer-down 0", "accepted"]);
+    chord(&window, &["t"]);
+    window.set_search_view(view_with_offers("t", 0, &["trip", "travel"], -1));
+    settle();
+    assert_eq!(offers(), 2);
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["8: t", "accepted"], "none is chosen");
+    window.set_search_view(view_with_offers("t", 0, &["trip", "travel"], 1));
+    settle();
+    press(&window, Key::UpArrow);
+    press(&window, Key::Return);
+    press(&window, Key::Escape);
+    assert_eq!(
+        calls.take(),
+        ["offer-up 0", "offer-take 1", "offer-close 0"]
+    );
+    // Rust gave it, and the keys go on after it.
+    window.set_search_view(view_with_offers("travel", 1, &[], -1));
+    settle();
+    assert_eq!(field().accessible_value().as_deref(), Some("travel"));
+    chord(&window, &[","]);
+    assert_eq!(calls.take(), ["8: travel,"]);
+    assert_eq!(offers(), 0);
+    press(&window, Key::Escape);
+    assert_eq!(calls.take(), ["cancelled"]);
+    // They are offered at their field alone, and are none any more once the keys are elsewhere.
+    window.set_search_view(view_with_offers("travel", 1, &["trip"], -1));
+    settle();
+    assert_eq!(offers(), 1);
+    press(&window, Key::Tab);
+    settle();
+    assert_eq!(calls.take(), ["offer-close 0"]);
+    assert_eq!(offers(), 0);
+}
+
+/// The letters that the Korean input method still composes are told, for what is offered by them; the keys are
+/// the input method's meanwhile. A tag that is clicked takes the place of the word with them.
+#[test]
+fn the_search_window_offers_tags_while_hangul_is_composed() {
+    let settle = slint::platform::update_timers_and_animations;
+    let (window, calls) = search_window(view_with_offers("", 0, &[], -1));
+    let field = || labelled(&window, "태그", AccessibleRole::TextInput).remove(0);
+    field().mock_single_click(slint::platform::PointerEventButton::Left);
+    settle();
+    compose(&window, "여");
+    settle();
+    commit_composition(&window, "여");
+    settle();
+    compose(&window, "ㅎ");
+    settle();
+    let at = "여".len();
+    assert_eq!(
+        calls.take(),
+        [
+            "composed 여 0".to_owned(),
+            "8: 여".to_owned(),
+            format!("composed  {at}"),
+            format!("composed ㅎ {at}"),
+        ]
+    );
+    window.set_search_view(view_with_offers("여", 0, &["여행", "여름"], 0));
+    settle();
+    for key in [Key::DownArrow, Key::UpArrow, Key::Return, Key::Tab] {
+        press(&window, key);
+    }
+    assert_eq!(calls.take(), [""; 0], "none of them while it is composed");
+    let offer = labelled(&window, "여름", AccessibleRole::ListItem).remove(0);
+    offer.mock_single_click(slint::platform::PointerEventButton::Left);
+    window.set_search_view(view_with_offers("여름", 1, &[], -1));
+    settle();
+    let told = calls.take();
+    assert_eq!(
+        told.first().map(String::as_str),
+        Some("offer-take 1"),
+        "{told:?}"
+    );
+    assert!(!told.contains(&"offer-close 0".to_owned()), "{told:?}");
+    assert_eq!(field().accessible_value().as_deref(), Some("여름"));
+    chord(&window, &["x"]);
+    assert_eq!(
+        calls.take(),
+        ["8: 여름x"],
+        "the letters are gone, and the keys are in the field"
+    );
 }
 
 /// In the flat view by folder (FIND-06) a head tells the way to its folder, and its files stand a

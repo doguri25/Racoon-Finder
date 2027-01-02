@@ -744,6 +744,7 @@ search-kind-pictures = 사진
 search-kind-videos = 동영상
 search-kind-audio = 음악
 search-kind-archives = 압축 파일
+search-tags-hint = 예: 여행, 업무
 search-size = 크기
 search-size-min = 최소 크기
 search-size-min-hint = 최소, 예: 10 MB

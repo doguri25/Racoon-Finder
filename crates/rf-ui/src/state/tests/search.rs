@@ -8,12 +8,13 @@ use super::*;
 use crate::dialogs::{Modal, SearchDialog};
 use crate::loader::LoadEvent;
 use crate::pane::{Asked, Deep, Flat, Walk};
-use crate::search::{SearchError, SearchField, SearchForm, SearchKind};
+use crate::search::{SearchError, SearchField, SearchForm, SearchKind, SearchLabel};
 use crate::settings::FilterBy;
+use crate::stickers::Label;
 use crate::words;
 
 /// The search window that shows.
-fn shown(state: &AppState) -> &SearchDialog {
+pub(super) fn shown(state: &AppState) -> &SearchDialog {
     match state.modal() {
         Some(Modal::Search(dialog)) => dialog,
         other => panic!("the search window, got {other:?}"),
@@ -21,14 +22,14 @@ fn shown(state: &AppState) -> &SearchDialog {
 }
 
 /// 찾기, and what every change ends with.
-fn confirm(state: &mut AppState) -> Vec<Effect> {
+pub(super) fn confirm(state: &mut AppState) -> Vec<Effect> {
     let mut effects = state.search_confirmed();
     state.settle_views(&mut effects);
     effects
 }
 
 /// A window whose left pane searches `a` for `form`, the walk on its way, and its request.
-fn searching(change: impl FnOnce(&mut SearchForm)) -> (AppState, LoadRequest) {
+pub(super) fn searching(change: impl FnOnce(&mut SearchForm)) -> (AppState, LoadRequest) {
     let mut state = ready(vec![dir("1월"), dir("2월"), file("x.txt")], vec![]);
     assert_eq!(run(&mut state, Command::Search), []);
     state.search_changed(change);
@@ -265,7 +266,8 @@ fn the_strip_says_every_condition() {
         let search = form
             .read(&crate::search::now(&jiff::tz::TimeZone::UTC))
             .expect("a search");
-        words::deep_title(&Asked::Search(Arc::new(search)))
+        let named = |label| (label == Label::Blue).then_some("급함");
+        words::deep_title(&Asked::Search(Arc::new(search)), named)
     };
     assert_eq!(title(&|form| form.name = " 보고 ".into()), "찾기: 보고");
     assert_eq!(
@@ -306,6 +308,23 @@ fn the_strip_says_every_condition() {
             form.until = "2026-12-01".into();
         }),
         "찾기: 수정한 날짜 2026-12-01"
+    );
+    assert_eq!(
+        title(&|form| {
+            form.kind = SearchKind::Pictures;
+            form.label = SearchLabel::Is(Label::Red);
+            form.tags = " #여행,, 바다 ".into();
+            form.size_min = "10 KB".into();
+        }),
+        "찾기: 사진, 라벨 빨강, 태그 여행, 태그 바다, 10 KB 이상"
+    );
+    assert_eq!(
+        title(&|form| form.label = SearchLabel::Is(Label::Blue)),
+        "찾기: 라벨 급함"
+    );
+    assert_eq!(
+        title(&|form| form.label = SearchLabel::Some),
+        "찾기: 라벨 있음"
     );
 }
 

@@ -210,3 +210,59 @@ fn the_item_menu_fits_the_smallest_window() {
     }
     bench.finish();
 }
+
+/// The search window asks for a label from a menu that has the names the user gave them, and offers the tags in
+/// use while one is typed (META-01, META-02).
+#[test]
+fn the_search_window_asks_for_labels_and_tags() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let bench = bench(&dir, &["a.txt"]);
+    // A menu asks the controller of its window, which has to be one of the app's.
+    let beside = bench.beside();
+    let window = &beside.window;
+    list(window, &["a.txt"]);
+    let c = bench.controller();
+    ask(c, StickerAsk::Tag(tag("여행")));
+    ask(c, StickerAsk::NameLabels);
+    bench.window.invoke_label_name_edited(0, "중요".into());
+    bench.window.invoke_label_names_accepted();
+
+    let menu = || {
+        assert!(window.invoke_app_menu_wanted("search-labels".into()));
+        let level = window.get_app_menu_levels().row_data(0);
+        let rows = level.expect("the menu").rows;
+        rows.iter().collect::<Vec<MenuRowView>>()
+    };
+    with_window(window, |c| c.command("search"));
+    assert_eq!(window.get_dialog(), DialogKind::Search);
+    let serial = window.get_search_view().serial;
+    let rows = menu();
+    let swatches: Vec<i32> = rows.iter().map(|row| row.swatch).collect();
+    assert_eq!(swatches, [0, 0, 0, 1, 2, 3, 4, 5, 6, 7]);
+    let checked = |rows: &[MenuRowView]| rows.iter().position(|row| row.checked);
+    assert_eq!((rows[3].title.as_str(), checked(&rows)), ("중요", Some(0)));
+    window.invoke_app_menu_clicked(0, 3);
+    let view = window.get_search_view();
+    assert_eq!((view.label, view.label_color), (2, 1));
+    assert_eq!((view.label_name.as_str(), view.ok_enabled), ("중요", true));
+    assert_eq!(checked(&menu()), Some(3));
+    window.invoke_app_menu_clicked(0, 0);
+    let view = window.get_search_view();
+    assert_eq!(
+        (view.label, view.label_color, view.ok_enabled),
+        (0, 0, false)
+    );
+
+    // The letters of an input method count, and the window has the same fields all the while.
+    window.invoke_search_composed("여".into(), 0);
+    window.invoke_search_chosen("offer-down".into(), 0);
+    let view = window.get_search_view();
+    assert_eq!(view.offers.iter().collect::<Vec<_>>(), ["여행"]);
+    window.invoke_search_edited(8, "여".into());
+    window.invoke_search_chosen("offer-take".into(), 0);
+    let view = window.get_search_view();
+    assert_eq!((view.tags.as_str(), view.tags_taken), ("여행", 1));
+    assert_eq!((view.offers.iter().count(), view.serial), (0, serial));
+    assert!(view.ok_enabled);
+    bench.finish();
+}

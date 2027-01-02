@@ -1,7 +1,8 @@
 //! The places that got their labels and tags with the files that came there: by a job, or by another program,
 //! which a look at the folder found out. The file itself may have shown there before, without them. A list in
 //! the order of the labels puts such a row where it belongs, and leaves one where it is that the user labeled
-//! there ([`crate::pane`]).
+//! there ([`crate::pane`]). A list of what a search finds keeps what was renamed, whatever its new name is, so
+//! it is kept from what.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -23,7 +24,27 @@ pub(crate) struct Came {
     /// The last time of those whose places are not kept.
     lost: u64,
     /// The places of the times since, the newest at the end.
-    kept: Arc<VecDeque<(u64, Arc<[VPath]>)>>,
+    kept: Kept<VPath>,
+    /// What was renamed in its folder: from what, and to what.
+    renamed: Kept<(VPath, VPath)>,
+}
+
+/// What came at each of the last times, the newest at the end.
+type Kept<T> = Arc<VecDeque<(u64, Arc<[T]>)>>;
+
+/// Keeps what came at `time`, and no more than fits. The last time of those that went for that.
+fn keep<T>(kept: &mut Kept<T>, time: u64, new: Arc<[T]>) -> Option<u64> {
+    let kept = Arc::make_mut(kept);
+    kept.push_back((time, new));
+    let mut count: usize = kept.iter().map(|(_, new)| new.len()).sum();
+    let mut lost = None;
+    while (count > MOST_PLACES || kept.len() > MOST_TIMES)
+        && let Some((time, new)) = kept.pop_front()
+    {
+        count -= new.len();
+        lost = Some(time);
+    }
+    lost
 }
 
 /// Where the files are is not for the log.
@@ -48,14 +69,20 @@ impl Came {
             return;
         }
         self.last = next_serial();
-        let kept = Arc::make_mut(&mut self.kept);
-        kept.push_back((self.last, places));
-        let mut count: usize = kept.iter().map(|(_, places)| places.len()).sum();
-        while (count > MOST_PLACES || kept.len() > MOST_TIMES)
-            && let Some((time, places)) = kept.pop_front()
-        {
-            count -= places.len();
-            self.lost = time;
+        if let Some(lost) = keep(&mut self.kept, self.last, places) {
+            self.lost = lost;
+        }
+    }
+
+    /// These items moved, each from one place to another: what stayed in its folder was renamed.
+    pub(super) fn note_moved(&mut self, moved: impl IntoIterator<Item = (VPath, VPath)>) {
+        let renamed = moved
+            .into_iter()
+            .filter(|(from, to)| from.parent() == to.parent());
+        let renamed: Arc<[_]> = renamed.take(MOST_PLACES + 1).collect();
+        if !renamed.is_empty() {
+            self.last = next_serial();
+            keep(&mut self.renamed, self.last, renamed);
         }
     }
 
@@ -63,6 +90,12 @@ impl Came {
     pub(crate) fn since(&self, time: u64) -> Option<impl Iterator<Item = &VPath>> {
         let kept = self.kept.iter().filter(move |(at, _)| *at > time);
         (time >= self.lost).then(|| kept.flat_map(|(_, places)| places.iter()))
+    }
+
+    /// What was renamed after `time`, from what and to what, as far as it is kept.
+    pub(crate) fn renamed_since(&self, time: u64) -> impl Iterator<Item = &(VPath, VPath)> {
+        let kept = self.renamed.iter().filter(move |(at, _)| *at > time);
+        kept.flat_map(|(_, renamed)| renamed.iter())
     }
 }
 
@@ -126,6 +159,41 @@ mod tests {
         }
         assert_eq!(count(&came, second), None);
         assert_eq!(came.kept.len(), MOST_TIMES);
+    }
+
+    /// A job says it, and so does a look at a folder in which another program renamed something.
+    #[test]
+    fn what_was_renamed_is_known_by_both_its_names() {
+        let renamed = |came: &Came, time| came.renamed_since(time).cloned().collect::<Vec<_>>();
+        let mut all = Stickers::default();
+        all.disk_seen(&DiskSeen::new(Some("one".to_owned()), at("old"), true));
+        all.change(&items("old", &["1", "2", "3"]), &give(Label::Red));
+        assert_eq!(renamed(all.came(), 0), []);
+        moved_by_a_job(&mut all, &[("old/1", "old/b"), ("old/3", "old/dir/3")]);
+        let first = [(at("old/1"), at("old/b"))];
+        assert_eq!(renamed(all.came(), 0), first, "what was moved has its name");
+        let before = all.came().last();
+        let proof = Proof::default();
+        all.meet_them(vec![Met::Renewed {
+            path: at("old/2"),
+            proof,
+            as_of: None,
+        }]);
+        let second = Met::Moved {
+            from: at("old/2"),
+            to: at("old/c"),
+            proof,
+            as_of: None,
+        };
+        all.meet_them(vec![second]);
+        assert_eq!(renamed(all.came(), before), [(at("old/2"), at("old/c"))]);
+        assert_eq!(renamed(all.came(), all.came().last()), []);
+
+        let mut came = Came::default();
+        for _ in 0..=MOST_TIMES {
+            came.note_moved(first.clone());
+        }
+        assert_eq!(renamed(&came, 0).len(), MOST_TIMES);
     }
 
     /// What the user labels did not come, nor did what was only looked at.

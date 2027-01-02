@@ -31,7 +31,7 @@ use crate::dialogs::{Confirm, Modal};
 use crate::format::folder_label;
 use crate::gathered::{Source, is_gathered, wears_at};
 use crate::loader::Snapshot;
-use crate::pane::Pane;
+use crate::pane::{FollowSought, Pane};
 use crate::selection::Pick;
 use crate::words;
 
@@ -944,11 +944,13 @@ impl AppState {
     /// Before that the rows wear the labels and tags as they are now, or a worker makes the table of that
     /// ([`Effect::Dress`]).
     ///
-    /// A list of all that wears a label or a tag is brought up to those as they are now before all that.
+    /// A list of all that wears a label or a tag is brought up to those as they are now before all that, and
+    /// so is what a search for them found.
     ///
     /// [`Tab::take_sort_request`]: crate::pane::Tab::take_sort_request
     pub fn settle_views(&mut self, effects: &mut Vec<Effect>) {
         effects.extend(self.settle_wearers());
+        effects.extend(self.settle_sought());
         let views = &mut self.views;
         for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
             if tab.view_unsettled() {
@@ -1012,6 +1014,31 @@ impl AppState {
             return Vec::new();
         }
         self.relist(|tab| again.contains(&tab.id()))
+    }
+
+    /// What searches for a label or for tags have found follows these: a worker looks at what wears something
+    /// else now, or searches again for very much. Nothing is looked at while the window rests.
+    fn settle_sought(&mut self) -> Vec<Effect> {
+        let (stickers, rests) = (Arc::clone(&self.stickers), self.folders_rest);
+        let mut effects = Vec::new();
+        let mut again = Vec::new();
+        for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
+            match tab.follow_sought(&stickers) {
+                FollowSought::Nothing => {}
+                FollowSought::Look if rests => {}
+                FollowSought::Look => effects.extend(tab.next_look().map(Effect::Recheck)),
+                FollowSought::Search => again.push(tab.id()),
+            }
+        }
+        if again.is_empty() {
+            return effects;
+        }
+        effects.extend(self.relist(|tab| again.contains(&tab.id())));
+        // The new searches are by what is known now, and follow what comes from here on.
+        for tab in self.panes.iter_mut().flat_map(Pane::tabs_mut) {
+            tab.follow_sought(&stickers);
+        }
+        effects
     }
 
     /// A worker sorted the rows of a tab ([`Effect::Sort`]): the tab that asked takes them, if

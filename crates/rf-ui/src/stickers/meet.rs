@@ -430,6 +430,7 @@ impl Stickers {
     /// places where another sticker is now than before.
     pub fn meet_them(&mut self, met: Vec<Met>) -> Vec<VPath> {
         let mut changed = Vec::new();
+        let mut moved = Vec::new();
         let mut is_other = false;
         let now = self.now();
         // Most are of one folder.
@@ -455,11 +456,13 @@ impl Stickers {
                     as_of,
                 } => {
                     if self.move_item(&from, &to, Some((proof, as_of))) {
+                        moved.push((from.clone(), to.clone()));
                         changed.extend([from, to]);
                     }
                 }
                 Met::Respelled { from, to } => {
                     if self.move_item(&from, &to, None) {
+                        moved.push((from.clone(), to.clone()));
                         changed.extend([from, to]);
                     }
                 }
@@ -469,6 +472,7 @@ impl Stickers {
             let mut unasked = std::mem::take(&mut self.unasked);
             unasked.retain(|key| self.disks.iter().any(|disk| disk.unasked_in(key).is_some()));
             self.unasked = unasked;
+            self.came.note_moved(moved);
             self.note_met(&changed);
             self.changed();
         }

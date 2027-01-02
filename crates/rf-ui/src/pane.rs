@@ -41,8 +41,8 @@ mod sums;
 mod told;
 mod worn;
 
-pub(crate) use deep::found_in;
 pub use deep::{Asked, Deep, DeepRequest, Flat, Paths, Recheck, TabPlace, Touched, Walk};
+pub(crate) use deep::{FollowSought, found_in};
 use sums::looks_at_sizes;
 pub use sums::{Cell as SizeCell, Sums, ToCount};
 use told::Gathering;

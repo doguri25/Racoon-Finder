@@ -30,6 +30,28 @@ pub(crate) struct Wearer {
     given: bool,
 }
 
+impl Wearer {
+    /// The item `item`, called `name` in the folder at `place`, on the disk `disk` of those that are known.
+    /// `here`: that one is taken to be there, and no other has its place.
+    pub(super) fn new(
+        place: &VPath,
+        name: &OsStr,
+        item: &Item,
+        disk: usize,
+        here: bool,
+    ) -> Option<Wearer> {
+        Some(Wearer {
+            kept: Kept {
+                path: place.join(name).ok()?,
+                dir: item.dir,
+            },
+            here,
+            disk,
+            given: here && item.proof.is_none(),
+        })
+    }
+}
+
 /// What came about since a list of all that wears something was made.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WornSince {
@@ -40,7 +62,7 @@ pub(crate) struct WornSince {
 }
 
 /// Whether two stores mean the same root of the same disk with these.
-fn is_same(one: &Disk, other: &Disk) -> bool {
+pub(super) fn is_same(one: &Disk, other: &Disk) -> bool {
     one.id == other.id && one.root_key == other.root_key && one.lost == other.lost
 }
 
@@ -169,15 +191,7 @@ impl Stickers {
                 worn.sort_unstable_by_key(|(name, _)| *name);
                 let here = disk.here && !self.is_covered(at, way);
                 let worn = worn.into_iter().filter_map(|(name, item)| {
-                    let wearer = Wearer {
-                        kept: Kept {
-                            path: place.join(name).ok()?,
-                            dir: item.dir,
-                        },
-                        here,
-                        disk: at,
-                        given: here && item.proof.is_none(),
-                    };
+                    let wearer = Wearer::new(&place, name, item, at, here)?;
                     Some((wearer, &item.sticker))
                 });
                 all.extend(worn);
@@ -218,7 +232,7 @@ impl Stickers {
             let Some(old) = older.disks.iter().find(|old| is_same(old, disk)) else {
                 continue;
             };
-            for (now, was) in disk.folders.others_than(&old.folders) {
+            for (now, was) in disk.folders.others_than(&old.folders, "") {
                 let has = |folder: Option<&Folder>| folder.map_or(0, |folder| folder.items.len());
                 match left.checked_sub(has(now).max(has(was))) {
                     Some(rest) => left = rest,

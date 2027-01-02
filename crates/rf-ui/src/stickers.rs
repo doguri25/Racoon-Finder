@@ -42,6 +42,7 @@ pub mod follow;
 mod given;
 pub mod meet;
 pub mod past;
+pub(crate) mod sought;
 #[cfg(test)]
 pub mod tests;
 pub(crate) mod wearers;
@@ -194,6 +195,11 @@ impl Hash for Tag {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.0.key.hash(state);
     }
+}
+
+/// Whether `c` stands between two tags in a text of several. A keyboard for Hangul may give the wide one.
+pub(crate) fn is_comma(c: char) -> bool {
+    matches!(c, ',' | '\u{ff0c}')
 }
 
 /// `text` with a blank for each control character.

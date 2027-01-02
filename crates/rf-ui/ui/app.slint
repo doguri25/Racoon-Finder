@@ -625,6 +625,7 @@ export component MainWindow inherits Window {
     callback batch-acted(name: string, value: int);
     callback batch-accepted();
     callback search-edited(field: int, text: string);
+    callback search-composed(letters: string, at: int);
     callback search-chosen(name: string, value: int);
     callback search-cleared();
     callback search-accepted();
@@ -689,7 +690,8 @@ export component MainWindow inherits Window {
     // window): Rust fills its levels (`app-menu-levels`) as the menu `name` is about to show
     // (`app-menu-wanted`, `false` for a menu that has no items, which does not show: "view" for
     // the 보기 menu, "row:SIDE" and "blank:SIDE" for the item menu and the folder's of pane SIDE,
-    // 0 or 1, "drop:MCLP" for the menu of 놓을 때 묻기 with what the drag allows, `1` or `0` for a
+    // 0 or 1, "search-labels" for the labels of the search window,
+    // "drop:MCLP" for the menu of 놓을 때 묻기 with what the drag allows, `1` or `0` for a
     // move, a copy, a link and a pack, "convert" for that of 파일 바꾸기, "open-with" for the apps', "visits:WAY" for the visit history's,
     // "head:SIDE" for pane SIDE's column heads, "tab:SIDE:N" for its tab N, "select" for the 선택
     // menu, "favorite:TREE:N" for favorite N in tree TREE's sidebar, 0 or 1, "favorites:TREE" for
@@ -3110,6 +3112,7 @@ export component MainWindow inherits Window {
             width: min(max(720px, 720px * Theme.font-body / 14px), parent.width - 48px);
             x: (parent.width - self.width) / 2;
             y: max(0px, (parent.height - self.height) / 2);
+            room: parent.height - 24px;
             view: root.search-view;
             edited(field, text) => {
                 root.search-edited(field, text);
@@ -3119,6 +3122,12 @@ export component MainWindow inherits Window {
             }
             cleared => {
                 root.search-cleared();
+            }
+            composed(letters, at) => {
+                root.search-composed(letters, at);
+            }
+            menu-wanted(name, x, y, w) => {
+                root.open-app-menu(name, x, y, w);
             }
             accepted => {
                 root.search-accepted();

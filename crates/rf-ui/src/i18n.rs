@@ -2439,14 +2439,18 @@ mod tests {
 
     /// What English messages say that is the name of a menu, an item or a button, but is not:
     /// the message, and the key of the title its words happen to be.
-    const NOT_A_MENU_NAME: [(&str, &str); 22] = [
+    const NOT_A_MENU_NAME: [(&str, &str); 25] = [
         // Labels and tags themselves, which are given and taken off: not the columns that show them, nor the
         // item of the menu.
         ("drop-badge-label", "column-label"),
         ("place-stickers", "column-tags"),
+        ("search-label-some", "column-label"),
         ("tags-merge-title", "column-tags"),
         ("worn-take-off-title", "column-label"),
         ("worn-take-off-title", "command-label-off"),
+        // No label at all, not the items that take what opens, or what Esc does, for nothing.
+        ("search-label-any", "view-then-none"),
+        ("search-label-any", "view-winx-escape-none"),
         // Files alike, and where they are: not the item of the tab's menu, not the column.
         ("dups-window-title", "tab-duplicate"),
         ("dups-keep-shortest", "column-path"),

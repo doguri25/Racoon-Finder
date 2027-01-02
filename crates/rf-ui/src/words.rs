@@ -62,14 +62,15 @@ use crate::pack::PackProblem;
 use crate::pane::{Asked, Deep, Flat, TrashSum, Walk};
 use crate::pick::Validity;
 use crate::preview::{ArchivePreview, FolderSize, FontPreview, ItemCount, Withheld};
-use crate::search::{Search, SearchError, SearchField, SearchKind};
+use crate::search::{Search, SearchError, SearchField, SearchKind, SearchLabel};
 use crate::state::NoConvert;
 use crate::state::drop_rule::{DropChoice, Refusal};
 use crate::state::finding::Tally;
 use crate::state::pdf_viewer::{self, NoDocument};
 use crate::state::photo::{Loaded, NoPhoto};
 use crate::state::text_viewer::{FileFacts, NoText, Note};
-use crate::state::{ClipboardFailure, Column};
+use crate::state::{ClipboardFailure, Column, TagProblem};
+use crate::stickers::Label;
 use crate::stickers::file::News;
 use crate::stickers::past::Said;
 use crate::theme::ThemeError;
@@ -3506,19 +3507,19 @@ pub fn location_hidden(name: &str, protected: bool, key: &str) -> String {
 }
 
 /// What a list of what is below a folder is, over it and in the visit history's menu: `하위 항목
-/// 모아 보기` for the flat view, with or without the folders.
-pub fn deep_title(asked: &Asked) -> String {
+/// 모아 보기` for the flat view, with or without the folders. `named`: the name that the user gave a label.
+pub fn deep_title<'n>(asked: &Asked, named: impl Fn(Label) -> Option<&'n str>) -> String {
     match asked {
         Asked::Flat(Flat::Files) => t_static("deep-title-files").to_owned(),
         Asked::Flat(Flat::All) => t_static("deep-title-items").to_owned(),
         Asked::Flat(Flat::ByFolder) => t_static("deep-title-by-folder").to_owned(),
-        Asked::Search(search) => search_title(search),
+        Asked::Search(search) => search_title(search, named),
     }
 }
 
 /// What a search looks for, in the order of the window's fields: `찾기: 보고서, 문서, 10 MB 이상,
 /// 수정한 날짜 2026-12-01부터`.
-fn search_title(search: &Search) -> String {
+fn search_title<'n>(search: &Search, named: impl Fn(Label) -> Option<&'n str>) -> String {
     let form = &search.form;
     let mut parts = Vec::new();
     if search.query.name.is_some() {
@@ -3530,6 +3531,18 @@ fn search_title(search: &Search) -> String {
     }
     if form.kind != SearchKind::All {
         parts.push(search_kind(form.kind).to_owned());
+    }
+    if let Some(sought) = &search.sought {
+        match sought.label {
+            SearchLabel::Any => {}
+            SearchLabel::Some => parts.push(t_static("search-part-labels").to_owned()),
+            SearchLabel::Is(label) => {
+                let name = label_name(label, named(label));
+                parts.push(t("search-part-label", &[("name", name.into())]));
+            }
+        }
+        let tags = sought.tags.iter();
+        parts.extend(tags.map(|tag| t("search-part-tag", &[("name", tag.text().into())])));
     }
     let size = search.query.size;
     let bytes = |bytes: u64| format_size(bytes).into();
@@ -3602,6 +3615,15 @@ fn search_kind(kind: SearchKind) -> &'static str {
     })
 }
 
+/// A label as the search window offers it, `named` by the user.
+pub fn search_label<'n>(label: SearchLabel, named: impl Fn(Label) -> Option<&'n str>) -> String {
+    match label {
+        SearchLabel::Any => t_static("search-label-any").to_owned(),
+        SearchLabel::Some => t_static("search-label-some").to_owned(),
+        SearchLabel::Is(label) => label_name(label, named(label)),
+    }
+}
+
 /// Where the search window looks, under its title: `사진부터 그 아래 폴더까지`.
 pub fn search_place(folder: &str) -> String {
     t("search-place", &[("folder", folder.into())])
@@ -3627,6 +3649,7 @@ pub fn search_problem(error: SearchError) -> String {
         SearchError::Date(_) => t_static("search-wrong-date").to_owned(),
         SearchError::DateOrder => t_static("search-wrong-date-order").to_owned(),
         SearchError::Depth => t_static("search-wrong-depth").to_owned(),
+        SearchError::Tag => tag_problem(TagProblem::TooLong),
         SearchError::FolderAsFile => t_static("search-wrong-folder").to_owned(),
         SearchError::Nothing => t_static("search-nothing").to_owned(),
     }

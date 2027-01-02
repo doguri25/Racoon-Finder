@@ -33,12 +33,19 @@ search-wrong-date-order = 처음 날짜가 마지막 날짜보다 늦습니다
 search-wrong-depth = 깊이는 0, 1, 2처럼 숫자로 적어 주세요. 비우면 모든 하위 폴더에서 찾습니다
 search-wrong-folder = 폴더에는 크기와 내용이 없습니다. 종류를 바꾸거나 두 칸을 비워 주세요
 search-nothing = 이름이나 다른 조건을 하나 이상 적어 주세요
+# 라벨을 고르는 메뉴. 그 아래에 일곱 라벨의 이름이 온다.
+search-label-any = 상관없음
+search-label-some = 라벨 있음
 
 ## 찾은 것의 목록
 
 # 목록 위의 띠. $what: 조건을 쉼표로 이은 것.
 search-title = 찾기: { $what }
 search-part-content = 내용 “{ $text }”
+# $name: 라벨의 이름. 태그는 하나마다 따로 적는다.
+search-part-label = 라벨 { $name }
+search-part-labels = 라벨 있음
+search-part-tag = 태그 { $name }
 search-part-size-from = { $size } 이상
 search-part-size-to = { $size } 이하
 search-part-size-between = { $min }~{ $max }

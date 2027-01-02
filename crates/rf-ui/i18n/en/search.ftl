@@ -34,12 +34,19 @@ search-wrong-date-order = The first date is after the last
 search-wrong-depth = Write the depth as a number, like 0, 1 or 2. Leave it empty for all subfolders
 search-wrong-folder = Folders have no size and no content. Choose another kind, or empty those fields
 search-nothing = Fill in a name or at least one other condition
+# The menu of the labels. Below these are the names of the seven.
+search-label-any = Any or None
+search-label-some = Has a Label
 
 ## The list of what was found
 
 # The strip above the list. $what: the conditions, with commas between them.
 search-title = Found: { $what }
 search-part-content = content “{ $text }”
+# $name: the name of the label. Each tag has its own.
+search-part-label = label { $name }
+search-part-labels = with a label
+search-part-tag = tag { $name }
 search-part-size-from = { $size } or larger
 search-part-size-to = { $size } or smaller
 search-part-size-between = { $min } to { $max }

@@ -121,6 +121,7 @@ pub mod sidebar_menus;
 mod stickers;
 mod tabs;
 pub mod tag_form;
+pub mod tag_words;
 pub mod text_lines;
 pub mod text_search;
 pub mod text_sheet;
@@ -185,6 +186,7 @@ pub use shell::{MenuFacts, MenuShown, ShellWork, SystemMenuAsk, SystemMenuPlace,
 pub use sidebar::SideRow;
 pub use stickers::{Giving, StickerAsk, StickerMenu, StickerWork};
 pub use tag_form::{LabelNames, Spread, TagForm, TagKey, TagProblem};
+pub use tag_words::{OfferKey, TagWords};
 pub use trash::{TRASH_COMMANDS, changes_trash, computer_entries, place_capabilities};
 pub use tray::TrayCommand;
 pub use undo_list::{HistoryLine, HistoryView};

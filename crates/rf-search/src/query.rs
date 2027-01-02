@@ -1,8 +1,11 @@
 //! What a search looks for ([`Query`]) and where it looks ([`Scope`]).
 
+use std::ffi::OsString;
+use std::fmt;
+use std::sync::Arc;
 use std::time::SystemTime;
 
-use rf_core::{Attributes, Entry, EntryKind};
+use rf_core::{Attributes, Entry, EntryKind, VPath};
 use rf_vfs::VisibilityFilter;
 
 use crate::content::ContentPattern;
@@ -86,6 +89,31 @@ impl TimeRange {
     }
 }
 
+/// Places that are known without a walk, as those of the items with a label are. A search for them reads
+/// no folder: it looks at them alone, however large the tree is that they are in.
+pub trait Places: Send + Sync + fmt::Debug {
+    /// Whether `path` is one of them, asked before it is looked at. It may ask the disk which one it is:
+    /// another one than the one that was meant may have the place now.
+    fn has(&self, path: &VPath) -> bool;
+
+    /// Those below `root`, by their ways from it (`보고서/3월/a.txt`), in any order and without a look at a
+    /// disk: [`Places::has`] is asked about each. One that is there twice counts once.
+    fn below(&self, root: &VPath) -> Vec<OsString>;
+}
+
+/// The places a [`Query`] is for. Two are the same when they are one and the same object: what they
+/// hold is not compared.
+#[derive(Clone, Debug)]
+pub struct KnownPlaces(pub Arc<dyn Places>);
+
+impl PartialEq for KnownPlaces {
+    fn eq(&self, other: &KnownPlaces) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for KnownPlaces {}
+
 /// What a search looks for: an item that meets every condition. The default one has none, and
 /// every item meets it (the flat view, FIND-06).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -99,11 +127,14 @@ pub struct Query {
     pub attributes: Attributes,
     /// Text the item holds; only a file holds any.
     pub content: Option<ContentPattern>,
+    /// The item is at one of these places; `None` for anywhere. [`Query::matches_entry`] does not look
+    /// at it, as an entry does not tell where it is: the walk does.
+    pub places: Option<KnownPlaces>,
 }
 
 impl Query {
     /// Whether `entry`, as a listing gives it, meets every condition but the content's, which
-    /// takes reading the file ([`Query::reads_content`]).
+    /// takes reading the file ([`Query::reads_content`]), and that of the place.
     pub fn matches_entry(&self, entry: &Entry) -> bool {
         self.kinds.matches(entry)
             && self.size.matches(entry)

@@ -8,7 +8,10 @@
 //!   (`2026`), 오늘 or 어제, or a while ago (`7일`, `2주`, `3개월`, `1년`; `7d` and `7 days` in every
 //!   language). The first field takes its first day and the second its last, so `2026-12` in both
 //!   is that month.
+//! - Tags have a comma between them, and an item needs all of them. What the items wear is known
+//!   without a look at the disk ([`Sought`]), so a search for a label or a tag walks no folder.
 
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use jiff::civil::Date;
@@ -24,6 +27,7 @@ use rf_vfs::VisibilityFilter;
 
 use crate::format::style;
 use crate::settings::FilterBy;
+use crate::stickers::{BadTag, Label, Sticker, Tag, is_comma};
 use crate::words;
 
 /// The kinds of items the window offers (종류). A group of files is told by the extensions.
@@ -73,7 +77,51 @@ impl SearchKind {
     }
 }
 
-/// A field of the window that takes a text, in their order.
+/// The label an item has to have to be found (라벨).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SearchLabel {
+    /// It may have one or none.
+    #[default]
+    Any,
+    /// It has one, whichever.
+    Some,
+    Is(Label),
+}
+
+impl SearchLabel {
+    /// In the order the window shows them: one that may be any, and the seven labels.
+    pub fn all() -> impl Iterator<Item = SearchLabel> {
+        let labels = Label::ALL.into_iter().map(SearchLabel::Is);
+        [SearchLabel::Any, SearchLabel::Some]
+            .into_iter()
+            .chain(labels)
+    }
+
+    fn is_met_by(self, label: Option<Label>) -> bool {
+        match self {
+            SearchLabel::Any => true,
+            SearchLabel::Some => label.is_some(),
+            SearchLabel::Is(wanted) => label == Some(wanted),
+        }
+    }
+}
+
+/// What an item has to wear to be found: it has the label, and all of the tags.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sought {
+    pub label: SearchLabel,
+    pub tags: Vec<Tag>,
+}
+
+impl Sought {
+    /// Whether what wears `sticker` is found.
+    pub fn is_met_by(&self, sticker: &Sticker) -> bool {
+        self.label.is_met_by(sticker.label)
+            && self.tags.iter().all(|tag| sticker.tags.contains(tag))
+    }
+}
+
+/// A field of the window that takes a text, by which the window numbers them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SearchField {
     Name,
@@ -84,10 +132,11 @@ pub enum SearchField {
     Until,
     Depth,
     Excluded,
+    Tags,
 }
 
 impl SearchField {
-    pub const ALL: [SearchField; 8] = [
+    pub const ALL: [SearchField; 9] = [
         SearchField::Name,
         SearchField::Content,
         SearchField::SizeMin,
@@ -96,6 +145,7 @@ impl SearchField {
         SearchField::Until,
         SearchField::Depth,
         SearchField::Excluded,
+        SearchField::Tags,
     ];
 }
 
@@ -127,6 +177,9 @@ pub struct SearchForm {
     pub depth: String,
     /// The names of the folders to leave out, wildcards with `;` between them.
     pub excluded: String,
+    pub label: SearchLabel,
+    /// The tags an item needs, with commas between them.
+    pub tags: String,
 }
 
 /// Why the fields ask for nothing a search can look for.
@@ -143,6 +196,8 @@ pub enum SearchError {
     /// The first day is after the last one.
     DateOrder,
     Depth,
+    /// One of the tags is longer than a tag can be.
+    Tag,
     /// Folders, by what only a file has: a size, or what it holds.
     FolderAsFile,
     /// Nothing to look for: every field that says what is empty.
@@ -165,6 +220,7 @@ impl SearchError {
             SearchError::SizeOrder => &[SearchField::SizeMin, SearchField::SizeMax],
             SearchError::DateOrder => &[SearchField::From, SearchField::Until],
             SearchError::Depth => &[SearchField::Depth],
+            SearchError::Tag => &[SearchField::Tags],
             SearchError::FolderAsFile | SearchError::Nothing => &[],
         }
     }
@@ -175,7 +231,10 @@ impl SearchError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Search {
     pub form: SearchForm,
+    /// Without the places of what is `sought`: the loader, which has the labels, fills them in.
     pub query: Query,
+    /// What the items have to wear; `None` for anything or nothing.
+    pub sought: Option<Arc<Sought>>,
     /// How many folders down it looks ([`Scope::depth`]).
     pub depth: Option<u32>,
     pub excluded: Option<NamePattern>,
@@ -216,6 +275,7 @@ impl SearchForm {
             SearchField::Until => &self.until,
             SearchField::Depth => &self.depth,
             SearchField::Excluded => &self.excluded,
+            SearchField::Tags => &self.tags,
         }
     }
 
@@ -229,6 +289,7 @@ impl SearchForm {
             SearchField::Until => &mut self.until,
             SearchField::Depth => &mut self.depth,
             SearchField::Excluded => &mut self.excluded,
+            SearchField::Tags => &mut self.tags,
         }
     }
 
@@ -292,8 +353,9 @@ impl SearchForm {
                     None
                 }
             };
+        let sought = self.sought(&mut errors);
         if errors.is_empty() {
-            if query == Query::default() {
+            if query == Query::default() && sought.is_none() {
                 errors.push(SearchError::Nothing);
             }
             if self.kind == SearchKind::Folders
@@ -306,6 +368,7 @@ impl SearchForm {
             Ok(Search {
                 form: self.clone(),
                 query,
+                sought: sought.map(Arc::new),
                 depth,
                 excluded,
                 days,
@@ -313,6 +376,23 @@ impl SearchForm {
         } else {
             Err(errors)
         }
+    }
+
+    /// What the items have to wear. Between two commas, or after the last one, may be nothing.
+    fn sought(&self, errors: &mut Vec<SearchError>) -> Option<Sought> {
+        let mut tags: Vec<Tag> = Vec::new();
+        for text in self.tags.split(is_comma) {
+            match Tag::new(text) {
+                Ok(tag) if !tags.contains(&tag) => tags.push(tag),
+                Ok(_) | Err(BadTag::Empty) => {}
+                Err(BadTag::TooLong) => {
+                    errors.push(SearchError::Tag);
+                    return None;
+                }
+            }
+        }
+        let label = self.label;
+        (label != SearchLabel::Any || !tags.is_empty()).then_some(Sought { label, tags })
     }
 
     fn size(&self, errors: &mut Vec<SearchError>) -> SizeRange {
@@ -502,6 +582,8 @@ mod tests {
     use super::*;
     use crate::format::{Style, file_icon, use_style};
     use crate::settings::{FormatSettings, SizeStyle};
+    use crate::stickers::LONGEST_TAG;
+    use crate::stickers::tests::tag;
 
     /// Noon of 2026-12-22 (a Tuesday) in Seoul, which has no summer time.
     fn now() -> Zoned {
@@ -735,6 +817,94 @@ mod tests {
         ] {
             assert!(form.read(&now()).is_ok(), "{form:?}");
         }
+    }
+
+    fn worn(label: Option<Label>, tags: &[&str]) -> Sticker {
+        Sticker {
+            label,
+            tags: tags.iter().map(|text| tag(text)).collect(),
+        }
+    }
+
+    fn sought(form: &SearchForm) -> Sought {
+        let search = form.read(&now()).expect("a search");
+        assert_eq!(search.query, Query::default());
+        Sought::clone(search.sought.as_deref().expect("something to wear"))
+    }
+
+    #[test]
+    fn a_label_is_any_or_one_of_the_seven() {
+        let red = worn(Some(Label::Red), &[]);
+        let blue = worn(Some(Label::Blue), &["여행"]);
+        let none = worn(None, &["여행"]);
+        let found = |label| {
+            let sought = sought(&SearchForm {
+                label,
+                ..SearchForm::default()
+            });
+            [&red, &blue, &none].map(|worn| sought.is_met_by(worn))
+        };
+        assert_eq!(found(SearchLabel::Is(Label::Red)), [true, false, false]);
+        assert_eq!(found(SearchLabel::Some), [true, true, false]);
+        let all: Vec<SearchLabel> = SearchLabel::all().collect();
+        assert_eq!((all.len(), all[0]), (9, SearchLabel::default()));
+        assert_eq!(all[8], SearchLabel::Is(Label::Gray));
+    }
+
+    #[test]
+    fn all_the_tags_are_needed() {
+        // As they are typed: with the mark before one, a wide comma, nothing between two, and one twice.
+        let form = SearchForm {
+            tags: " #여행,, 2026，Trip, trip ,".into(),
+            ..SearchForm::default()
+        };
+        let wanted = sought(&form);
+        assert_eq!(wanted.tags, ["여행", "2026", "trip"].map(tag));
+        assert!(wanted.is_met_by(&worn(None, &["TRIP", "다른 것", "2026", "여행"])));
+        assert!(wanted.is_met_by(&worn(Some(Label::Red), &["여행", "trip", "2026"])));
+        assert!(!wanted.is_met_by(&worn(None, &["여행", "trip"])));
+        assert!(!wanted.is_met_by(&worn(None, &["여행", "trip", "2026년"])));
+        // The letters of some systems come in parts.
+        let parts = worn(
+            None,
+            &["\u{110b}\u{1167}\u{1112}\u{1162}\u{11bc}", "trip", "2026"],
+        );
+        assert!(wanted.is_met_by(&parts));
+        // The label besides.
+        let both = sought(&SearchForm {
+            label: SearchLabel::Is(Label::Red),
+            ..form
+        });
+        assert!(both.is_met_by(&worn(Some(Label::Red), &["여행", "trip", "2026"])));
+        assert!(!both.is_met_by(&worn(Some(Label::Blue), &["여행", "trip", "2026"])));
+    }
+
+    #[test]
+    fn tags_that_are_none_ask_for_nothing() {
+        for text in ["", " ", ",", " , #, ，"] {
+            let form = SearchForm {
+                tags: text.into(),
+                ..SearchForm::default()
+            };
+            assert_eq!(errors(&form), [SearchError::Nothing], "{text}");
+            let named = SearchForm {
+                name: "보고".into(),
+                ..form
+            };
+            assert_eq!(named.read(&now()).expect("a search").sought, None);
+        }
+        let long = SearchForm {
+            tags: format!("a, {}", "가".repeat(LONGEST_TAG + 1)),
+            depth: "x".into(),
+            ..SearchForm::default()
+        };
+        assert_eq!(errors(&long), [SearchError::Depth, SearchError::Tag]);
+        assert_eq!(SearchError::Tag.fields(), [SearchField::Tags]);
+        let most = SearchForm {
+            tags: "가".repeat(LONGEST_TAG),
+            ..SearchForm::default()
+        };
+        assert_eq!(sought(&most).tags.len(), 1);
     }
 
     #[test]

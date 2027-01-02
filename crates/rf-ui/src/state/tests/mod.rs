@@ -68,6 +68,7 @@ mod show_photos;
 mod show_text;
 mod sidebar;
 mod sidebar_menus;
+mod sought;
 mod stickers;
 mod tabs;
 mod tagging;

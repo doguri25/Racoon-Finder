@@ -1,7 +1,8 @@
-//! The walk over the folders below one, which reports what it finds as it goes.
+//! The walk over the folders below one, which reports what it finds as it goes; and the look at the
+//! places that are known ([`Query::places`]), which stands for it in a search for them.
 
-use std::collections::VecDeque;
-use std::ffi::OsStr;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -38,7 +39,8 @@ pub enum Step {
 /// What a walk that ended did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Walked {
-    /// How many folders were read, the one it started in too.
+    /// How many folders were read, the one it started in too. In a search for known places none is
+    /// read: how many were looked at then, each once, on the way to them.
     pub folders: u64,
     /// How many folders could not be read, or not to their end.
     pub unread_folders: u64,
@@ -135,6 +137,10 @@ impl<'a> Reporter<'a> {
 /// the links do; a link is an item like any other. A folder below that cannot be read is counted
 /// and passed by. `Err` is for `root` itself, or [`Error::Cancelled`] once `cancel` is: what was
 /// found and not reported yet is dropped then.
+///
+/// Of a query for known places ([`Query::places`]) no folder is read at all. Each of the places is looked
+/// at, once, and each folder on the way to one of them, so that it finds what a walk would: none in a
+/// folder that is hidden or left out, behind a link or too deep.
 pub fn walk(
     provider: &dyn Provider,
     root: &VPath,
@@ -145,6 +151,15 @@ pub fn walk(
     report: &mut dyn FnMut(Step),
 ) -> Result<Walked> {
     let mut reporter = Reporter::new(report);
+    if let Some(places) = &query.places {
+        // A walk would tell of a folder that is not there, or that cannot be come to.
+        provider.stat(root)?;
+        let mut ways = Ways::new(provider, root, query, scope, cancel);
+        let walked = ways.look(places.0.below(root), limit, &mut reporter)?;
+        cancel.check()?;
+        reporter.flush();
+        return Ok(walked);
+    }
     let first = Folder {
         path: PathBuf::new(),
         depth: 0,
@@ -176,7 +191,8 @@ pub struct LookedAgain {
 /// What a walk of `root` for `query` within `scope` finds at the item it calls `name`, as it is
 /// now: the item itself, and for a folder what is below it, at most `limit` items. For a list
 /// that a walk made before, once the item may have changed. `keep`: the item itself is given
-/// also when it does not meet the query (any more). Nothing when it is gone, or a walk does not
+/// also when it does not meet the query (any more), as long as it is at one of the places the query
+/// is for, if it is for known ones. Nothing when it is gone, or a walk does not
 /// come there: a folder on the way is hidden or left out, or it lies too deep. What cannot be
 /// read below it is named ([`LookedAgain::unread`]).
 ///
@@ -205,6 +221,14 @@ pub fn look_again(
     if scope.depth.is_some_and(|deepest| depth > deepest) {
         return Ok(LookedAgain::default());
     }
+    let places = query.places.as_ref().zip(item_path(root, name));
+    let (is_one, known) = match &places {
+        Some((places, path)) => (places.0.has(path), Some(places.0.below(path))),
+        None => (true, None),
+    };
+    if !is_one && known.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(LookedAgain::default());
+    }
     // The folders on the way, from the root down: a walk enters each of them.
     let mut on_the_way: Vec<&Path> = parent
         .ancestors()
@@ -226,9 +250,10 @@ pub fn look_again(
     let mut unread = Vec::new();
     // No path for the root's own items.
     let dir = item_path(root, parent.as_os_str()).unwrap_or_else(|| root.clone());
-    if keep
-        || (query.matches_entry(&entry)
-            && holds(provider, &dir, &entry, query, cancel)? == Some(true))
+    if is_one
+        && (keep
+            || (query.matches_entry(&entry)
+                && holds(provider, &dir, &entry, query, cancel)? == Some(true)))
     {
         found.push(below(parent, entry));
     }
@@ -239,20 +264,27 @@ pub fn look_again(
             }
         };
         let mut reporter = Reporter::new(&mut take);
-        let first = Folder {
-            path: path.to_path_buf(),
-            depth: depth + 1,
-        };
-        read_from(
-            provider,
-            root,
-            query,
-            scope,
-            limit,
-            cancel,
-            first,
-            &mut reporter,
-        )?;
+        if let Some(known) = known {
+            let mut ways = Ways::new(provider, root, query, scope, cancel);
+            ways.entered.insert(path.to_path_buf(), true);
+            let known = known.into_iter().map(|way| path.join(way).into());
+            ways.look(known.collect(), limit, &mut reporter)?;
+        } else {
+            let first = Folder {
+                path: path.to_path_buf(),
+                depth: depth + 1,
+            };
+            read_from(
+                provider,
+                root,
+                query,
+                scope,
+                limit,
+                cancel,
+                first,
+                &mut reporter,
+            )?;
+        }
         reporter.flush();
         unread = reporter.unread;
     }
@@ -271,6 +303,140 @@ fn look_at(provider: &dyn Provider, root: &VPath, name: &OsStr) -> Result<Option
             ErrorKind::NotFound | ErrorKind::NotADirectory => Ok(None),
             _ => Err(error),
         },
+    }
+}
+
+/// The look at places that are known, for [`walk`] and [`look_again`]: it asks for each of them, and for
+/// each folder on the way to one, once.
+struct Ways<'a> {
+    provider: &'a dyn Provider,
+    root: &'a VPath,
+    query: &'a Query,
+    scope: &'a Scope,
+    cancel: &'a CancelToken,
+    /// The folders that were looked at, by their ways from the root: whether a walk would read them.
+    entered: HashMap<PathBuf, bool>,
+    /// How many folders were asked for, the root too.
+    folders: u64,
+    /// The folders that could not be looked at, and those of the items that could not be.
+    unread: HashSet<PathBuf>,
+}
+
+impl<'a> Ways<'a> {
+    fn new(
+        provider: &'a dyn Provider,
+        root: &'a VPath,
+        query: &'a Query,
+        scope: &'a Scope,
+        cancel: &'a CancelToken,
+    ) -> Ways<'a> {
+        Ways {
+            provider,
+            root,
+            query,
+            scope,
+            cancel,
+            entered: HashMap::new(),
+            folders: 1,
+            unread: HashSet::new(),
+        }
+    }
+
+    /// Looks at the places with these ways from the root, and reports those that meet the query. `Err`
+    /// once it is cancelled.
+    fn look(
+        &mut self,
+        mut ways: Vec<OsString>,
+        limit: usize,
+        reporter: &mut Reporter<'_>,
+    ) -> Result<Walked> {
+        ways.sort_unstable();
+        ways.dedup();
+        let mut walked = Walked::default();
+        for way in ways {
+            self.cancel.check()?;
+            let path = Path::new(&way);
+            let parent = path.parent().unwrap_or(Path::new(""));
+            let depth = parent.components().count();
+            let too_deep = self
+                .scope
+                .depth
+                .is_some_and(|deepest| depth > usize::try_from(deepest).unwrap_or(usize::MAX));
+            let entered = !too_deep && self.enters(parent, reporter);
+            reporter.folders = self.folders;
+            if !entered || !self.is_known(&way) {
+                // The disk was asked for that, and may be slow: what was found does not wait for it.
+                reporter.tick();
+                continue;
+            }
+            match look_at(self.provider, self.root, &way) {
+                Ok(Some(entry))
+                    if self.scope.lets_in(&entry) && self.query.matches_entry(&entry) =>
+                {
+                    // No path for the root's own items.
+                    let dir = item_path(self.root, parent.as_os_str());
+                    let dir = dir.as_ref().unwrap_or(self.root);
+                    match holds(self.provider, dir, &entry, self.query, self.cancel)? {
+                        Some(false) => {}
+                        Some(true) if reporter.count < limit => reporter.take(below(parent, entry)),
+                        Some(true) => {
+                            walked.limited = true;
+                            break;
+                        }
+                        None => {
+                            walked.unread_files += 1;
+                            reporter.unread.push(path.to_path_buf());
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    self.unread.insert(parent.to_path_buf());
+                    reporter.unread.push(path.to_path_buf());
+                }
+            }
+            reporter.tick();
+        }
+        walked.folders = self.folders;
+        walked.unread_folders = u64::try_from(self.unread.len()).unwrap_or(u64::MAX);
+        Ok(walked)
+    }
+
+    /// Whether what is at `way` is one of the places now ([`Places::has`](crate::query::Places::has)).
+    fn is_known(&self, way: &OsStr) -> bool {
+        let places = self.query.places.as_ref();
+        places
+            .is_none_or(|places| item_path(self.root, way).is_some_and(|path| places.0.has(&path)))
+    }
+
+    /// Whether a walk would read the folder at `way`: it is a folder, and none on the way to it is
+    /// hidden or left out. One that cannot be looked at is noted as unread.
+    fn enters(&mut self, way: &Path, reporter: &mut Reporter<'_>) -> bool {
+        let mut enters = true;
+        let mut open = Vec::new();
+        for folder in way.ancestors().filter(|way| !way.as_os_str().is_empty()) {
+            if let Some(known) = self.entered.get(folder) {
+                enters = *known;
+                break;
+            }
+            open.push(folder);
+        }
+        while let Some(folder) = open.pop() {
+            enters = enters && self.would_read(folder, reporter);
+            self.entered.insert(folder.to_path_buf(), enters);
+        }
+        enters
+    }
+
+    /// Whether a walk that came to the folder `way` is in would read it.
+    fn would_read(&mut self, way: &Path, reporter: &mut Reporter<'_>) -> bool {
+        self.folders += 1;
+        let Ok(entry) = look_at(self.provider, self.root, way.as_os_str()) else {
+            self.unread.insert(way.to_path_buf());
+            reporter.unread.push(way.to_path_buf());
+            return false;
+        };
+        entry.is_some_and(|entry| entry.kind == EntryKind::Dir && self.scope.lets_in(&entry))
     }
 }
 

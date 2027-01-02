@@ -4,11 +4,14 @@
 // are typed). Enter searches from anywhere but the other two buttons, and Esc closes.
 //
 // Tab and Shift+Tab move the keys round its stops (KEY-02), in the order they show: the fields, the
-// rows of parts (← and → choose), the boxes (Space flips) and the buttons (Space or Enter presses).
+// rows of parts (← and → choose), the label (so do they, and Space or ↓ opens its menu), the boxes (Space
+// flips) and the buttons (Space or Enter presses). Below the field of the tags the tags in use are offered
+// that have what is typed after its last comma: ↑ and ↓ choose one, which Enter takes then, and Esc closes
+// them first.
 // While an input method is composing text in a field (a Korean syllable not yet complete), Rust does
 // not have it yet, so 찾기 is off and Tab stays.
 
-import { Theme } from "theme.slint";
+import { Theme, LabelSquare } from "theme.slint";
 import { Icon } from "icons.slint";
 import { PrimaryButton, OutlineButton, DialogFrame, Field, Segment, SegmentTrack, CheckBox, FormLine } from "widgets.slint";
 import { DialogKeys } from "shortcuts.slint";
@@ -21,7 +24,7 @@ export struct SearchView {
     place: string,
     // The texts the fields start with, and which of them are wrong, in the order of
     // `SearchField::ALL`: the name, the content, the least and the largest size, the first and the
-    // last day, the depth and the folders to leave out.
+    // last day, the depth, the folders to leave out and the tags.
     texts: [string],
     wrong: [bool],
     // How the name is written: 0 와일드카드, 1 글자 그대로, 2 정규식.
@@ -30,6 +33,17 @@ export struct SearchView {
     match-case: bool,
     // The place of the kind in `SearchKind::ALL`.
     kind: int,
+    // The place of the label in `SearchLabel::all`, what it is called, and the number of its color (0 for
+    // none).
+    label: int,
+    label-name: string,
+    label-color: int,
+    // What is in the field of the tags, which takes it when `tags-taken` is another number.
+    tags: string,
+    tags-taken: int,
+    // The tags in use that are offered, and the one of them that ↑ and ↓ chose (-1: none).
+    offers: [string],
+    offer-at: int,
     // The dates are of 만든 날짜 rather than 수정한 날짜.
     by-created: bool,
     readonly: bool,
@@ -51,20 +65,84 @@ component Between inherits Text {
     vertical-alignment: center;
 }
 
+// The label to look for: a button with its square and its name, which opens the menu of them. It is as wide
+// as it needs to be, and no name widens it beyond `most`.
+component LabelPick inherits Rectangle {
+    in property <int> swatch;
+    in property <string> name;
+    in property <bool> focused;
+    in property <length> most;
+    callback clicked();
+
+    height: 36px;
+    min-width: 120px;
+    max-width: max(self.min-width, min(root.most, row.preferred-width));
+    horizontal-stretch: 0;
+    border-width: root.focused ? 2px : 1px;
+    border-color: root.focused ? Theme.accent : Theme.border;
+    border-radius: Theme.radius;
+    background: touch.pressed ? Theme.pressed : touch.has-hover ? Theme.raised : Theme.bg;
+    accessible-role: combobox;
+    accessible-label: Tr.column-label;
+    accessible-value: root.name;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    row := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: Theme.gap-s;
+
+        if root.swatch > 0: LabelSquare {
+            y: (parent.height - self.height) / 2;
+            label: root.swatch;
+        }
+        Text {
+            accessible-role: none;
+            text: root.name;
+            color: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Icon {
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            name: "chevron-down";
+            color: Theme.muted;
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 export component SearchDialog inherits DialogFrame {
     in property <SearchView> view;
+    // How tall it can be.
+    in property <length> room;
     callback edited(field: int, text: string);
     callback chosen(name: string, value: int);
+    // An input method composes these letters in the field of the tags, at this place of its text (in bytes).
+    callback composed(letters: string, at: int);
     callback cleared();
     callback accepted();
     callback cancelled();
+    // The menu of the labels is to open at this place of the window.
+    callback menu-wanted(name: string, x: length, y: length, w: length);
 
     // Where the keys are: 0 the name, 1 how it is written, 2 the content, 3 정규식 and 4 대소문자
-    // of it, 5 the kind, 6 and 7 the sizes, 8 which date, 9 and 10 the days, 11 to 13 the
-    // attributes, 14 the depth, 15 the folders to leave out, 16 조건 지우기, 17 취소, 18 찾기.
+    // of it, 5 the kind, 6 the label, 7 the tags, 8 and 9 the sizes, 10 which date, 11 and 12 the days,
+    // 13 to 15 the attributes, 16 the depth, 17 the folders to leave out, 18 조건 지우기, 19 취소, 20 찾기.
     property <int> stop: 0;
-    property <int> stops: 19;
-    property <bool> composing: name.composing || content.composing || size-min.composing || size-max.composing || from.composing || until.composing || depth.composing || excluded.composing;
+    property <int> stops: 21;
+    property <bool> offers: root.stop == 7 && root.view.offers.length > 0;
+    property <length> offer-height: Theme.line(Theme.font-body) + 6px;
+    property <bool> composing: name.composing || content.composing || tags.composing || size-min.composing || size-max.composing || from.composing || until.composing || depth.composing || excluded.composing;
     property <bool> can-search: root.view.ok-enabled && !root.composing;
 
     height: layout.preferred-height;
@@ -80,6 +158,7 @@ export component SearchDialog inherits DialogFrame {
         until.text = root.view.texts[5];
         depth.text = root.view.texts[6];
         excluded.text = root.view.texts[7];
+        tags.text = root.view.texts[8];
         root.go-to(0);
     }
 
@@ -92,6 +171,17 @@ export component SearchDialog inherits DialogFrame {
         root.start();
     }
 
+    private property <string> letters: tags.letters;
+    changed letters => {
+        root.composed(root.letters, tags.cursor);
+    }
+
+    private property <int> tags-taken: root.view.tags-taken;
+    changed tags-taken => {
+        tags.text = root.view.tags;
+        tags.to-end();
+    }
+
     // The keys go to stop `at`; a field has its text selected, so that what is typed replaces it.
     function go-to(at: int) {
         root.stop = at;
@@ -99,17 +189,19 @@ export component SearchDialog inherits DialogFrame {
             name.take-focus-all();
         } else if (at == 2) {
             content.take-focus-all();
-        } else if (at == 6) {
-            size-min.take-focus-all();
         } else if (at == 7) {
-            size-max.take-focus-all();
+            tags.take-focus-all();
+        } else if (at == 8) {
+            size-min.take-focus-all();
         } else if (at == 9) {
+            size-max.take-focus-all();
+        } else if (at == 11) {
             from.take-focus-all();
-        } else if (at == 10) {
+        } else if (at == 12) {
             until.take-focus-all();
-        } else if (at == 14) {
+        } else if (at == 16) {
             depth.take-focus-all();
-        } else if (at == 15) {
+        } else if (at == 17) {
             excluded.take-focus-all();
         } else {
             keys.focus();
@@ -120,7 +212,7 @@ export component SearchDialog inherits DialogFrame {
     // that attribute.
     function go(step: int) {
         let next = DialogKeys.cycle(root.stop, step, root.stops);
-        let skipped = (next == 18 && !root.can-search) || (next == 13 && !root.view.has-system);
+        let skipped = (next == 20 && !root.can-search) || (next == 15 && !root.view.has-system);
         root.go-to(skipped ? DialogKeys.cycle(next, step, root.stops) : next);
     }
 
@@ -146,13 +238,41 @@ export component SearchDialog inherits DialogFrame {
         return EventResult.reject;
     }
 
-    // ← or → on a row of parts: the part beside the chosen one, `step` away.
+    // A key in the field of the tags: the arrows are about the tags that are offered, unless letters are still
+    // composed, and Esc closes these first.
+    function tags-key(event: KeyEvent) -> EventResult {
+        if (root.offers && event.text == Key.Escape) {
+            root.chosen("offer-close", 0);
+            return EventResult.accept;
+        }
+        if (!tags.composing && DialogKeys.plain(event)) {
+            if (event.text == Key.DownArrow) {
+                root.chosen("offer-down", 0);
+                return EventResult.accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.chosen("offer-up", 0);
+                return EventResult.accept;
+            }
+        }
+        return root.field-key(event);
+    }
+
+    // The menu of the labels, under its button.
+    function open-labels() {
+        root.go-to(6);
+        root.menu-wanted("search-labels", label.absolute-position.x, label.absolute-position.y + label.height + 4px, label.width);
+    }
+
+    // ← or → on a row of parts, or on the label: the one beside the chosen one, `step` away.
     function choose(step: int) {
         if (root.stop == 1) {
             root.chosen("name-by", clamp(root.view.name-by + step, 0, 2));
         } else if (root.stop == 5) {
             root.chosen("kind", clamp(root.view.kind + step, 0, 7));
-        } else if (root.stop == 8) {
+        } else if (root.stop == 6) {
+            root.chosen("label", clamp(root.view.label + step, 0, 8));
+        } else if (root.stop == 10) {
             root.chosen("by-created", step > 0 ? 1 : 0);
         }
     }
@@ -164,11 +284,11 @@ export component SearchDialog inherits DialogFrame {
             root.chosen("content-regex", root.view.content-regex ? 0 : 1);
         } else if (at == 4) {
             root.chosen("match-case", root.view.match-case ? 0 : 1);
-        } else if (at == 11) {
-            root.chosen("readonly", root.view.readonly ? 0 : 1);
-        } else if (at == 12) {
-            root.chosen("hidden", root.view.hidden ? 0 : 1);
         } else if (at == 13) {
+            root.chosen("readonly", root.view.readonly ? 0 : 1);
+        } else if (at == 14) {
+            root.chosen("hidden", root.view.hidden ? 0 : 1);
+        } else if (at == 15) {
             root.chosen("system", root.view.system ? 0 : 1);
         }
     }
@@ -195,16 +315,20 @@ export component SearchDialog inherits DialogFrame {
                 root.choose(event.text == Key.RightArrow ? 1 : -1);
                 return accept;
             }
-            if (root.stop == 16 && DialogKeys.presses(event)) {
+            if (root.stop == 18 && DialogKeys.presses(event)) {
                 root.cleared();
                 return accept;
             }
-            if (root.stop == 17 && DialogKeys.presses(event)) {
+            if (root.stop == 19 && DialogKeys.presses(event)) {
                 root.cancelled();
                 return accept;
             }
-            if (event.text == Key.Return || (root.stop == 18 && event.text == " ")) {
+            if (event.text == Key.Return || (root.stop == 20 && event.text == " ")) {
                 root.search();
+                return accept;
+            }
+            if (root.stop == 6 && (event.text == " " || event.text == Key.DownArrow)) {
+                root.open-labels();
                 return accept;
             }
             if (event.text == " ") {
@@ -216,7 +340,8 @@ export component SearchDialog inherits DialogFrame {
 
         layout := VerticalLayout {
             padding: 20px;
-            spacing: Theme.gap-s;
+            // In the smallest window its rows stand closer, so that all of them show with the largest text too.
+            spacing: root.room < 600px ? 4px : Theme.gap-s;
 
             HorizontalLayout {
                 spacing: Theme.gap-m;
@@ -362,6 +487,53 @@ export component SearchDialog inherits DialogFrame {
                 }
             }
             FormLine {
+                label: Tr.column-label;
+
+                label := LabelPick {
+                    swatch: root.view.label-color;
+                    name: root.view.label-name;
+                    focused: root.stop == 6;
+                    most: layout.width * 0.35;
+                    clicked => {
+                        root.open-labels();
+                    }
+                }
+                Rectangle {
+                    width: Theme.gap-m;
+                }
+                Text {
+                    accessible-role: none;
+                    text: Tr.column-tags;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                }
+                tags := Field {
+                    label: Tr.column-tags;
+                    hint: Tr.search-tags-hint;
+                    wrong: root.view.wrong[8];
+                    key(event) => {
+                        return root.tags-key(event);
+                    }
+                    edited(text) => {
+                        root.edited(8, text);
+                    }
+                    accepted => {
+                        if (root.offers && root.view.offer-at >= 0) {
+                            root.chosen("offer-take", root.view.offer-at);
+                        } else {
+                            root.search();
+                        }
+                    }
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            root.stop = 7;
+                        } else if (root.view.offers.length > 0) {
+                            root.chosen("offer-close", 0);
+                        }
+                    }
+                }
+            }
+            FormLine {
                 label: Tr.search-size;
 
                 size-min := Field {
@@ -379,7 +551,7 @@ export component SearchDialog inherits DialogFrame {
                     }
                     changed has-focus => {
                         if (self.has-focus) {
-                            root.stop = 6;
+                            root.stop = 8;
                         }
                     }
                 }
@@ -399,7 +571,7 @@ export component SearchDialog inherits DialogFrame {
                     }
                     changed has-focus => {
                         if (self.has-focus) {
-                            root.stop = 7;
+                            root.stop = 9;
                         }
                     }
                 }
@@ -409,20 +581,20 @@ export component SearchDialog inherits DialogFrame {
 
                 SegmentTrack {
                     label: Tr.search-date;
-                    focused: root.stop == 8;
+                    focused: root.stop == 10;
 
                     Segment {
                         text: Tr.search-by-modified;
                         chosen: !root.view.by-created;
                         clicked => {
-                            root.choose-part(8, "by-created", 0);
+                            root.choose-part(10, "by-created", 0);
                         }
                     }
                     Segment {
                         text: Tr.search-by-created;
                         chosen: root.view.by-created;
                         clicked => {
-                            root.choose-part(8, "by-created", 1);
+                            root.choose-part(10, "by-created", 1);
                         }
                     }
                 }
@@ -441,7 +613,7 @@ export component SearchDialog inherits DialogFrame {
                     }
                     changed has-focus => {
                         if (self.has-focus) {
-                            root.stop = 9;
+                            root.stop = 11;
                         }
                     }
                 }
@@ -461,7 +633,7 @@ export component SearchDialog inherits DialogFrame {
                     }
                     changed has-focus => {
                         if (self.has-focus) {
-                            root.stop = 10;
+                            root.stop = 12;
                         }
                     }
                 }
@@ -473,9 +645,9 @@ export component SearchDialog inherits DialogFrame {
                     horizontal-stretch: 0;
                     text: Tr.search-readonly;
                     checked: root.view.readonly;
-                    focused: root.stop == 11;
+                    focused: root.stop == 13;
                     toggled => {
-                        root.flip(11);
+                        root.flip(13);
                     }
                 }
                 Rectangle {
@@ -485,9 +657,9 @@ export component SearchDialog inherits DialogFrame {
                     horizontal-stretch: 0;
                     text: Tr.search-hidden;
                     checked: root.view.hidden;
-                    focused: root.stop == 12;
+                    focused: root.stop == 14;
                     toggled => {
-                        root.flip(12);
+                        root.flip(14);
                     }
                 }
                 Rectangle {
@@ -497,9 +669,9 @@ export component SearchDialog inherits DialogFrame {
                     horizontal-stretch: 0;
                     text: Tr.search-system;
                     checked: root.view.system;
-                    focused: root.stop == 13;
+                    focused: root.stop == 15;
                     toggled => {
-                        root.flip(13);
+                        root.flip(15);
                     }
                 }
                 Rectangle {
@@ -525,7 +697,7 @@ export component SearchDialog inherits DialogFrame {
                     }
                     changed has-focus => {
                         if (self.has-focus) {
-                            root.stop = 14;
+                            root.stop = 16;
                         }
                     }
                 }
@@ -559,7 +731,7 @@ export component SearchDialog inherits DialogFrame {
                     }
                     changed has-focus => {
                         if (self.has-focus) {
-                            root.stop = 15;
+                            root.stop = 17;
                         }
                     }
                 }
@@ -589,7 +761,7 @@ export component SearchDialog inherits DialogFrame {
 
                 OutlineButton {
                     text: Tr.search-clear;
-                    focused: root.stop == 16;
+                    focused: root.stop == 18;
                     clicked => {
                         root.cleared();
                     }
@@ -599,7 +771,7 @@ export component SearchDialog inherits DialogFrame {
                 }
                 OutlineButton {
                     text: Tr.common-cancel;
-                    focused: root.stop == 17;
+                    focused: root.stop == 19;
                     clicked => {
                         root.cancelled();
                     }
@@ -608,9 +780,73 @@ export component SearchDialog inherits DialogFrame {
                     button-height: 36px;
                     text: Tr.search-start;
                     enabled: root.can-search;
-                    focused: root.stop == 18;
+                    focused: root.stop == 20;
                     clicked => {
                         root.search();
+                    }
+                }
+            }
+        }
+        // The tags that are offered lie over what is below their field: the window keeps its size.
+        if root.offers: Rectangle {
+            x: tags.absolute-position.x - keys.absolute-position.x;
+            y: tags.absolute-position.y - keys.absolute-position.y + tags.height + 4px;
+            width: tags.width;
+            height: root.view.offers.length * root.offer-height + 8px;
+            background: Theme.panel;
+            border-width: Theme.marks ? 2px : 1px;
+            border-color: Theme.marks ? Theme.text : Theme.border;
+            border-radius: Theme.radius;
+            drop-shadow-blur: 16px;
+            drop-shadow-offset-y: 4px;
+            drop-shadow-color: Theme.shadow-dialog;
+            accessible-role: list;
+            accessible-label: Tr.tags-used;
+
+            // What is behind it takes no press between two of them.
+            TouchArea { }
+            for offer[i] in root.view.offers: Rectangle {
+                x: 4px;
+                y: 4px + i * root.offer-height;
+                width: parent.width - 8px;
+                height: root.offer-height;
+                border-radius: Theme.radius;
+                background: i == root.view.offer-at ? Theme.selection : over.has-hover ? Theme.raised : transparent;
+                border-width: Theme.marks && i == root.view.offer-at ? 1px : 0px;
+                border-color: Theme.accent;
+                accessible-role: list-item;
+                accessible-label: offer;
+                accessible-item-selectable: true;
+                accessible-item-selected: i == root.view.offer-at;
+                accessible-action-default => {
+                    root.chosen("offer-take", i);
+                }
+
+                Icon {
+                    x: 8px;
+                    y: (parent.height - self.height) / 2;
+                    width: 14px;
+                    height: 14px;
+                    name: "tag";
+                    color: Theme.muted;
+                }
+                Text {
+                    accessible-role: none;
+                    x: 30px;
+                    width: parent.width - self.x - 8px;
+                    height: parent.height;
+                    text: offer;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                over := TouchArea {
+                    clicked => {
+                        // The letters that are still composed are of the word that the tag takes the place of:
+                        // the field drops them as the keys leave it.
+                        keys.focus();
+                        root.chosen("offer-take", i);
+                        tags.take-focus();
                     }
                 }
             }

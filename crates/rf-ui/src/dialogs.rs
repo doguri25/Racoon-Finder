@@ -30,8 +30,8 @@ use crate::i18n::Spoken;
 use crate::pack::PackDraft;
 use crate::pick::Picker;
 use crate::resolver::QuestionId;
-use crate::search::{Search, SearchError, SearchForm};
-use crate::state::{FolderView, LabelNames, TagForm, TagProblem};
+use crate::search::{Search, SearchError, SearchField, SearchForm};
+use crate::state::{FolderView, LabelNames, OfferKey, TagForm, TagProblem, TagWords};
 use crate::stickers::past::Said;
 use crate::stickers::{BadTag, Tag, Wears};
 use crate::unpack::Unpack;
@@ -598,20 +598,25 @@ pub struct SearchDialog {
     pub errors: Vec<SearchError>,
     /// Another number for each time the window was given its fields: it takes them then.
     pub serial: i32,
+    /// The tags that are offered for the field of the tags.
+    pub words: TagWords,
+    /// Another number for each time the text of that field was changed here and not by the keys: it takes it
+    /// then.
+    pub takes: i32,
     /// The time zone its days are in.
     zone: TimeZone,
 }
 
 impl SearchDialog {
     /// The window for tab `tab` of pane `side`, which shows `folder`, starting with `form`; its
-    /// days are those of `zone`.
+    /// days are those of `zone`, and it offers the tags of `words`.
     pub fn new(
-        side: usize,
-        tab: u64,
+        (side, tab): (usize, u64),
         folder: VPath,
         form: SearchForm,
         serial: i32,
         zone: TimeZone,
+        words: TagWords,
     ) -> SearchDialog {
         let mut dialog = SearchDialog {
             side,
@@ -621,6 +626,8 @@ impl SearchDialog {
             form: SearchForm::default(),
             errors: Vec::new(),
             serial,
+            words,
+            takes: 0,
             zone,
         };
         dialog.fill(form, serial);
@@ -632,13 +639,33 @@ impl SearchDialog {
         self.initial = form.clone();
         self.form = form;
         self.serial = serial;
+        self.words.close_for(&self.form.tags);
         self.search();
     }
 
     /// Changes the fields with `change`.
     pub fn change(&mut self, change: impl FnOnce(&mut SearchForm)) {
         change(&mut self.form);
+        self.words.close();
         self.search();
+    }
+
+    /// The text of `field` is `text` now.
+    pub fn edit(&mut self, field: SearchField, text: &str) {
+        let before = std::mem::replace(self.form.text_mut(field), text.to_owned());
+        if field == SearchField::Tags {
+            self.words.edited(&before, text);
+        }
+        self.search();
+    }
+
+    /// Does `key` with the tags that are offered.
+    pub fn offer_key(&mut self, key: OfferKey) {
+        if let Some(text) = self.words.key(key, &self.form.tags) {
+            self.form.tags = text;
+            self.takes = self.takes.wrapping_add(1);
+            self.search();
+        }
     }
 
     /// The search the fields ask for now; `None`, and why in `errors`, when they ask for none.

@@ -17,11 +17,11 @@ use crate::dialogs::Modal;
 use crate::stickers::past::Said;
 use crate::stickers::{
     BadTag, Change, LONGEST_LABEL_NAME, Label, LabelChange, MOST_TAGS, Sticker, Stickers, Tag,
-    Targets,
+    Targets, is_comma,
 };
 
 /// The most tags that are offered below the field.
-const MOST_OFFERS: usize = 5;
+pub(super) const MOST_OFFERS: usize = 5;
 
 /// How many of the items a tag is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,12 +290,8 @@ pub(super) fn most_used(all: &Stickers) -> Vec<Tag> {
     tags.into_iter().map(|(tag, _)| tag.clone()).collect()
 }
 
-fn is_comma(c: char) -> bool {
-    matches!(c, ',' | '\u{ff0c}')
-}
-
 /// What tags are looked for by, when `text` is in the field.
-fn typed(text: &str) -> String {
+pub(super) fn typed(text: &str) -> String {
     let text = text.trim_start_matches(|c: char| c == '#' || c.is_whitespace());
     fold_name(OsStr::new(text.trim_end()), NameFolding::CaseAndForm)
 }

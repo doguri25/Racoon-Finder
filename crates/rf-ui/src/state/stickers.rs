@@ -120,6 +120,10 @@ impl AppState {
     /// The sidebar lists the labels and tags that are used now.
     pub fn set_stickers(&mut self, stickers: Arc<Stickers>) -> Vec<Effect> {
         self.stickers = stickers;
+        // The file of them may be read after the window has opened.
+        if let Some(Modal::Search(dialog)) = &mut self.modal {
+            dialog.words.know(most_used(&self.stickers).into());
+        }
         self.place_lists()
     }
 

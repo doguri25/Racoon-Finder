@@ -330,6 +330,7 @@ impl Stickers {
             brought: HashMap::new(),
             hidden: 0,
             packed: 0,
+            moved: Vec::new(),
             is_other: false,
             followed: Followed::default(),
         };
@@ -745,6 +746,8 @@ struct Following<'a> {
     /// So many items went to the trash, and so many into archives.
     hidden: usize,
     packed: usize,
+    /// What was moved, from where and to where.
+    moved: Vec<(VPath, VPath)>,
     /// The stickers are others than before.
     is_other: bool,
     followed: Followed,
@@ -856,6 +859,7 @@ impl<'a> Following<'a> {
                 (item.proof, item.as_of) = (None, None);
             }
             self.followed.changed.push(one.from.clone());
+            self.moved.push((one.from.clone(), one.to.clone()));
             if one.merged {
                 merges.extend(self.merge(one));
             } else {
@@ -1464,6 +1468,7 @@ impl<'a> Following<'a> {
             hidden,
             packed,
             brought,
+            moved,
             is_other,
             followed,
             ..
@@ -1480,6 +1485,7 @@ impl<'a> Following<'a> {
             let mut unasked = std::mem::take(&mut all.unasked);
             unasked.retain(|key| all.disks.iter().any(|disk| disk.unasked_in(key).is_some()));
             all.unasked = unasked;
+            all.came.note_moved(moved);
             all.came.note(followed.changed.iter().cloned());
             all.changed();
         }
