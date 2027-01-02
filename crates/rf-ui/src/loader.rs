@@ -39,6 +39,7 @@ use rf_vfs::{
 };
 
 use crate::collections::Kept;
+use crate::counting::desk::Desk;
 use crate::format::shell_place_at;
 use crate::gathered::{Source, is_gathered};
 use crate::pane::{
@@ -298,6 +299,8 @@ pub struct Loader {
     vfs: Vfs,
     /// The threads that ask the drives for the items of collections.
     asking: collected::Asking,
+    /// What is known of the sizes of folders ([`Loader::minding`]).
+    sizes: Option<Desk>,
 }
 
 impl Loader {
@@ -306,6 +309,17 @@ impl Loader {
         Loader {
             vfs,
             asking: collected::Asking::default(),
+            sizes: None,
+        }
+    }
+
+    /// The same loader, whose lists come only when what `sizes` knows of their folders is of the disk that is
+    /// there now ([`Desk::listed`]): it shows with them.
+    #[must_use]
+    pub fn minding(self, sizes: Desk) -> Loader {
+        Loader {
+            sizes: Some(sizes),
+            ..self
         }
     }
 
@@ -412,6 +426,7 @@ impl Loader {
         let worker = Worker {
             vfs: self.vfs.clone(),
             asking: self.asking.clone(),
+            sizes: self.sizes.clone().filter(|_| mode == Mode::Live),
             mode,
             cancel: ticket.cancel.clone(),
             shared,
@@ -1058,6 +1073,8 @@ impl NameRule {
 struct Worker {
     vfs: Vfs,
     asking: collected::Asking,
+    /// That of the loader, for a list that may show sizes.
+    sizes: Option<Desk>,
     mode: Mode,
     cancel: CancelToken,
     shared: Arc<Mutex<Shared>>,
@@ -1162,6 +1179,9 @@ impl Worker {
         if live {
             self.send_archive(provider.as_ref(), path, generation);
         }
+        if let Some(sizes) = &self.sizes {
+            sizes.listed(path);
+        }
         if self.cancel.is_cancelled() {
             return Ok(());
         }
@@ -1174,6 +1194,9 @@ impl Worker {
                 entries,
             },
         );
+        if let Some(sizes) = &self.sizes {
+            sizes.listed_mounts(path);
+        }
         if let Some(rows) = rows {
             self.look(generation)
                 .at_folder(path, rows, &request.stickers);
@@ -1446,7 +1469,107 @@ mod tests {
     use rf_search::{ContentPattern, Query, Scope};
 
     use super::*;
+    use crate::collections::collection_path;
+    use crate::counting::desk::{Counted, Why};
+    use crate::counting::tests::{Memory, at, desk_of, vfs_of};
     use crate::pane::Touched;
+
+    /// Counts `folder`, as a list of its folder would have it.
+    fn count(desk: &Desk, folder: &VPath) {
+        let (tell, told) = std::sync::mpsc::channel();
+        let tell = Mutex::new(tell);
+        let _turn = desk.ask(vec![folder.clone()], Why::Shown, move |one| {
+            let _ = tell.lock().expect("one teller").send(one);
+        });
+        let wait = std::time::Duration::from_secs(20);
+        while told.recv_timeout(wait).expect("something is told") != Counted::Ended {}
+        assert!(desk.known(folder).is_some());
+    }
+
+    /// What is known of the sizes when a list comes shows with it. It is not to be that of the disk that had
+    /// the letter before.
+    #[test]
+    fn a_list_comes_when_it_is_known_which_disk_it_is_of() {
+        let (vfs, memory) = vfs_of(Memory::of(&[("usb/a/x", 5)]));
+        let desk = desk_of(&vfs);
+        let loader = Loader::new(vfs).minding(desk.clone());
+        let (usb, folder) = (at("usb"), at("usb/a"));
+        // Whether the folder is known when the list `path` comes.
+        let knows = |path: VPath, kept: Option<Source>| {
+            let (tell, told) = std::sync::mpsc::channel();
+            let request = LoadRequest {
+                generation: 1,
+                path,
+                sort: SortSpec::default(),
+                deep: None,
+                aside: Aside::default(),
+                kept,
+                stickers: Snapshot::default(),
+            };
+            let (desk, folder) = (desk.clone(), folder.clone());
+            let _ticket = loader.request(request, move |event| {
+                if matches!(event, LoadEvent::Listed { .. }) {
+                    let _ = tell.send(desk.known(&folder).is_some());
+                }
+            });
+            told.recv_timeout(std::time::Duration::from_secs(20))
+                .expect("a list")
+        };
+        let item = Kept {
+            path: folder.clone(),
+            dir: true,
+        };
+        let items = Source::Items(Arc::new([item].into_iter().collect()));
+        for (path, kept) in [(usb.clone(), None), (collection_path("one"), Some(items))] {
+            memory.put_in(&usb, "red");
+            count(&desk, &folder);
+            assert!(knows(path.clone(), kept.clone()), "the same disk");
+            memory.put_in(&usb, "blue");
+            assert!(!knows(path, kept), "another disk");
+        }
+    }
+
+    /// A disk may be mounted on a folder of the list. It may be slow to say which it is, and the list does not
+    /// wait for that.
+    #[test]
+    fn the_disks_on_the_folders_of_a_list_are_asked_after_it_came() {
+        let mut memory = Memory::of(&[("one/usb/x", 5)]);
+        memory.space = Some(rf_platform::DiskSpace {
+            total: 9,
+            free: 9,
+            available: 9,
+        });
+        let (vfs, memory) = vfs_of(memory);
+        let desk = desk_of(&vfs);
+        let loader = Loader::new(vfs).minding(desk.clone());
+        let usb = at("one/usb");
+        memory.put_in(&at("one"), "system");
+        memory.put_in(&usb, "red");
+        count(&desk, &usb);
+        memory.put_in(&usb, "blue");
+        let request = LoadRequest {
+            generation: 1,
+            path: at("one"),
+            sort: SortSpec::default(),
+            deep: None,
+            aside: Aside::default(),
+            kept: None,
+            stickers: Snapshot::default(),
+        };
+        let (tell, told) = std::sync::mpsc::channel();
+        let asks = desk.clone();
+        let folder = usb.clone();
+        let _ticket = loader.request(request, move |event| {
+            let _ = tell.send((event, asks.known(&folder).is_some()));
+        });
+        let next = || {
+            told.recv_timeout(std::time::Duration::from_secs(20))
+                .expect("something is told")
+        };
+        assert!(matches!(next(), (LoadEvent::Listed { .. }, true)));
+        // What comes after the list is told when that is done.
+        assert!(matches!(next(), (LoadEvent::Space { .. }, false)));
+    }
 
     /// What a look at `items` of a list of everything below `folder`, which has `rows`, says of
     /// each name.

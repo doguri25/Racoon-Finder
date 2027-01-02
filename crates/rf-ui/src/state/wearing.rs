@@ -217,8 +217,8 @@ impl Change {
     /// The change that takes `what` off items that have it.
     fn taking_off(what: &Wears) -> Change {
         match what {
-            Wears::Label(_) => Change {
-                label: LabelChange::TakeOff,
+            Wears::Label(label) => Change {
+                label: LabelChange::TakeOffThis(*label),
                 ..Change::default()
             },
             Wears::Tag(tag) => Change {

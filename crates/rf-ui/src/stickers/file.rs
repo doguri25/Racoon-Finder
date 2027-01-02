@@ -2,19 +2,21 @@
 //!
 //! ```text
 //! {"format":1,"labels":{"red":"Important"}}
-//! {"disk":"NTFS 1a2b3c4d","root":"C:\\","ids":true}
-//! {"in":"Users\\a","items":[{"n":"Report.hwp","l":"red","t":["Trip"],"f":"0a1b","c":1767139200123456789}]}
-//! {"trash":{"in":"Users\\a","n":"Old","d":true,"at":1767139200,"loc":"$Recycle.Bin\\$R1","f":"0b2c","items":[{"n":"","l":"red"}]}}
+//! {"disk":"NTFS 1a2b3c4d","root":"C:\\","no":1,"ids":true}
+//! {"in":"Users\\a","on":1,"items":[{"n":"Report.hwp","l":"red","t":["Trip"],"f":"0a1b","c":1767139200123456789}]}
+//! {"trash":{"in":"Users\\a","n":"Old","d":true,"at":1767139200,"loc":"$Recycle.Bin\\$R1","f":"0b2c","items":[{"n":"","l":"red"}]},"on":1}
 //! {"end":4}
 //! ```
 //!
-//! The lines below that of a disk are on it. An item has its name (`n`), its label (`l`), its tags (`t`),
-//! whether it is a folder (`d`), and its [`Proof`]: its number (`f`, in hexadecimal digits) and when it was
-//! made (`c`, in nanoseconds from 1970). A name or a way that is no text is written as hexadecimal digits
-//! under another key (`x`, `inx`, `rootx`, `locx`). What lies in the trash has the folder and the name it had
-//! before, when it went (`at`, in seconds from 1970), where the trash has it (`loc`, from the root of the
-//! disk, or as a whole for one that is not on it) and its number (`f`); its items have the way from it in the
-//! place of a name. The last line has the number of the lines before it: a file without it was cut.
+//! The lines below that of a disk (`no`) are on it, and say so (`on`): where the line of a disk is gone, or
+//! a line is below that of another one, nothing is put on a disk that it is not on. An item has its name
+//! (`n`), its label (`l`), its tags (`t`), whether it is a folder (`d`), and its [`Proof`]: its number
+//! (`f`, in hexadecimal digits) and when it was made (`c`, in nanoseconds from 1970). A name or a way that
+//! is no text is written as hexadecimal digits under another key (`x`, `inx`, `rootx`, `locx`). What lies
+//! in the trash has the folder and the name it had before, when it went (`at`, in seconds from 1970), where
+//! the trash has it (`loc`, from the root of the disk, or as a whole for one that is not on it) and its
+//! number (`f`); its items have the way from it in the place of a name. The last line has the number of the
+//! lines before it: a file without it was cut.
 //!
 //! A disk without an ID (`disk`) has none, or was not asked yet: what is still to go to its disk, once that
 //! is seen, is marked (`new`). What was given on disks that went before they could be asked is on one that
@@ -272,6 +274,8 @@ enum On {
 struct Reader {
     stickers: Stickers,
     on: On,
+    /// The number that the last line of a disk has, and that of the disk in [`Stickers`].
+    last: Option<(u64, usize)>,
     /// How many lines there were, and how many of them could not be read.
     lines: usize,
     lost: usize,
@@ -372,6 +376,8 @@ impl Reader {
     /// The number of the disk that the line tells of. One that is there already, as two saves without an
     /// ID leave it, goes on.
     fn disk(&mut self, mut map: Map<String, Value>) -> Option<usize> {
+        let number = map.remove("no").and_then(|number| number.as_u64());
+        self.last = None;
         let root = os_text(&map, "root", "rootx")?;
         let id = map.get("disk").and_then(Value::as_str).map(str::to_owned);
         let mut disk = Disk::new(id, Path::new(&root))?;
@@ -388,7 +394,18 @@ impl Reader {
             self.stickers.disks.len() - 1
         });
         self.stickers.disks[at].extra.extend(map);
+        self.last = number.map(|number| (number, at));
         Some(at)
+    }
+
+    /// The line with the fields `map` is on the disk that it names, when that is the one of the last line of a
+    /// disk. Otherwise the line of its own is gone or elsewhere, and what follows may be below that one too.
+    fn goes_on(&mut self, map: &mut Map<String, Value>) {
+        let Some(number) = map.remove("on") else {
+            return;
+        };
+        let own = self.last.filter(|(own, _)| number.as_u64() == Some(*own));
+        self.on = own.map_or(On::Lost, |(_, at)| On::Disk(at));
     }
 
     /// The disk that the lines are on.
@@ -401,6 +418,7 @@ impl Reader {
 
     fn folder(&mut self, line: Line<'_>) -> Option<()> {
         let mut map = line.fields;
+        self.goes_on(&mut map);
         let way = way_of(&os_text(&map, "in", "inx")?)?;
         map.remove("in");
         map.remove("inx");
@@ -429,7 +447,8 @@ impl Reader {
         Some(())
     }
 
-    fn trashed(&mut self, line: Line<'_>) -> Option<()> {
+    fn trashed(&mut self, mut line: Line<'_>) -> Option<()> {
+        self.goes_on(&mut line.fields);
         let inner = *line.trash?;
         let mut map = inner.fields;
         let mut trashed = Trashed {
@@ -807,7 +826,8 @@ pub(crate) fn to_text(stickers: &Stickers) -> String {
         line.rest(&stickers.extra, |_| false);
     });
     out.raw(&stickers.unknown);
-    for disk in stickers.disks.iter().filter(|disk| !disk.is_empty()) {
+    let disks = stickers.disks.iter().filter(|disk| !disk.is_empty());
+    for (number, disk) in (1_u64..).zip(disks) {
         out.line(|line| {
             if let Some(id) = &disk.id {
                 line.put("disk", id);
@@ -815,6 +835,7 @@ pub(crate) fn to_text(stickers: &Stickers) -> String {
             if let Some(root) = disk.root.as_local() {
                 line.os("root", "rootx", root.as_os_str());
             }
+            line.put("no", &number);
             if disk.keeps_ids {
                 line.put("ids", &true);
             }
@@ -824,11 +845,12 @@ pub(crate) fn to_text(stickers: &Stickers) -> String {
             line.rest(&disk.extra, |_| false);
         });
         for (_, folder) in disk.folders.sorted() {
-            out.line(|line| put_folder(line, folder, disk.id.is_some()));
+            out.line(|line| put_folder(line, folder, number, disk.id.is_some()));
         }
         for trashed in &disk.trashed {
             out.line(|line| {
                 line.object("trash", |line| put_trashed(line, trashed));
+                line.put("on", &number);
                 line.rest(&trashed.beside, |_| false);
             });
         }
@@ -840,9 +862,10 @@ pub(crate) fn to_text(stickers: &Stickers) -> String {
     String::from_utf8(out.bytes).unwrap_or_default()
 }
 
-/// `folder`, of a disk that was `asked` what it is or not.
-fn put_folder(line: &mut Object<'_>, folder: &Folder, asked: bool) {
+/// `folder`, of the disk `number`, which was `asked` what it is or not.
+fn put_folder(line: &mut Object<'_>, folder: &Folder, number: u64, asked: bool) {
     line.os("in", "inx", folder.way.as_os_str());
+    line.put("on", &number);
     let mut items: Vec<_> = folder.items.iter().collect();
     items.sort_unstable_by_key(|(name, _)| *name);
     line.list("items", |list| {

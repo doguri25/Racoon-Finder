@@ -6,13 +6,16 @@
 //! for itself: a tag that only some have, and what was given to them elsewhere while it showed.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::sync::Arc;
 
+use rf_core::VPath;
+use rf_jobs::JobReport;
 use rf_vfs::{NameFolding, fold_name};
 
 use super::stickers::Giving;
-use super::{AppState, Effect, StickerWork};
+use super::wearing::by_folder;
+use super::{AppState, Effect, Moved, StickerWork};
 use crate::dialogs::Modal;
 use crate::stickers::past::Said;
 use crate::stickers::{
@@ -129,6 +132,26 @@ impl TagForm {
     pub fn only(&self) -> Option<&OsStr> {
         let first = self.targets.first()?.names.first()?;
         (self.items == 1).then_some(first.0.as_os_str())
+    }
+
+    /// The items are where the job of `report` has put them.
+    pub(super) fn follow(&mut self, report: &JobReport) {
+        let paths = self.targets.iter().flat_map(|one| {
+            let path = |(name, dir): &(OsString, bool)| Some((one.folder.join(name).ok()?, *dir));
+            one.names.iter().filter_map(path)
+        });
+        let mut items: Vec<(VPath, bool)> = paths.collect();
+        let moved = Moved::items(report, items.iter().map(|(path, _)| path));
+        if moved.is_empty() {
+            return;
+        }
+        for (path, _) in &mut items {
+            let now = moved.now(path).filter(|now| now.as_local().is_some());
+            if let Some(now) = now.cloned() {
+                *path = now;
+            }
+        }
+        self.targets = Arc::new(by_folder(items.into_iter()));
     }
 
     /// Offers what is used and has what is typed, but what all items have already.

@@ -260,6 +260,14 @@ pub(super) fn follow_job(report: &JobReport) {
     windows::post_active(move |c| c.sums_touched(items));
 }
 
+/// Has the lists of all windows ask anew for the folders of a volume that `desk` finds to be another one. They
+/// hear of it before the list of that one comes, which is sent after it was found.
+pub(super) fn follow_swaps(desk: &Desk) {
+    desk.when_swapped(|root| {
+        windows::post_active(move |_| Controller::sums_changed(|tab| tab.swapped(&root)));
+    });
+}
+
 impl Controller {
     /// The tabs on screen, and the pane of each.
     fn counted_tabs<'a>(&self, state: &'a AppState) -> Vec<(usize, &'a Tab)> {
@@ -508,8 +516,9 @@ impl Controller {
         });
     }
 
-    /// `tell` tells every list of every window what has changed: it has that counted again.
-    fn sums_changed(tell: impl Fn(&Tab)) {
+    /// `tell` tells every list of every window what is another way now: what there is to count of it is asked
+    /// for.
+    pub(super) fn sums_changed(tell: impl Fn(&Tab)) {
         windows::for_each(|c| {
             if let Some(state) = c.state.borrow().as_ref() {
                 tabs_of(state).for_each(&tell);
@@ -634,12 +643,7 @@ impl Controller {
         self.settings.borrow_mut().sizes.auto = auto;
         self.plan_save();
         self.follow_auto();
-        windows::for_each(|c| {
-            if let Some(state) = c.state.borrow().as_ref() {
-                tabs_of(state).for_each(|tab| tab.sums().start_over());
-            }
-            c.schedule_sums();
-        });
+        Controller::sums_changed(|tab| tab.sums().start_over());
     }
 
     /// The desk counts what shows where the setting says.
@@ -696,6 +700,7 @@ mod tests {
         DeleteMethod, DeleteSpec, ErrorPolicy, JobEvent, JobId, JobSpec, TransferMode,
         TransferOptions, TransferSpec,
     };
+    use rf_platform::eject::EjectError;
     use slint::Model;
 
     use super::super::testkit::Bench;
@@ -878,6 +883,71 @@ mod tests {
         tell(&bench, &asked, vec![big, Counted::Ended]);
         assert_eq!(parts(&bench), [1.0, 0.5, 0.125]);
         assert_eq!(names(&bench), ["small", "big", "file"]);
+        bench.finish();
+    }
+
+    /// A stick may come under the letter of another before the sidebar has seen that either went. The one that
+    /// is there is that of the test; the one before is made up.
+    #[test]
+    fn the_sizes_of_the_disk_before_do_not_stay_on_screen() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let bench = bench(dir.path());
+        let sizes = |bench: &Bench| ["big", "small"].map(|name| row(bench, name).size.to_string());
+        let asked = ask_by_hand(&bench);
+        let big = counted(dir.path(), "big", 4_096);
+        let small = counted(dir.path(), "small", 1_024);
+        tell(&bench, &asked, vec![big, small, Counted::Ended]);
+        let before = [4_096, 1_024].map(format_size);
+        assert_eq!(sizes(&bench), before);
+
+        let c = bench.controller();
+        let desk = &c.counter.desk;
+        let top = VPath::local(dir.path().join("top")).expect("a path");
+        // Once it is known which disk is there, it is the same one.
+        desk.on_volume(&top);
+        desk.on_volume(&top);
+        windows::run_posted();
+        c.show_sums();
+        assert_eq!(sizes(&bench), before);
+        desk.was_on(&top, "the one before");
+        desk.on_volume(&top);
+        windows::run_posted();
+        c.show_sums();
+        assert_eq!(sizes(&bench), ["", ""]);
+        assert_eq!(ask_by_hand(&bench).len(), 2, "both are to be counted");
+        bench.finish();
+    }
+
+    /// The loader of the windows minds which disk a list is of before it comes.
+    #[test]
+    fn a_list_comes_without_the_sizes_of_the_disk_before() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let bench = bench(dir.path());
+        let c = bench.controller();
+        let desk = c.counter.desk.clone();
+        let top = VPath::local(dir.path().join("top")).expect("a path");
+        let big = top.join("big").expect("a name");
+        desk.was_on(&top, "the one before");
+        let sum = crate::counting::tests::sum(4_096, 1, 0);
+        desk.hold(&top).keep(vec![(big.clone(), sum)]);
+        assert_eq!(desk.known(&big), Some((sum, false)));
+        let (tell, told) = std::sync::mpsc::channel();
+        let request = crate::loader::LoadRequest {
+            generation: 1,
+            path: top,
+            sort: rf_vfs::SortSpec::default(),
+            deep: None,
+            aside: crate::pane::Aside::default(),
+            kept: None,
+            stickers: crate::loader::Snapshot::default(),
+        };
+        let _ticket = c.loader.request(request, move |event| {
+            if matches!(event, LoadEvent::Listed { .. }) {
+                let _ = tell.send(desk.known(&big));
+            }
+        });
+        let known = told.recv_timeout(Duration::from_secs(20));
+        assert_eq!(known.expect("a list"), None);
         bench.finish();
     }
 
@@ -1199,6 +1269,37 @@ mod tests {
         until(&bench, "the folders are counted", is_counted);
         until(&bench, "nobody waits", is_idle);
         assert!(!c.counter.works.get());
+        bench.finish();
+    }
+
+    #[test]
+    fn a_disk_that_stays_after_all_is_counted_again() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let bench = bench(dir.path());
+        let c = bench.controller();
+        // As while a job works: nothing is read yet.
+        c.counter.desk.rest(true);
+        counts(&bench, &Arc::default());
+        let is_asked = |bench: &Bench| {
+            let rounds = bench.controller().counter.rounds.borrow();
+            !rounds.is_empty() && rounds.iter().all(|round| round.turn().is_some())
+        };
+        until(&bench, "they are asked for", is_asked);
+        let roots = [VPath::local(dir.path()).expect("a path")];
+        let disk = c.ejects.begin(&roots, "usb").expect("it goes");
+        c.let_go_of(&roots);
+        c.counter.desk.rest(false);
+        // It hears of that before any timer runs: what is left there is not asked for again meanwhile.
+        let since = Instant::now();
+        while !is_idle(&bench) {
+            assert!(since.elapsed() < Duration::from_secs(20), "they are left");
+            std::thread::sleep(Duration::from_millis(5));
+            c.harvest_sums();
+        }
+        assert!(!is_counted(&bench));
+        // A file there is in use.
+        c.eject_answered(disk, "usb", Err(EjectError::Stays));
+        until(&bench, "the folders are counted", is_counted);
         bench.finish();
     }
 

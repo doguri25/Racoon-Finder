@@ -351,6 +351,8 @@ pub enum LabelChange {
     Toggle(Label),
     Give(Label),
     TakeOff,
+    /// It goes from those that have it. One that has another label keeps that.
+    TakeOffThis(Label),
 }
 
 /// What is done to the stickers of items.
@@ -413,7 +415,7 @@ pub struct Stickers {
     used: Used,
     /// The folders in which something got a sticker that no worker has looked at yet, each by the key of its
     /// whole path ([`way_key`]).
-    unasked: BTreeSet<Box<str>>,
+    unasked: BTreeSet<Arc<str>>,
     /// The items by when they were made, once someone asked for that.
     made: OnceLock<Arc<ByMade>>,
     /// What went into archives in this run, and comes back with the undo of that.
@@ -1050,6 +1052,7 @@ fn changed(before: &Sticker, label: LabelChange, change: &Change, used: &Used) -
         LabelChange::Keep => before.label,
         LabelChange::Give(label) | LabelChange::Toggle(label) => Some(label),
         LabelChange::TakeOff => None,
+        LabelChange::TakeOffThis(label) => before.label.filter(|had| *had != label),
     };
     Sticker { label, tags }
 }

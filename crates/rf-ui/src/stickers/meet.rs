@@ -433,6 +433,8 @@ impl Stickers {
         let mut moved = Vec::new();
         let mut is_other = false;
         let now = self.now();
+        // The folders that may have nothing more to look at.
+        let mut looked: Vec<String> = Vec::new();
         // Most are of one folder.
         let mut last: Option<(PathBuf, Option<Place>)> = None;
         for met in met {
@@ -442,7 +444,9 @@ impl Stickers {
                         continue;
                     };
                     if last.as_ref().is_none_or(|(known, _)| known != folder) {
-                        last = Some((folder.to_path_buf(), self.place_by(&way_key(folder))));
+                        let key = way_key(folder);
+                        last = Some((folder.to_path_buf(), self.place_by(&key)));
+                        looked.push(key);
                     }
                     if let Some((_, Some(place))) = &last {
                         let disk = &mut self.disks[place.disk];
@@ -469,9 +473,18 @@ impl Stickers {
             }
         }
         if is_other || !changed.is_empty() {
-            let mut unasked = std::mem::take(&mut self.unasked);
-            unasked.retain(|key| self.disks.iter().any(|disk| disk.unasked_in(key).is_some()));
-            self.unasked = unasked;
+            let folders = changed.iter().filter_map(folder_and_name);
+            looked.extend(folders.map(|(folder, _)| way_key(folder)));
+            // Not all there are: with very many of them that would keep the window each time.
+            for key in looked {
+                if !self
+                    .disks
+                    .iter()
+                    .any(|disk| disk.unasked_in(&key).is_some())
+                {
+                    self.unasked.remove(key.as_str());
+                }
+            }
             self.came.note_moved(moved);
             self.note_met(&changed);
             self.changed();

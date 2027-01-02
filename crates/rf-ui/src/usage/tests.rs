@@ -14,10 +14,11 @@ use super::tree::{Growing, Tree, grow, grow_to};
 use super::*;
 use crate::counting::Sum;
 use crate::counting::desk::Desk;
-use crate::counting::tests::{Memory, at, desk_of, sum, vfs_of};
+use crate::counting::tests::{Memory, at, delete_all_but, desk_of, real_folders, sum, vfs_of};
 use crate::i18n::{Lang, speaking};
 use crate::light::hue::Hue;
 use crate::properties::{MeasureItem, MeasureRequest, measure};
+use crate::stickers::tests::measure::Times;
 use crate::words;
 
 /// Nothing is told on the way.
@@ -388,6 +389,41 @@ fn a_name_that_is_no_text_stays_as_it_is() {
     // It is found again too.
     window.act(Do::CountAgain);
     assert_eq!(window.usage.folder(), &odd);
+}
+
+/// On a real disk: the tree has them, and says that they could not be read.
+#[test]
+fn folders_that_go_while_they_are_counted_stay_in_the_tree() {
+    let (_dir, top) = real_folders(12);
+    let mut kept = None;
+    let tree = grow(
+        &Vfs::with_local(),
+        &top,
+        &CancelToken::new(),
+        Duration::ZERO,
+        &mut |growing| {
+            if kept.is_none() && growing.found.files > 0 {
+                let inside = growing.items.rows.iter().find(|row| row.sum.bytes > 0);
+                let inside = top.join(&inside.expect("a folder").name).expect("a name");
+                delete_all_but(&top, &inside);
+                kept = Some(inside);
+            }
+        },
+    );
+    let tree = tree.expect("not stopped");
+    let kept = kept.expect("something was told");
+    let root = tree.node(tree.root());
+    assert_eq!((root.sum.files, root.sum.unreadable), (3, 11));
+    assert!(!root.sum.whole);
+    for at in tree.inside(tree.root()) {
+        let sum = tree.node(at).sum;
+        let is_kept = Some(tree.name(at)) == kept.file_name();
+        assert_eq!(
+            (sum.files, sum.whole),
+            if is_kept { (3, true) } else { (0, false) }
+        );
+    }
+    assert_eq!(tree.inside(tree.root()).count(), 12);
 }
 
 #[test]
@@ -1302,6 +1338,39 @@ fn the_rest_is_what_has_no_tile() {
     });
 }
 
+/// A folder of 100,000 files and folders: the worker picks the largest, and the window lays their tiles. It
+/// measures, and decides nothing: see `stickers/tests/measure.rs`.
+#[test]
+#[ignore = "measures, and decides nothing"]
+fn measure_the_tiles_of_very_many() {
+    let files: Vec<(String, u64)> = (0..100_000_u64)
+        .map(|number| {
+            let way = match number % 10 {
+                0 => format!("top/folder {number}/a.bin"),
+                _ => format!("top/file {number}.bin"),
+            };
+            (way, number * 7_919 % 100_003 * 1_000)
+        })
+        .collect();
+    let files: Vec<(&str, u64)> = files.iter().map(|(way, size)| (&**way, *size)).collect();
+    let (vfs, _) = vfs_of(Memory::of(&files));
+    let tree = Arc::new(tree_of(&vfs, "top"));
+    let mut picked = Times::default();
+    for _ in 0..9 {
+        let never = CancelToken::new();
+        let level = picked.of(|| look(&vfs, &tree, tree.root(), at("top"), true, &never));
+        let rows = level.expect("not stopped").items.rows.len();
+        assert!(rows > 0, "nothing was picked");
+    }
+    let window = Window::of(Memory::of(&files), "top", false);
+    let mut laid = Times::default();
+    for width in 0..1_000_u16 {
+        laid.of(|| window.usage.tiles(600.0 + f32::from(width), 700.0));
+    }
+    picked.tell("worker: the largest are picked");
+    laid.tell("window: the tiles are laid once more");
+}
+
 #[test]
 fn a_folder_that_is_gone_says_so() {
     let mut window = Window::of(a_disk(), "nowhere", true);
@@ -1414,6 +1483,24 @@ fn where_the_folder_is_is_known_once_it_is_counted() {
     let errand = the_errand(usage.turn_to(subject("top/else")));
     assert_eq!(names(&usage), [at("top/else")]);
     assert_eq!(told_at(&vfs, &desk, errand).0, []);
+}
+
+/// What the window counted is known to the lists too, of the disk it was counted on alone.
+#[test]
+fn what_was_counted_is_known_of_the_disk_it_is_on() {
+    let (vfs, memory) = vfs_of(a_disk());
+    let desk = desk_of(&vfs);
+    memory.put_in(&at("top"), "red");
+    let (_, effects) = Usage::new(Subject {
+        folder: at("top"),
+        drive: false,
+    });
+    told_at(&vfs, &desk, the_errand(effects));
+    desk.listed(&at("top"));
+    assert!(desk.known(&at("top/films")).is_some());
+    memory.put_in(&at("top"), "blue");
+    desk.listed(&at("top"));
+    assert_eq!(desk.known(&at("top/films")), None);
 }
 
 /// The link may be further up in the path: the folder in the one it leads to is there all the same.

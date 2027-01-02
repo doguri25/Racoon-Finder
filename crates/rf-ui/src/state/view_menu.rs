@@ -61,7 +61,8 @@ use crate::settings::{
 )]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewMenuFacts {
-    /// What the active pane shows (NAV-16): 0 a folder, 1 the trash, 2 내 PC, 3 a collection.
+    /// What the active pane shows (NAV-16): 0 a folder, 1 the trash, 2 내 PC, 3 a collection, 4 what has a
+    /// label, 5 what has a tag.
     pub place: i32,
     /// Its view mode (0 자세히 … 7 타일).
     pub mode: i32,
@@ -1127,7 +1128,7 @@ pub fn view_menu_words() -> Vec<String> {
         key.to_owned()
     };
     let none = |_: &str| String::new();
-    for place in 0..4 {
+    for place in 0..=5 {
         for flipped in [false, true] {
             let facts = ViewMenuFacts {
                 place,

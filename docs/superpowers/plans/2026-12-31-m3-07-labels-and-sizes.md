@@ -160,11 +160,11 @@ pub struct KeptStickers { /* Arc<Stickers>, Saver, whether it was read */ }
 ```
 `disk` 줄이 그 아래 줄들의 디스크다. 글자가 아닌 이름은 `n` 대신 `x`에 16진수로 쓴다. `trash`의 `items`는 휴지통에 간 것과 그 아래의 것이고, `n`은 거기서부터의 길이다(자신은 빈 글). 모르는 키는 `extra`에 들어 그대로 다시 쓰인다. 마지막 줄의 수는 그 앞의 줄 수이고, 없거나 다르면 잘린 파일이다.
 
-- [ ] **Step 1: 문서의 줄.** PRD의 META-03, 저장 구성의 표, `rf-meta` 줄, "설정 저장" 줄, SQLite의 라이선스 줄을 이 계획의 결정대로 고친다. 계획의 표에 M3-05, M3-06, M3-07의 줄을 더한다.
-- [ ] **Step 2: 시험.** `a_file_reads_back_as_it_was_written`(글자가 아닌 이름, 폴더, 증거, 라벨 이름), `what_a_later_version_added_stays`(모르는 키와 모르는 줄이 다시 쓰인다), `a_newer_format_is_never_written_over`, `a_broken_line_loses_that_line_alone`, `a_file_without_its_end_is_told_of`, `two_spellings_are_one_tag`(대소문자, 풀어진 자모), `a_name_is_tidied`(`#`, 빈칸, 제어 문자, 51자), `the_label_of_all_goes_when_all_have_it`, `beyond_the_most_nothing_is_added`, `a_clone_shares_the_folders`(바꾸지 않은 폴더의 `Arc`가 같다).
-- [ ] **Step 3: 구현.** 저장은 마지막 변경에서 1초 뒤, 계속 바뀌어도 5초 안에 `save_made_in_background`로 한다. 끝날 때 `save_within`. 저장하지 못하면 한 번 알린다(모음과 같다). 그날의 첫 저장이 옛 파일을 `labels.old.jsonl`로 복사한다. 망가졌거나 잘린 파일은 `set_aside`로 사본을 남긴다. 한 줄도 읽지 못하면 `labels.old.jsonl`을 읽는다.
-- [ ] **Step 4: 시작.** 파일은 창이 뜬 뒤 일꾼이 읽는다. 오기 전의 변경과 작업의 보고는 줄을 섰다가 온 뒤에 차례로 든다. 시험 `a_change_before_the_file_is_read_is_kept`. `removal::backups`가 `-labels`를 붙인 사본을 더한다. 시험 `a_backup_takes_the_labels`. 앱 실행 파일 크레이트의 정리 시험은 `labels.jsonl`과 `labels.old.jsonl`도 지워졌는지 본다.
-- [ ] **Step 5: 잰다.** 10만 개(폴더 1만 개, 그리고 폴더 10만 개)로 읽기, 쓰기, 복제. 복제가 8 ms를 넘으면 `folders`를 조각 256개로 나눈다.
+- [x] **Step 1: 문서의 줄.** PRD의 META-03, 저장 구성의 표, `rf-meta` 줄, "설정 저장" 줄, SQLite의 라이선스 줄을 이 계획의 결정대로 고친다. 계획의 표에 M3-05, M3-06, M3-07의 줄을 더한다.
+- [x] **Step 2: 시험.** `a_file_reads_back_as_it_was_written`(글자가 아닌 이름, 폴더, 증거, 라벨 이름), `what_a_later_version_added_stays`(모르는 키와 모르는 줄이 다시 쓰인다), `a_newer_format_is_never_written_over`, `a_broken_line_loses_that_line_alone`, `a_file_without_its_end_is_told_of`, `two_spellings_are_one_tag`(대소문자, 풀어진 자모), `a_name_is_tidied`(`#`, 빈칸, 제어 문자, 51자), `the_label_of_all_goes_when_all_have_it`, `beyond_the_most_nothing_is_added`, `a_clone_shares_the_folders`(바꾸지 않은 폴더의 `Arc`가 같다).
+- [x] **Step 3: 구현.** 저장은 마지막 변경에서 1초 뒤, 계속 바뀌어도 5초 안에 `save_made_in_background`로 한다. 끝날 때 `save_within`. 저장하지 못하면 한 번 알린다(모음과 같다). 그날의 첫 저장이 옛 파일을 `labels.old.jsonl`로 복사한다. 망가졌거나 잘린 파일은 `set_aside`로 사본을 남긴다. 한 줄도 읽지 못하면 `labels.old.jsonl`을 읽는다.
+- [x] **Step 4: 시작.** 파일은 창이 뜬 뒤 일꾼이 읽는다. 오기 전의 변경과 작업의 보고는 줄을 섰다가 온 뒤에 차례로 든다. 시험 `a_change_before_the_file_is_read_is_kept`. `removal::backups`가 `-labels`를 붙인 사본을 더한다. 시험 `a_backup_takes_the_labels`. 앱 실행 파일 크레이트의 정리 시험은 `labels.jsonl`과 `labels.old.jsonl`도 지워졌는지 본다.
+- [x] **Step 5: 잰다.** 10만 개(폴더 1만 개, 그리고 폴더 10만 개)로 읽기, 쓰기, 복제. 복제가 8 ms를 넘으면 `folders`를 조각 256개로 나눈다.
 
 ## Task 2: 디스크와 다시 만나기 (rf-platform, rf-ui::loader)
 
@@ -220,11 +220,11 @@ impl Loader {
 }
 ```
 
-- [ ] **Step 1: 시험(순수한 것).** `another_stick_on_the_same_letter_shows_nothing_of_the_first`, `a_stick_under_another_letter_has_its_labels`, `two_roots_of_one_disk_stay_two`(macOS의 `/Users`와 `/Applications`는 같은 디스크의 다른 뿌리다: 옛 뿌리가 아직 그 디스크면 옮기지 않는다), `a_file_renamed_outside_is_met_by_its_number`, `a_file_moved_to_another_folder_of_the_disk_is_met`, `the_place_comes_before_the_number`(바꿔치기로 저장한 문서가 라벨을 지키고 증거가 새로워진다), `a_number_used_again_meets_nothing`(ext4는 지운 파일의 번호를 곧 다시 쓴다. 만든 시각이 다르거나 어느 쪽이든 모르면 만나지 않는다), `a_disk_without_lasting_numbers_goes_by_the_path`, `an_item_still_there_is_not_taken_from_its_place`(하드 링크, 복사).
-- [ ] **Step 2: `rf-platform`.** `keeps_ids`는 파일 시스템의 이름으로 가른다. Windows는 NTFS와 ReFS, macOS는 APFS와 HFS+, Linux는 지금의 `numbers_last`가 참이고 네트워크가 아니며 `lasts`인 것이다. 모르는 것은 거짓이다. 네트워크 드라이브는 파일 시스템이 NTFS라고 말해도 거짓이다(드라이브의 종류로 먼저 가른다). 시험 `the_file_systems_that_keep_their_numbers`, `a_server_that_says_ntfs_goes_by_the_path`.
-- [ ] **Step 3: 목록의 일꾼.** 순서는 이렇다. (1) 저장소가 비었으면 아무것도 하지 않는다. (2) `Listed`를 먼저 보낸다. (3) 이 폴더나 그 아래에 스티커가 있거나, 만든 시각이 같은 행이 있을 때만 `Mount::of`를 묻고 `Disk`를 보낸다. 여러 폴더의 목록(평면 보기, 찾기, 모음)은 스티커가 있는 뿌리마다 한 번 묻는다. `Mount`의 뿌리는 확장 길이 꼴(`\\?\`)을 벗겨 `VPath`로 든다. (4) 잃은 스티커와 만든 시각이 같은 행과, 스티커가 있는데 만든 시각이 달라진 행(바꿔치기로 저장한 문서)만 `file_identity`로 연다. 한 목록에 1,000개까지다. 만든 시각의 색인은 저장소의 `serial`마다 일꾼이 한 번 만든다. 시험 `a_folder_without_stickers_asks_the_disk_nothing`(물은 횟수 0).
+- [x] **Step 1: 시험(순수한 것).** `another_stick_on_the_same_letter_shows_nothing_of_the_first`, `a_stick_under_another_letter_has_its_labels`, `two_roots_of_one_disk_stay_two`(macOS의 `/Users`와 `/Applications`는 같은 디스크의 다른 뿌리다: 옛 뿌리가 아직 그 디스크면 옮기지 않는다), `a_file_renamed_outside_is_met_by_its_number`, `a_file_moved_to_another_folder_of_the_disk_is_met`, `the_place_comes_before_the_number`(바꿔치기로 저장한 문서가 라벨을 지키고 증거가 새로워진다), `a_number_used_again_meets_nothing`(ext4는 지운 파일의 번호를 곧 다시 쓴다. 만든 시각이 다르거나 어느 쪽이든 모르면 만나지 않는다), `a_disk_without_lasting_numbers_goes_by_the_path`, `an_item_still_there_is_not_taken_from_its_place`(하드 링크, 복사).
+- [x] **Step 2: `rf-platform`.** `keeps_ids`는 파일 시스템의 이름으로 가른다. Windows는 NTFS와 ReFS, macOS는 APFS와 HFS+, Linux는 지금의 `numbers_last`가 참이고 네트워크가 아니며 `lasts`인 것이다. 모르는 것은 거짓이다. 네트워크 드라이브는 파일 시스템이 NTFS라고 말해도 거짓이다(드라이브의 종류로 먼저 가른다). 시험 `the_file_systems_that_keep_their_numbers`, `a_server_that_says_ntfs_goes_by_the_path`.
+- [x] **Step 3: 목록의 일꾼.** 순서는 이렇다. (1) 저장소가 비었으면 아무것도 하지 않는다. (2) `Listed`를 먼저 보낸다. (3) 이 폴더나 그 아래에 스티커가 있거나, 만든 시각이 같은 행이 있을 때만 `Mount::of`를 묻고 `Disk`를 보낸다. 여러 폴더의 목록(평면 보기, 찾기, 모음)은 스티커가 있는 뿌리마다 한 번 묻는다. `Mount`의 뿌리는 확장 길이 꼴(`\\?\`)을 벗겨 `VPath`로 든다. (4) 잃은 스티커와 만든 시각이 같은 행과, 스티커가 있는데 만든 시각이 달라진 행(바꿔치기로 저장한 문서)만 `file_identity`로 연다. 한 목록에 1,000개까지다. 만든 시각의 색인은 저장소의 `serial`마다 일꾼이 한 번 만든다. 시험 `a_folder_without_stickers_asks_the_disk_nothing`(물은 횟수 0).
   확인된 디스크(`here`)의 스티커만 보이고, 따라가고, 거르기에 든다. 앱을 켠 뒤 처음 연 폴더에서는 `Listed` 바로 다음에 라벨이 온다. 저장소의 파일이 목록보다 늦게 오면 이미 나온 목록에 `meet_again`을 부른다. 시험 `labels_read_after_the_first_list_show_in_it`. 한 번 확인된 디스크는 꺼내거나 같은 뿌리에서 다른 디스크를 볼 때까지 그대로다.
-- [ ] **Step 4: 붙인 직후.** 스티커는 곧바로 메모리에 들고 보인다. 아는 디스크의 뿌리 아래가 아니면 ID 없는 디스크 줄에 있다가, `prove`의 답이 제 디스크로 옮긴다. 온라인에만 있는 파일은 내려받지 않는 길로만 연다. 답하지 않는 디스크는 `Asking`의 수만큼만 기다린다.
+- [x] **Step 4: 붙인 직후.** 스티커는 곧바로 메모리에 들고 보인다. 아는 디스크의 뿌리 아래가 아니면 ID 없는 디스크 줄에 있다가, `prove`의 답이 제 디스크로 옮긴다. 온라인에만 있는 파일은 내려받지 않는 길로만 연다. 답하지 않는 디스크는 `Asking`의 수만큼만 기다린다.
 
 ## Task 3: 작업을 따라가기와 되돌리기 (rf-ui::state)
 
@@ -252,10 +252,10 @@ impl Stickers {
 }
 ```
 
-- [ ] **Step 1: 시험(따라가기).** `a_renamed_folder_takes_all_its_labels`, `a_move_to_another_disk_takes_them_and_asks_for_new_proof`, `two_names_exchanged_exchange_their_labels`, `a_copy_starts_without`, `the_one_that_arrives_wins_and_one_without_leaves_the_place`, `a_merged_folder_keeps_both`, `the_trash_hides_them_and_a_restore_brings_them_back`(폴더와 그 아래도), `a_new_file_at_the_old_place_has_none`, `a_restore_under_another_name_finds_them`, `deleted_for_good_is_gone`, `an_emptied_trash_forgets_them`, `an_undone_move_brings_them_back`, `a_job_that_stopped_half_way_moves_those_that_moved`, `a_job_on_another_stick_moves_no_label_of_the_first`, `what_went_into_an_archive_comes_back_with_the_undo`.
-- [ ] **Step 2: 구현.** 장부는 `Moved`가 읽는 것과 같은 곳에서 읽는다(`Renamed`, `RenamedMany`, `Moved`와 그 `removed_dirs`·`copied_dirs`, `moved_before`). `Moved::items`에 저장소 전체를 주지 않는다. 보고의 경로로 저장소를 찾아 그 아래의 것만 준다. 아직 확인되지 않은 디스크의 뿌리를 건드린 보고(이어 하기, 켜자마자 한 되돌리기)는 일꾼이 디스크를 먼저 묻고 나서 따라간다. 보고가 2,000개를 넘으면 일꾼이 `Snapshot`으로 짝을 만들고, 그사이 사용자가 바꾼 자리는 사용자의 것이 남는다. 압축 파일 안으로 옮긴 것도 휴지통의 것처럼 숨겨 두었다가, 되돌려 옛 자리로 오면 돌아온다. 숨겨 둔 것은 90일이 지났거나 2만 개를 넘으면 오래된 것부터 지운다.
-- [ ] **Step 3: 시험(되돌리기).** `labels_collections_and_jobs_are_undone_in_their_order`, `a_new_step_clears_what_both_could_redo`, `an_undo_leaves_what_was_changed_since`, `a_step_follows_a_rename`, `one_step_for_many_items`.
-- [ ] **Step 4: 구현.** 모음의 `Step`과 스티커의 `Step`이 앱 전체의 번호 하나(`next_generation`)를 `stamp`로 받는다. `AppState::undo`와 `redo`는 둘 가운데 `stamp`가 큰 것을 작업과 견준다. 어느 쪽이든 새 걸음은 두 곳의 "다시 실행"을 지운다. 30걸음, 그리고 모든 걸음의 항목을 합쳐 10만 개까지다. 메뉴의 되돌리기 이름은 "라벨 되돌리기", "태그 되돌리기"다.
+- [x] **Step 1: 시험(따라가기).** `a_renamed_folder_takes_all_its_labels`, `a_move_to_another_disk_takes_them_and_asks_for_new_proof`, `two_names_exchanged_exchange_their_labels`, `a_copy_starts_without`, `the_one_that_arrives_wins_and_one_without_leaves_the_place`, `a_merged_folder_keeps_both`, `the_trash_hides_them_and_a_restore_brings_them_back`(폴더와 그 아래도), `a_new_file_at_the_old_place_has_none`, `a_restore_under_another_name_finds_them`, `deleted_for_good_is_gone`, `an_emptied_trash_forgets_them`, `an_undone_move_brings_them_back`, `a_job_that_stopped_half_way_moves_those_that_moved`, `a_job_on_another_stick_moves_no_label_of_the_first`, `what_went_into_an_archive_comes_back_with_the_undo`.
+- [x] **Step 2: 구현.** 장부는 `Moved`가 읽는 것과 같은 곳에서 읽는다(`Renamed`, `RenamedMany`, `Moved`와 그 `removed_dirs`·`copied_dirs`, `moved_before`). `Moved::items`에 저장소 전체를 주지 않는다. 보고의 경로로 저장소를 찾아 그 아래의 것만 준다. 아직 확인되지 않은 디스크의 뿌리를 건드린 보고(이어 하기, 켜자마자 한 되돌리기)는 일꾼이 디스크를 먼저 묻고 나서 따라간다. 보고가 2,000개를 넘으면 일꾼이 `Snapshot`으로 짝을 만들고, 그사이 사용자가 바꾼 자리는 사용자의 것이 남는다. 압축 파일 안으로 옮긴 것도 휴지통의 것처럼 숨겨 두었다가, 되돌려 옛 자리로 오면 돌아온다. 숨겨 둔 것은 90일이 지났거나 2만 개를 넘으면 오래된 것부터 지운다.
+- [x] **Step 3: 시험(되돌리기).** `labels_collections_and_jobs_are_undone_in_their_order`, `a_new_step_clears_what_both_could_redo`, `an_undo_leaves_what_was_changed_since`, `a_step_follows_a_rename`, `one_step_for_many_items`.
+- [x] **Step 4: 구현.** 모음의 `Step`과 스티커의 `Step`이 앱 전체의 번호 하나(`next_generation`)를 `stamp`로 받는다. `AppState::undo`와 `redo`는 둘 가운데 `stamp`가 큰 것을 작업과 견준다. 어느 쪽이든 새 걸음은 두 곳의 "다시 실행"을 지운다. 30걸음, 그리고 모든 걸음의 항목을 합쳐 10만 개까지다. 메뉴의 되돌리기 이름은 "라벨 되돌리기", "태그 되돌리기"다.
 
 ## Task 4: 목록이 스티커를 안다 (rf-vfs, rf-ui::pane)
 
@@ -300,10 +300,10 @@ impl Tab {
 pub enum Column { …, Label = 17, Tags = 18 }              // COUNT 19, hidden at first
 ```
 
-- [ ] **Step 1: 시험.** `labels_sort_by_their_order_and_none_is_last_both_ways`, `tags_sort_as_names_do`, `an_unknown_folder_size_is_last_among_folders`, `the_filter_shows_one_of_the_chosen_and_the_text_too`, `the_filter_goes_with_the_folder_as_the_text_does`, `a_label_given_under_the_filter_brings_the_row`, `a_row_labelled_stays_where_it_is`, `a_list_of_many_folders_wears_what_each_place_wears`(평면 보기, 모음), `a_settings_file_with_the_new_columns_reads_in_the_old_way`(모르는 열은 그대로 다시 쓰인다).
-- [ ] **Step 2: 구현.** 한 폴더의 목록은 `Arc<Folder>`를 그대로 든다. 여러 폴더의 목록은 저장소에서 그 아래의 것만 꺼내 만든다. 2,000개를 넘으면 정렬과 같이 일꾼이 만든다. 보이는 행이 달라지면 `Tab::look`이 새로워진다. 행의 스티커만 달라지면 `tell_near`로 화면의 행만 다시 그린다.
-- [ ] **Step 3: 열과 필터의 화면.** 새 열의 목록(`OPTIONAL`, `offered_columns`, `sort_columns`, 열머리의 자리, `ui_smoke`의 표)을 모두 고친다. 필터 상자의 메뉴, 칩(× 단추, 화면 읽기의 말 "라벨 중요로 거르는 중"), 상태 표시줄, Esc.
-- [ ] **Step 4: 잰다.** 10만 행의 목록을 `docs/perf`의 옛 값(목록 229 ms, 정렬 627 ms)과 견준다. 스티커가 없을 때 5%보다 느려지면 고친다.
+- [x] **Step 1: 시험.** `labels_sort_by_their_order_and_none_is_last_both_ways`, `tags_sort_as_names_do`, `an_unknown_folder_size_is_last_among_folders`, `the_filter_shows_one_of_the_chosen_and_the_text_too`, `the_filter_goes_with_the_folder_as_the_text_does`, `a_label_given_under_the_filter_brings_the_row`, `a_row_labelled_stays_where_it_is`, `a_list_of_many_folders_wears_what_each_place_wears`(평면 보기, 모음), `a_settings_file_with_the_new_columns_reads_in_the_old_way`(모르는 열은 그대로 다시 쓰인다).
+- [x] **Step 2: 구현.** 한 폴더의 목록은 `Arc<Folder>`를 그대로 든다. 여러 폴더의 목록은 저장소에서 그 아래의 것만 꺼내 만든다. 2,000개를 넘으면 정렬과 같이 일꾼이 만든다. 보이는 행이 달라지면 `Tab::look`이 새로워진다. 행의 스티커만 달라지면 `tell_near`로 화면의 행만 다시 그린다.
+- [x] **Step 3: 열과 필터의 화면.** 새 열의 목록(`OPTIONAL`, `offered_columns`, `sort_columns`, 열머리의 자리, `ui_smoke`의 표)을 모두 고친다. 필터 상자의 메뉴, 칩(× 단추, 화면 읽기의 말 "라벨 중요로 거르는 중"), 상태 표시줄, Esc.
+- [x] **Step 4: 잰다.** 10만 행의 목록을 `docs/perf`의 옛 값(목록 229 ms, 정렬 627 ms)과 견준다. 스티커가 없을 때 5%보다 느려지면 고친다.
 
 ## Task 5: 붙이고 떼기와 그 모습 (rf-ui)
 
@@ -335,10 +335,10 @@ pub fn stain_strength(tokens: &Tokens) -> f32;
 ```
 `FileRow`에 `label: int`(0은 없음), `label-name: string`, `tag-names: string`, `tagged: bool`을 더한다. `row.tags`와 `row.dots`(Finder)는 그대로다. `Theme.stain: float`은 Rust가 넣는다(`wash`는 빛의 테마가 이미 다른 뜻으로 쓴다).
 
-- [ ] **Step 1: 시험(키와 상태).** `the_digits_give_the_labels`(세 OS), `other_keys_do_nothing`에서 Ctrl+1을 빼고 Ctrl+9를 넣는다, `a_label_all_have_comes_off`, `a_label_some_have_goes_to_all`, `nothing_is_labelled_in_an_archive_the_trash_or_on_a_drive`(까닭을 말한다), `tags_some_have_stay_unless_touched`, `the_offers_are_the_used_ones_first`, `enter_on_an_empty_field_confirms`, `a_comma_makes_two_tags`, `one_undo_for_the_dialog`.
-- [ ] **Step 2: 시험(화면).** `names_are_readable_on_every_stain`(번들 테마 11개와 라벨 7색: 빛의 테마는 `text_on_the_glass_is_readable_over_any_light`의 바탕 위에서, 4.5:1 이상이고 높은 대비 말고는 0.12 이상), `a_selected_row_has_the_square_and_no_stain`, `high_contrast_writes_the_number`, `a_narrow_name_keeps_the_square_and_drops_the_rest`, `a_label_is_read_aloud`, `the_item_menu_fits_the_smallest_window`(900×560, 줄이 가장 많을 때), `the_tag_dialog_takes_hangul`(조합 중의 Enter).
-- [ ] **Step 3: 구현.** 띠는 이름 글자의 폭에 맞춘 사각형이고 `name-text`의 뒤에 있다. 행의 높이와 이름의 자리는 1px도 바뀌지 않는다. 네모는 `RowMarks`의 맨 앞이다. 큰 아이콘 보기에서는 이름 뒤에 같은 띠와 네모가 온다. 그라데이션은 빛의 테마에서만 쓰고, 그리기가 소프트웨어일 때는 한 색이다. 메뉴가 넘치면 `모음에 담기 ▸`를 같은 하위 메뉴로 옮긴다. 1만 개를 넘게 고르면 1만 개씩 나누어 붙이고, 되돌리기는 하나다. 시험 `very_many_are_labelled_in_parts_and_undone_at_once`.
-- [ ] **Step 4: 창 둘.** 태그 달기, 라벨 이름 바꾸기(일곱 칸, 앞에 색 네모, 빈 칸에는 색의 이름이 흐리게). Tab과 화면 읽기의 이름, Esc, 언어를 바꾸면 말도 바뀐다. 이름은 30자까지다. 새 `stickers.ftl`은 `i18n`의 영역 목록에 든다(Task 10의 `usage.ftl`도).
+- [x] **Step 1: 시험(키와 상태).** `the_digits_give_the_labels`(세 OS), `other_keys_do_nothing`에서 Ctrl+1을 빼고 Ctrl+9를 넣는다, `a_label_all_have_comes_off`, `a_label_some_have_goes_to_all`, `nothing_is_labelled_in_an_archive_the_trash_or_on_a_drive`(까닭을 말한다), `tags_some_have_stay_unless_touched`, `the_offers_are_the_used_ones_first`, `enter_on_an_empty_field_confirms`, `a_comma_makes_two_tags`, `one_undo_for_the_dialog`.
+- [x] **Step 2: 시험(화면).** `names_are_readable_on_every_stain`(번들 테마 11개와 라벨 7색: 빛의 테마는 `text_on_the_glass_is_readable_over_any_light`의 바탕 위에서, 4.5:1 이상이고 높은 대비 말고는 0.12 이상), `a_selected_row_has_the_square_and_no_stain`, `high_contrast_writes_the_number`, `a_narrow_name_keeps_the_square_and_drops_the_rest`, `a_label_is_read_aloud`, `the_item_menu_fits_the_smallest_window`(900×560, 줄이 가장 많을 때), `the_tag_dialog_takes_hangul`(조합 중의 Enter).
+- [x] **Step 3: 구현.** 띠는 이름 글자의 폭에 맞춘 사각형이고 `name-text`의 뒤에 있다. 행의 높이와 이름의 자리는 1px도 바뀌지 않는다. 네모는 `RowMarks`의 맨 앞이다. 큰 아이콘 보기에서는 이름 뒤에 같은 띠와 네모가 온다. 그라데이션은 빛의 테마에서만 쓰고, 그리기가 소프트웨어일 때는 한 색이다. 메뉴가 넘치면 `모음에 담기 ▸`를 같은 하위 메뉴로 옮긴다. 1만 개를 넘게 고르면 1만 개씩 나누어 붙이고, 되돌리기는 하나다. 시험 `very_many_are_labelled_in_parts_and_undone_at_once`.
+- [x] **Step 4: 창 둘.** 태그 달기, 라벨 이름 바꾸기(일곱 칸, 앞에 색 네모, 빈 칸에는 색의 이름이 흐리게). Tab과 화면 읽기의 이름, Esc, 언어를 바꾸면 말도 바뀐다. 이름은 30자까지다. 새 `stickers.ftl`은 `i18n`의 영역 목록에 든다(Task 10의 `usage.ftl`도).
 
 ## Task 6: 라벨 보기와 태그 보기, 사이드바 (rf-core, rf-ui)
 
@@ -369,10 +369,10 @@ PlaceKind::Label(Label), PlaceKind::Tag
 pub labels_folded: bool          // false when absent, not written while it is
 ```
 
-- [ ] **Step 1: 목록부터 쓴다.** `Scheme`을 다 적은 `match`(rf-core, rf-vfs, rf-jobs)와, `collection_at`과 `is_collection()`을 묻는 약 50곳을 모두 적고, 저마다 "모음만"인지 "모인 목록이면 다"인지 정한다. 적은 표를 리뷰에 낸다. 처음 답은 이렇다. 행의 이름, 경로 열, 숨은 항목, 새 폴더 금지, 속성, 끌어 나가기, 미리 보기는 다. 담기, 빼기, 없는 항목 모두 빼기, 이름 바꾸기, 저장은 저마다. 붙여넣기와 끌어 놓기는 모음에서는 담기, 라벨 보기에서는 그 라벨을 붙이기다.
-- [ ] **Step 2: 시험.** `a_label_lists_its_items_wherever_they_are`, `delete_takes_the_label_off_and_leaves_the_file`, `trash_originals_asks_and_trashes`, `a_drop_on_a_label_gives_it_and_moves_nothing`, `a_paste_into_a_label_gives_it`, `nothing_is_made_in_such_a_list`, `an_item_that_is_gone_says_so`, `an_item_renamed_outside_is_found_from_the_list_of_its_label`, `an_item_of_an_absent_stick_is_not_looked_for_on_another`, `a_label_given_elsewhere_shows_at_once`(두 창), `a_tag_renamed_to_another_is_one_tag`, `a_tag_renamed_takes_its_open_list_along`, `a_tag_taken_off_everywhere_comes_back_with_one_undo`, `no_labels_no_section`, `the_sidebar_shows_fifteen_tags_at_most`, `a_session_opens_the_list_again`, `an_address_of_a_label_reads_back`.
-- [ ] **Step 3: 구현.** `collection_at`은 모음만 아는 함수로 남고, 나머지는 `gathered`를 묻는다. `send_collected`를 그대로 쓴다. 디스크마다 먼저 그 디스크인지 묻고, 꽂혀 있지 않거나 다른 디스크면 경로를 보지 않고 "연결되지 않음"으로 보인다(`Missing::Offline`). 같은 글자에 꽂힌 다른 USB의 파일을 열거나 지우지 않게 한다. `Missing::Gone`인 항목이 있으면 그것이 있던 폴더를 한 번 읽어 `meet`한다(폴더마다 한 번, 모두 200폴더까지). 보기는 폴더별 보기처럼 기억된다. 보이는 목록의 스티커가 바뀌면 빠진 행은 곧 나가고, 새 행은 일꾼이 본 뒤 들어온다.
-- [ ] **Step 4: 사이드바.** 모음 다음, 드라이브 앞에 온다. 키보드, F2, Delete(모두에서 떼기, 묻는다), 메뉴 키는 모음의 줄과 같다. 머리를 누르면 접히고 `labels_folded`에 남는다.
+- [x] **Step 1: 목록부터 쓴다.** `Scheme`을 다 적은 `match`(rf-core, rf-vfs, rf-jobs)와, `collection_at`과 `is_collection()`을 묻는 약 50곳을 모두 적고, 저마다 "모음만"인지 "모인 목록이면 다"인지 정한다. 적은 표를 리뷰에 낸다. 처음 답은 이렇다. 행의 이름, 경로 열, 숨은 항목, 새 폴더 금지, 속성, 끌어 나가기, 미리 보기는 다. 담기, 빼기, 없는 항목 모두 빼기, 이름 바꾸기, 저장은 저마다. 붙여넣기와 끌어 놓기는 모음에서는 담기, 라벨 보기에서는 그 라벨을 붙이기다.
+- [x] **Step 2: 시험.** `a_label_lists_its_items_wherever_they_are`, `delete_takes_the_label_off_and_leaves_the_file`, `trash_originals_asks_and_trashes`, `a_drop_on_a_label_gives_it_and_moves_nothing`, `a_paste_into_a_label_gives_it`, `nothing_is_made_in_such_a_list`, `an_item_that_is_gone_says_so`, `an_item_renamed_outside_is_found_from_the_list_of_its_label`, `an_item_of_an_absent_stick_is_not_looked_for_on_another`, `a_label_given_elsewhere_shows_at_once`(두 창), `a_tag_renamed_to_another_is_one_tag`, `a_tag_renamed_takes_its_open_list_along`, `a_tag_taken_off_everywhere_comes_back_with_one_undo`, `no_labels_no_section`, `the_sidebar_shows_fifteen_tags_at_most`, `a_session_opens_the_list_again`, `an_address_of_a_label_reads_back`.
+- [x] **Step 3: 구현.** `collection_at`은 모음만 아는 함수로 남고, 나머지는 `gathered`를 묻는다. `send_collected`를 그대로 쓴다. 디스크마다 먼저 그 디스크인지 묻고, 꽂혀 있지 않거나 다른 디스크면 경로를 보지 않고 "연결되지 않음"으로 보인다(`Missing::Offline`). 같은 글자에 꽂힌 다른 USB의 파일을 열거나 지우지 않게 한다. `Missing::Gone`인 항목이 있으면 그것이 있던 폴더를 한 번 읽어 `meet`한다(폴더마다 한 번, 모두 200폴더까지). 보기는 폴더별 보기처럼 기억된다. 보이는 목록의 스티커가 바뀌면 빠진 행은 곧 나가고, 새 행은 일꾼이 본 뒤 들어온다.
+- [x] **Step 4: 사이드바.** 모음 다음, 드라이브 앞에 온다. 키보드, F2, Delete(모두에서 떼기, 묻는다), 메뉴 키는 모음의 줄과 같다. 머리를 누르면 접히고 `labels_folded`에 남는다.
 
 ## Task 7: 라벨과 태그로 찾기 (rf-search, rf-ui)
 
@@ -396,9 +396,9 @@ pub struct SearchForm { …, pub label: SearchLabel, pub tags: String }
 pub enum SearchLabel { #[default] Any, Some, Is(Label) }
 ```
 
-- [ ] **Step 1: 시험.** `known_places_are_looked_at_and_no_folder_is_walked`(목록을 읽은 횟수), `the_other_conditions_hold_too`(크기, 날짜, 종류, 내용), `the_depth_and_the_excluded_folders_hold`, `a_hidden_folder_on_the_way_hides_it`, `all_the_tags_are_needed`, `a_label_taken_off_leaves_the_results`, `a_renamed_result_stays`, `clearing_the_form_clears_them`.
-- [ ] **Step 2: 구현.** `walk`은 `places`가 있으면 `below`의 이름을 `look_again`과 같은 검사로 본다. 앱의 `Places`는 저장소의 지금 것을 읽는다(`Mutex<Arc<Stickers>>`). 스티커가 바뀌면 그 항목만 `recheck`에 넣는다. 태그 칸은 쉼표 뒤의 낱말을 완성한다.
-- [ ] **Step 3: 화면.** 찾기 창에 한 줄. 라벨은 색 네모와 이름의 고르기 메뉴다. 가장 작은 창에서 창이 넘치지 않는다(`ui_smoke`).
+- [x] **Step 1: 시험.** `known_places_are_looked_at_and_no_folder_is_walked`(목록을 읽은 횟수), `the_other_conditions_hold_too`(크기, 날짜, 종류, 내용), `the_depth_and_the_excluded_folders_hold`, `a_hidden_folder_on_the_way_hides_it`, `all_the_tags_are_needed`, `a_label_taken_off_leaves_the_results`, `a_renamed_result_stays`, `clearing_the_form_clears_them`.
+- [x] **Step 2: 구현.** `walk`은 `places`가 있으면 `below`의 이름을 `look_again`과 같은 검사로 본다. 앱의 `Places`는 저장소의 지금 것을 읽는다(`Mutex<Arc<Stickers>>`). 스티커가 바뀌면 그 항목만 `recheck`에 넣는다. 태그 칸은 쉼표 뒤의 낱말을 완성한다.
+- [x] **Step 3: 화면.** 찾기 창에 한 줄. 라벨은 색 네모와 이름의 고르기 메뉴다. 가장 작은 창에서 창이 넘치지 않는다(`ui_smoke`).
 
 ## Task 8: 폴더를 세는 일 (rf-ui::counting)
 
@@ -454,9 +454,9 @@ impl Desk {
 }
 ```
 
-- [ ] **Step 1: 시험.** `properties_count_as_before`(지금의 시험이 그대로 통과한다), `every_folder_below_has_its_sum`, `a_link_is_not_followed_and_another_volume_not_entered`, `an_online_folder_is_not_entered_and_the_sum_says_so`, `an_unreadable_folder_leaves_it_unfinished`, `the_limit_stops_it_and_what_was_counted_stays`, `a_known_folder_below_is_not_read_again`(낡지 않은 것), `one_walk_for_each_disk_and_two_in_all`, `a_job_makes_it_rest`, `what_a_job_touched_is_stale_up_to_the_top`, `the_oldest_go_first_beyond_the_most`, `a_dropped_turn_reads_nothing_more`, `a_disk_that_does_not_answer_holds_one_thread`, `an_eject_waits_for_no_count`, `a_folder_the_system_asks_about_is_left_out_unless_it_was_opened`(까닭이 있는 `+`), `a_folder_that_always_changes_is_counted_once_a_minute`.
-- [ ] **Step 2: 구현.** `Walk`를 옮긴다. 하드 링크는 지금처럼 이름마다 센다(속성 창과 같은 수가 나와야 한다). 끝난 순서로 캐시에 드니 위의 폴더가 오래 남는다. 전체 디스크 접근이 있는지는 그것이 없으면 묻지 않고 거절되는 곳(`~/.Trash`)을 읽어 안다. 캐시의 잠금은 한 번에 1,000개까지만 넣고 푼다. `is_local`은 일꾼이 뿌리마다 한 번 묻는다. 시간의 한도와 0.3초는 `desk.rs`의 상수다. 답하지 않는 디스크에는 스레드를 더 만들지 않는다.
-- [ ] **Step 3: 잰다.** 파일 10만 개는 지금 0.16초(캐시가 따뜻할 때)다. 폴더마다의 합을 더해도 10% 안이어야 한다. 100만 개로 시간과 메모리를 적는다.
+- [x] **Step 1: 시험.** `properties_count_as_before`(지금의 시험이 그대로 통과한다), `every_folder_below_has_its_sum`, `a_link_is_not_followed_and_another_volume_not_entered`, `an_online_folder_is_not_entered_and_the_sum_says_so`, `an_unreadable_folder_leaves_it_unfinished`, `the_limit_stops_it_and_what_was_counted_stays`, `a_known_folder_below_is_not_read_again`(낡지 않은 것), `one_walk_for_each_disk_and_two_in_all`, `a_job_makes_it_rest`, `what_a_job_touched_is_stale_up_to_the_top`, `the_oldest_go_first_beyond_the_most`, `a_dropped_turn_reads_nothing_more`, `a_disk_that_does_not_answer_holds_one_thread`, `an_eject_waits_for_no_count`, `a_folder_the_system_asks_about_is_left_out_unless_it_was_opened`(까닭이 있는 `+`), `a_folder_that_always_changes_is_counted_once_a_minute`.
+- [x] **Step 2: 구현.** `Walk`를 옮긴다. 하드 링크는 지금처럼 이름마다 센다(속성 창과 같은 수가 나와야 한다). 끝난 순서로 캐시에 드니 위의 폴더가 오래 남는다. 전체 디스크 접근이 있는지는 그것이 없으면 묻지 않고 거절되는 곳(`~/.Trash`)을 읽어 안다. 캐시의 잠금은 한 번에 1,000개까지만 넣고 푼다. `is_local`은 일꾼이 뿌리마다 한 번 묻는다. 시간의 한도와 0.3초는 `desk.rs`의 상수다. 답하지 않는 디스크에는 스레드를 더 만들지 않는다.
+- [x] **Step 3: 잰다.** 파일 10만 개는 지금 0.16초(캐시가 따뜻할 때)다. 폴더마다의 합을 더해도 10% 안이어야 한다. 100만 개로 시간과 메모리를 적는다.
 
 ## Task 9: 크기 열과 막대 (rf-ui)
 
@@ -482,10 +482,10 @@ pub enum AutoSizes { #[default] Local, Everywhere, Off }          // "local", "e
 ```
 `FileRow`에 `size-stale: bool`과 `part: float`(0은 막대 없음)을 더한다.
 
-- [ ] **Step 1: 시험.** `the_folders_on_screen_are_counted_first`, `a_server_is_counted_only_when_asked`, `nothing_is_counted_while_power_is_saved`, `the_cell_says_what_is_known`(빈칸, `…`, 값, `+`, 흐린 옛 값), `the_order_by_size_changes_once`, `a_change_elsewhere_makes_the_folder_stale`(감시와 작업), `leaving_the_folder_stops_the_count`, `stopped_by_hand_it_does_not_start_again_here`, `the_bars_come_once_all_is_counted`, `a_theme_with_trails_has_no_bars_and_its_folders_have_trails`, `bars_switched_on_put_the_trails_out`, `a_file_without_the_table_counts_local_disks`.
-- [ ] **Step 2: 구현.** `controller/told.rs`와 같은 꼴이다. 답은 200 ms마다 거두고, 화면의 행만 다시 그린다. 자세히 보기에서 크기 열이 보이거나 크기로 정렬할 때만 센다. 가장 큰 값(`largest`)은 파일과 다 센 폴더에서 고르고, 이 목록을 다 셌거나 멈췄을 때 한 번 바꾼다. 막대는 그 값에 대한 비율이고, 꼬리는 지금처럼 세제곱근이다. 평면 보기, 휴지통, 압축 파일 안, 내 PC에서는 세지 않는다. 모음과 라벨 보기에서는 센다.
-- [ ] **Step 3: 메뉴와 말.** `폴더 크기 ▸`는 크기 열머리의 메뉴와 보기 ▸ 열에만 있다. 상태 표시줄의 `멈추기`는 키로도 닿는다(메뉴의 `계산 멈추기`). `keyboard.md`의 "폴더의 크기는 세지 않는다"를 고치고, `themes.md`의 빛의 표에 라벨의 띠, 막대, 폴더의 꼬리를 더한다.
-- [ ] **Step 4: 잰다.** 폴더 1만 개인 목록에서 한 번 거둘 때 UI 스레드의 시간, 세는 동안 10만 행의 스크롤.
+- [x] **Step 1: 시험.** `the_folders_on_screen_are_counted_first`, `a_server_is_counted_only_when_asked`, `nothing_is_counted_while_power_is_saved`, `the_cell_says_what_is_known`(빈칸, `…`, 값, `+`, 흐린 옛 값), `the_order_by_size_changes_once`, `a_change_elsewhere_makes_the_folder_stale`(감시와 작업), `leaving_the_folder_stops_the_count`, `stopped_by_hand_it_does_not_start_again_here`, `the_bars_come_once_all_is_counted`, `a_theme_with_trails_has_no_bars_and_its_folders_have_trails`, `bars_switched_on_put_the_trails_out`, `a_file_without_the_table_counts_local_disks`.
+- [x] **Step 2: 구현.** `controller/told.rs`와 같은 꼴이다. 답은 200 ms마다 거두고, 화면의 행만 다시 그린다. 자세히 보기에서 크기 열이 보이거나 크기로 정렬할 때만 센다. 가장 큰 값(`largest`)은 파일과 다 센 폴더에서 고르고, 이 목록을 다 셌거나 멈췄을 때 한 번 바꾼다. 막대는 그 값에 대한 비율이고, 꼬리는 지금처럼 세제곱근이다. 평면 보기, 휴지통, 압축 파일 안, 내 PC에서는 세지 않는다. 모음과 라벨 보기에서는 센다.
+- [x] **Step 3: 메뉴와 말.** `폴더 크기 ▸`는 크기 열머리의 메뉴와 보기 ▸ 열에만 있다. 상태 표시줄의 `멈추기`는 키로도 닿는다(메뉴의 `계산 멈추기`). `keyboard.md`의 "폴더의 크기는 세지 않는다"를 고치고, `themes.md`의 빛의 표에 라벨의 띠, 막대, 폴더의 꼬리를 더한다.
+- [x] **Step 4: 잰다.** 폴더 1만 개인 목록에서 한 번 거둘 때 UI 스레드의 시간, 세는 동안 10만 행의 스크롤.
 
 ## Task 10: 디스크 사용량의 나무와 네모 (rf-ui::usage)
 
@@ -514,8 +514,8 @@ pub enum Do { Enter(usize), Up, To(usize), Move(i32), ShowInPane, CountAgain, St
 impl Usage { pub fn act(&mut self, what: Do) -> Vec<Effect>; pub fn touched(&mut self, folders: &[VPath]); pub fn note(&self) -> Note; }
 ```
 
-- [ ] **Step 1: 시험.** `the_tiles_fill_the_box_and_never_overlap`(난수 200판, 0바이트, 하나뿐, 아주 큰 하나), `the_areas_are_as_the_sizes`(2% 안), `small_ones_go_into_the_rest`, `the_same_sizes_give_the_same_picture`, `a_folder_has_the_color_of_what_fills_it`, `entering_and_leaving_comes_back_to_the_same_row`, `a_folder_beyond_the_most_is_counted_when_entered`, `the_files_of_a_folder_are_listed_when_it_is_entered`, `a_drive_says_how_much_was_found`, `what_was_left_out_is_said`, `a_job_below_says_that_it_changed`.
-- [ ] **Step 2: 구현.** 나무는 `counting::count`의 `Step`으로 자란다. 종류마다의 바이트는 `File`에서 더하고, `Done`에서 가장 많은 하나만 남긴다. 세는 동안 `Desk::hold`로 그 디스크의 저절로 세기를 쉬게 한다. 폴더 하나에 이름, 부모의 번호, 합, 가장 많은 종류만 든다. 들어간 폴더의 파일은 일꾼이 그 폴더를 한 번 읽어 잇는다. 끝난 합은 위의 네 단계만 `Desk`에도 넣어 크기 열이 쓴다. 다 넣으면 캐시의 다른 것이 밀려난다. 100만 개를 셀 때 폴더의 항목 고르기와 줄 세우기는 일꾼이 한다.
+- [x] **Step 1: 시험.** `the_tiles_fill_the_box_and_never_overlap`(난수 200판, 0바이트, 하나뿐, 아주 큰 하나), `the_areas_are_as_the_sizes`(2% 안), `small_ones_go_into_the_rest`, `the_same_sizes_give_the_same_picture`, `a_folder_has_the_color_of_what_fills_it`, `entering_and_leaving_comes_back_to_the_same_row`, `a_folder_beyond_the_most_is_counted_when_entered`, `the_files_of_a_folder_are_listed_when_it_is_entered`, `a_drive_says_how_much_was_found`, `what_was_left_out_is_said`, `a_job_below_says_that_it_changed`.
+- [x] **Step 2: 구현.** 나무는 `counting::count`의 `Step`으로 자란다. 종류마다의 바이트는 `File`에서 더하고, `Done`에서 가장 많은 하나만 남긴다. 세는 동안 `Desk::hold`로 그 디스크의 저절로 세기를 쉬게 한다. 폴더 하나에 이름, 부모의 번호, 합, 가장 많은 종류만 든다. 들어간 폴더의 파일은 일꾼이 그 폴더를 한 번 읽어 잇는다. 끝난 합은 위의 네 단계만 `Desk`에도 넣어 크기 열이 쓴다. 다 넣으면 캐시의 다른 것이 밀려난다. 100만 개를 셀 때 폴더의 항목 고르기와 줄 세우기는 일꾼이 한다.
 
 ## Task 11: 디스크 사용량 창 (rf-ui)
 
@@ -523,16 +523,16 @@ impl Usage { pub fn act(&mut self, what: Do) -> Vec<Effect>; pub fn touched(&mut
 - Create: `crates/rf-ui/src/controller/usage.rs`, `crates/rf-ui/src/controller/usage/tests.rs`, `crates/rf-ui/ui/usage-window.slint`
 - Modify: `crates/rf-ui/src/{ui_bridge,controller,settings,keys}.rs`, `crates/rf-ui/src/controller/{persist,beside,eject,menus}.rs`, `crates/rf-ui/src/state/{list_menus,sidebar_menus,view_menu}.rs`, `crates/rf-ui/ui/{app,theme,tr,icons}.slint`, `crates/rf-ui/tests/ui_smoke.rs`
 
-- [ ] **Step 1: 시험.** `a_drive_opens_it_from_its_menu`, `the_folder_opens_it_from_the_empty_part`, `a_click_on_a_folder_enters_and_on_a_file_chooses`, `the_keys_go_through_the_list`(↑↓, Enter, Backspace와 Alt+↑, F5 다시 계산, Esc 닫기), `show_in_pane_selects_it_there`, `an_eject_closes_it`, `it_closes_with_the_main_window`, `its_place_is_kept`(`usage_window`), `it_speaks_the_new_language_at_once`, `the_tiles_are_readable`(4.5:1, 테마 11개), `the_smallest_window_fits`(760×520), `every_tile_has_a_name_for_the_screen_reader`(목록이 읽히고 네모는 겹쳐 읽히지 않는다).
-- [ ] **Step 2: 구현.** 왼쪽이 네모, 오른쪽이 목록(500줄까지, 그 뒤는 "그 밖 N개")이다. 네모와 목록은 고른 것이 같다. 네모는 진짜 요소이고 그림 파일이 아니다. 색은 `Theme.kinds: [color]`에서 온다. 빛의 테마에서는 빛의 색, 다른 테마에서는 `tag-*`의 일곱과 `muted`다. 바탕은 라벨의 띠와 같은 진하기(`Theme.stain`)이고 테두리 1px, 고른 것은 2px 강조색이다. 높은 대비에서는 바탕 없이 테두리와 글만 있다. 56×34px보다 작으면 이름을 쓰지 않고, 마우스를 올리면 말한다. 세는 동안 0.5초마다 다시 놓고, 드라이브면 사용 중인 크기에 대한 진행 막대가 있다. 움직임을 줄이기로 했으면 들어가고 나오는 움직임이 없다.
-- [ ] **Step 3: 닿는 곳.** 창 하나를 더할 때 고치는 자리(창의 자리를 남기는 네 목록, `beside`, 언어, 꺼내기, 본 창과 함께 닫기, 아이콘 시험)를 중복 찾기 창에서 그대로 따라간다. 이미 열려 있을 때 다른 드라이브로 부르면 그 드라이브를 센다.
+- [x] **Step 1: 시험.** `a_drive_opens_it_from_its_menu`, `the_folder_opens_it_from_the_empty_part`, `a_click_on_a_folder_enters_and_on_a_file_chooses`, `the_keys_go_through_the_list`(↑↓, Enter, Backspace와 Alt+↑, F5 다시 계산, Esc 닫기), `show_in_pane_selects_it_there`, `an_eject_closes_it`, `it_closes_with_the_main_window`, `its_place_is_kept`(`usage_window`), `it_speaks_the_new_language_at_once`, `the_tiles_are_readable`(4.5:1, 테마 11개), `the_smallest_window_fits`(760×520), `every_tile_has_a_name_for_the_screen_reader`(목록이 읽히고 네모는 겹쳐 읽히지 않는다).
+- [x] **Step 2: 구현.** 왼쪽이 네모, 오른쪽이 목록(500줄까지, 그 뒤는 "그 밖 N개")이다. 네모와 목록은 고른 것이 같다. 네모는 진짜 요소이고 그림 파일이 아니다. 색은 `Theme.kinds: [color]`에서 온다. 빛의 테마에서는 빛의 색, 다른 테마에서는 `tag-*`의 일곱과 `muted`다. 바탕은 라벨의 띠와 같은 진하기(`Theme.stain`)이고 테두리 1px, 고른 것은 2px 강조색이다. 높은 대비에서는 바탕 없이 테두리와 글만 있다. 56×34px보다 작으면 이름을 쓰지 않고, 마우스를 올리면 말한다. 세는 동안 0.5초마다 다시 놓고, 드라이브면 사용 중인 크기에 대한 진행 막대가 있다. 움직임을 줄이기로 했으면 들어가고 나오는 움직임이 없다.
+- [x] **Step 3: 닿는 곳.** 창 하나를 더할 때 고치는 자리(창의 자리를 남기는 네 목록, `beside`, 언어, 꺼내기, 본 창과 함께 닫기, 아이콘 시험)를 중복 찾기 창에서 그대로 따라간다. 이미 열려 있을 때 다른 드라이브로 부르면 그 드라이브를 센다.
 
 ## Task 12: 마무리
 
-- [ ] **Step 1: 잰다.** 아래의 표를 채워 `docs/perf`에 새 문서로 쓴다.
-- [ ] **Step 2: 부숴 본다.** `labels.jsonl`을 아무 데서나 자르고, 줄을 섞고, 바이트를 바꾸고, 0바이트로 만든다. 패닉이 없고, 읽은 것이 남고, 사본이 있어야 한다. 쓰는 중에 앱을 죽인다. 세는 중에 폴더를 지우고, 디스크를 뽑는다.
-- [ ] **Step 3: 리뷰 둘.** A는 저장소와 따라가기와 세기(Task 1~3, 7, 8), B는 화면(Task 4~6, 9~11). 위의 Review Focus를 준다.
-- [ ] **Step 4: 문서.** `docs/PRD.md`의 상태, `docs/ux/{keyboard,themes}.md`, 두 언어의 README, 릴리스 노트.
+- [x] **Step 1: 잰다.** 아래의 표를 채워 `docs/perf`에 새 문서로 쓴다.
+- [x] **Step 2: 부숴 본다.** `labels.jsonl`을 아무 데서나 자르고, 줄을 섞고, 바이트를 바꾸고, 0바이트로 만든다. 패닉이 없고, 읽은 것이 남고, 사본이 있어야 한다. 쓰는 중에 앱을 죽인다. 세는 중에 폴더를 지우고, 디스크를 뽑는다.
+- [x] **Step 3: 리뷰 둘.** A는 저장소와 따라가기와 세기(Task 1~3, 7, 8), B는 화면(Task 4~6, 9~11). 위의 Review Focus를 준다.
+- [x] **Step 4: 문서.** `docs/PRD.md`의 상태, `docs/ux/{keyboard,themes}.md`, 두 언어의 README, 릴리스 노트.
 
 ## 무엇을 재나
 
@@ -589,3 +589,33 @@ impl Usage { pub fn act(&mut self, what: Do) -> Vec<Effect>; pub fn touched(&mut
 - 컴퓨터에 익숙하지 않은 사람에게 "이 파일에 중요 표시를 하고, 중요한 것만 모아 보세요", "무엇이 디스크를 채웠는지 찾아보세요"를 시켜 본다. 도움 없이 되어야 한다.
 
 ## 진행 기록
+
+- Task 1: 저장소와 `labels.jsonl`. 계획과 다른 것. 폴더를 처음부터 조각 256개로 나눴다(통째로 베끼면 5.8 ms로 한도 8 ms에 가까웠다). 바꿀 라벨은 `Option<Option<_>>` 대신 `LabelChange`다. 파일을 글이 아니라 바이트로 읽어, 글자가 아닌 것이 든 줄 하나 때문에 나머지를 잃지 않는다. `labels.jsonl`이 없고 `labels.old.jsonl`만 있으면 그것을 쓰고 알린다. 마지막 리뷰에서 줄에 번호가 더 들었다. 디스크의 줄에는 `no`, 폴더와 휴지통의 줄에는 `on`이고, 바로 위 디스크의 번호와 다른 줄은 잃은 것으로 센다(다른 디스크의 것으로 읽는 것보다 낫다). 위 Task 1의 예시 줄에는 이 둘이 없다.
+- Task 2: 디스크마다 묻는 줄을 따로 두었다(`Asking`). 꽉 찬 드라이브에 물을 것을 버리지 않으려는 것이다. 공유 폴더와 `subst`는 드라이브 문자가 아니라 공유와 폴더로 알아본다. ID가 없는 디스크의 라벨은 그 자리에 보인다. 디스크를 보거나 꺼낸 것만으로는 파일을 쓰지 않는다. `rf-jobs`의 `away.rs`도 고쳤다(작업의 기록과 지금의 디스크를 뿌리와 ID로만 견준다). 리뷰가 찾은 느린 곳 둘(만든 시각이 모두 같은 3,000개에 16초, 글자가 바뀐 USB에 UI 스레드 100 ms)은 8 ms와 0.5 ms가 되었다(최적화하지 않은 빌드의 값).
+- Task 3: 일꾼이 옮길 짝이 아니라 바뀐 저장소의 사본을 통째로 만들고, 그사이에 바뀐 것이 없으면 바꿔 끼운다(세 번 헛되면 창이 직접 한다). 2,000개가 아니라 1,000개부터 일꾼에게 간다. 라벨의 되돌리기는 파일 작업과 한 줄에 선다. 끊겼다가 이어 한 작업은 앞의 실행이 한 일도 알린다(`JobReport::done_before`).
+- Task 4: 라벨이 아주 많은 목록은 일꾼이 표를 만든다(`Effect::Dress`). 라벨을 손으로 붙인 행은 제자리에 있고, 작업이 데려온 행만 제자리를 찾아간다. 칩은 툴바 안에서 옆으로 스크롤된다. Esc는 글자와 칩을 함께 지운다.
+- Task 5: 어두운 빛의 테마에서는 띠와 빛 사이에 `panel`이 40% 더 깔린다(`stain_veil`). 그것이 없으면 4.5:1과 보이는 색을 함께 지킬 수 없었다. 2,000개가 넘으면 창이 나눠 하지 않고 일꾼이 한 번에 하고, 되돌리기도 한 번이다. "모음에 담기"는 하위 메뉴로 옮기지 않았다(가장 작은 창에 메뉴가 그대로 들어간다). 큰 아이콘 보기에서는 네모가 이름 뒤가 아니라 모서리의 표시들과 함께 있다. 키를 누르고 있어도 한 번만 붙인다. 작업이 도는 동안 붙인 라벨을 그 작업의 결과와 합치려고 `given.rs`가 생겼다.
+- Task 6: 앱은 드라이브를 지켜보지 않으므로, 라벨의 목록에서 열거나 원본을 버리기 전에 그 디스크인지 먼저 묻는다(`Effect::AskOriginals`). 창이 앞으로 오면 목록을 다시 만든다. 사이드바 메뉴의 "이름 바꾸기"에는 말줄임표가 없다(모음의 메뉴와 같다). 원본을 휴지통으로 보낼 때는 앱의 다른 곳처럼, 휴지통이 없는 곳에서만 묻는다.
+- Task 7: 찾기는 시작할 때의 저장소를 읽고, 폴더마다 어느 디스크인지 한 번 묻는다. 찾은 목록은 뒤에 바뀐 라벨을 따라간다. 너무 많이 바뀌면(1,000곳, 1만 개) 다시 찾는다.
+- Task 8: 링크를 한 걸음씩 따라간다(`counting/place.rs`). autofs, fuse, `/proc` 따위는 로컬이 아니다. 꺼내기는 세던 것을 1초까지만 기다린다. macOS의 CloudStorage 안은 폴더마다 따로 묻는다.
+- Task 9: `폴더 크기 ▸`는 크기 열만이 아니라 모든 열머리의 메뉴에 있다. 저절로 세는 진행은 0.6초쯤 지난 뒤에 보인다(깜박이지 않게). 앱이 스스로 목록을 다시 읽을 때는 바뀐 폴더만 다시 센다. 마지막 리뷰에서, 센 크기를 디스크의 ID와 함께 기억하게 고쳤다: 같은 드라이브 문자에 온 다른 USB에 앞의 크기를 보이지 않는다. 크기를 아는 폴더가 있는 목록을 읽을 때 일꾼이 디스크를 한 번 더 묻는다.
+- Task 10: 나무는 500줄과 나머지의 크기를 함께 준다. 이미 센 폴더를 들어갈 때 새 폴더가 보이면 바뀌었다고 표시한다. 세는 동안 `Desk`에는 위의 네 단계와 폴더 1만 개까지만 넣는다.
+- Task 11: 네모의 진하기는 라벨의 `stain`이 아니라 `Theme.kind-strength`다(네모는 빛이 아니라 `panel` 위에 있다). 목록의 막대는 강조색이고 종류의 색은 이름 앞의 작은 네모가 말한다. 세고 있는 폴더도 그림에 들어간다. 답하지 않는 드라이브가 다음 일을 막지 않도록 일꾼이 여덟까지다. 링크로 들어간 폴더도 두 이름으로 알아, 그 디스크를 꺼내면 창이 닫힌다. 실제 앱(Linux)에서 마우스와 키로 드라이브 전체(파일 90만 개)까지 세어 보았다.
+- Task 12: 계획의 표를 채웠다([docs/perf](../../perf/labels-and-sizes.md)). 거기서 나온 느린 곳 셋과, 리뷰 둘이 찾은 것을 고쳤다. `state/tests/measure.rs`와 `stickers/tests/`가 생겼다. 영어 README는 이 저장소에 없어 README 하나와 계획의 목록을 고쳤다.
+- 측정에서 목표를 지킨 것: 폴더 열기(라벨이 없을 때 전과 같고, 10만 행에 모두 라벨이 있어도 일꾼 37 ms 더), 라벨로 정렬 255 ms, 1만 행에 붙이기, 폴더 세기(전과 1% 안), 디스크 사용량(파일 100만 개에 3.4초, 앱 전체 119 MB), 네모 놓기.
+- **목표를 지키지 못한 것.** 고치려면 저장소나 선택의 모양을 바꿔야 해서 남겼다. 모두 라벨이 10만 개쯤이거나 행을 10만 개 골랐을 때의 일이고, 그때 창이 0.1초 안팎 늦거나 라벨이 몇 초 뒤에 따라온다.
+  - 아주 많은 행을 고른 채 라벨로 거르기: 1,000개 17 ms, 10만 개 41 ms(목표 16 ms).
+  - 10만 행에 한꺼번에 붙이기: 창이 두 번 100 ms쯤 잡힌다(목표 한 번에 16 ms).
+  - 파일 10만 개를 옮긴 뒤 따라가기: 일꾼 0.9~3.0초(목표 200 ms), 확인한 것을 받는 가장 긴 한 번 33~89 ms(목표 16 ms).
+  - 폴더 5만 개를 다시 세라고 표시하거나 다시 읽은 뒤 맞추기: 18~30 ms.
+  - 폴더마다 하나씩일 때 저장소 읽기 320 ms, 쓰기 245~282 ms, 메모리 73~81 MB(목표 200 ms, 60 MB).
+  - 스크롤 60 fps는 재지 못했다(그래픽 카드가 있는 화면이 없다).
+- 리뷰는 Task마다 하나, 끝에 둘(저장소·따라가기·세기 / 화면)이었다. 마지막 둘에서 고친 것 가운데 사용자가 겪을 것은 이렇다. 파일이 망가졌을 때 다른 디스크의 라벨로 읽히던 것. USB가 바뀌어도 앞 USB에서 센 크기가 보이던 것. 글자가 바뀐 USB의 라벨을 되돌리면 옛 자리에 하던 것. 꺼내지 못한 디스크에서 세던 폴더가 빈칸으로 남던 것. 태그 달기 창이 떠 있는 동안 옮겨진 파일에 태그가 붙지 않던 것.
+- 받아들인 것.
+  - 오래가는 ID가 없는 디스크(UUID가 없는 Linux 디스크 따위)와, ID까지 같은 복제한 디스크 둘은 가를 수 없다.
+  - USB가 다른 드라이브 문자로 돌아오면, 그 USB의 라벨이 있는 폴더를 한 번 열 때까지 라벨의 목록에서 "연결 안 됨"이다. 하위 파일 모아 보기와 모음에서도 그 뒤에야 라벨이 보인다. USB를 뽑아 둔 동안 되돌린 것도 그때 보인다(코드를 읽은 것이고 해 보지는 않았다).
+  - 바꿔 꽂은 뒤 새로 고치지 않은 목록에서 열기와 버리기는 디스크를 먼저 묻지만, 미리 보기, 복사, 이동, 이름 바꾸기는 지금 그 자리에 있는 파일에 한다.
+  - 태그의 이름을 바꾸거나 모두에서 떼도 휴지통과 뽑아 둔 USB의 항목에는 닿지 않는다. 드라이브 둘이 글자를 맞바꾸면 한쪽의 되돌리기가 거절될 수 있다.
+  - 떠 있는 디스크 사용량 창은 그 디스크가 바뀌어 꽂혀도 "바뀌었습니다"라고 하지 않는다.
+  - 꺼내기 없이 뽑혔다가 돌아온 드라이브에서 세던 폴더는 새로 고칠 때까지 빈칸일 수 있다.
+- **아직 보지 못한 것.** Windows와 macOS에서는 CI와 clippy뿐이고 사람이 켜 보지 않았다. 위의 "사람이 손으로 볼 것"이 모두 남아 있다. 그 가운데 먼저 볼 것은 셋이다. 진짜 USB 둘을 바꿔 꽂기. macOS에서 시동 디스크 전체를 셀 때 `/Users`가 빠지지 않는지(`/`와 `/Users`가 같은 볼륨 ID를 주는지 여기서는 알 수 없다). ⌃1이 Mission Control과 겹치는지.

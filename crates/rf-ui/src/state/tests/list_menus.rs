@@ -838,7 +838,7 @@ fn the_folder_s_menu_follows_the_place_and_the_toolbar() {
     );
     assert_eq!(titles(&pc), ["되돌리기", "다시 실행", "-", "새로 고침"]);
     // The toolbar hidden: the pointer's way back to it, at the end of every place's.
-    for place in 0..4 {
+    for place in 0..=5 {
         let hidden = blank(
             &ListMenuFacts {
                 place,

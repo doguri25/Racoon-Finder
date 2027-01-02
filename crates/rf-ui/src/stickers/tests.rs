@@ -5,6 +5,9 @@ use rf_jobs::{CreateKind, JobId, JobReport, JobSpec, MovedItem, UndoRecord};
 use super::file::{News, Read, parse, to_text};
 use super::*;
 
+mod broken;
+pub(crate) mod measure;
+
 /// A path below the folder for temporary files: nothing is asked of the disk.
 pub(crate) fn at(parts: &str) -> VPath {
     let path = parts
@@ -236,10 +239,10 @@ fn the_lines_have_their_shape() {
     stickers.change(&items("a", &["x"]), &add(&["t"]));
     let (a, b) = (way("a"), way("b"));
     let lines = [
-        disk_line(),
-        format!("{{\"in\":{a},\"items\":[{{\"n\":\"x\",\"t\":[\"t\"],\"new\":true}}]}}"),
+        format!("{{\"root\":{},\"no\":1}}", root()),
+        format!("{{\"in\":{a},\"on\":1,\"items\":[{{\"n\":\"x\",\"t\":[\"t\"],\"new\":true}}]}}"),
         format!(
-            "{{\"in\":{b},\"items\":[{{\"n\":\"1\",\"l\":\"green\",\"d\":true,\"new\":true}},{{\"n\":\"2\",\"l\":\"green\",\"new\":true}}]}}"
+            "{{\"in\":{b},\"on\":1,\"items\":[{{\"n\":\"1\",\"l\":\"green\",\"d\":true,\"new\":true}},{{\"n\":\"2\",\"l\":\"green\",\"new\":true}}]}}"
         ),
     ];
     assert_eq!(to_text(&stickers), file(&lines));
@@ -259,14 +262,14 @@ fn the_lines_have_their_shape() {
     let looked_at = file(&lines).replace(",\"new\":true", "");
     assert_eq!(to_text(&whole(&looked_at)), looked_at);
     let on_a_disk = [
-        format!("{{\"disk\":\"D\",\"root\":{}}}", root()),
+        format!("{{\"disk\":\"D\",\"root\":{},\"no\":1}}", root()),
         lines[1].clone(),
     ];
     let read = to_text(&whole(&file(&on_a_disk)));
     assert!(!read.contains("new"), "{read}");
     // Nor is what nobody could tell the disk of in time.
     let on_a_lost_disk = [
-        format!("{{\"root\":{},\"lost\":true}}", root()),
+        format!("{{\"root\":{},\"no\":1,\"lost\":true}}", root()),
         lines[1].clone(),
     ];
     let read = to_text(&whole(&file(&on_a_lost_disk)));
@@ -329,16 +332,16 @@ fn a_name_that_is_no_text_is_kept() {
 fn what_a_later_version_added_stays() {
     let lines = [
         "{\"lists\":[1,2],\"of\":\"later\"}".to_owned(),
-        format!("{{\"disk\":\"D\",\"root\":{},\"size\":5}}", root()),
+        format!("{{\"disk\":\"D\",\"root\":{},\"no\":1,\"size\":5}}", root()),
         format!(
-            "{{\"in\":{},\"items\":[{{\"n\":\"1\",\"l\":\"pink\",\"r\":3}},{{\"n\":\"2\",\"l\":\"red\",\"r\":4}},{{\"m\":7}}],\"y\":null}}",
+            "{{\"in\":{},\"on\":1,\"items\":[{{\"n\":\"1\",\"l\":\"pink\",\"r\":3}},{{\"n\":\"2\",\"l\":\"red\",\"r\":4}},{{\"m\":7}}],\"y\":null}}",
             way("a")
         ),
         format!(
-            "{{\"in\":{},\"items\":[{{\"n\":\"1\",\"l\":\"red\"}},5,[1]]}}",
+            "{{\"in\":{},\"on\":1,\"items\":[{{\"n\":\"1\",\"l\":\"red\"}},5,[1]]}}",
             way("z")
         ),
-        "{\"trash\":{\"in\":\"x\",\"n\":\"y\",\"at\":5,\"items\":[{\"n\":\"\",\"l\":\"red\",\"z\":1}],\"why\":2},\"v\":3}".to_owned(),
+        "{\"trash\":{\"in\":\"x\",\"n\":\"y\",\"at\":5,\"items\":[{\"n\":\"\",\"l\":\"red\",\"z\":1}],\"why\":2},\"on\":1,\"v\":3}".to_owned(),
         "{\"rule\":{\"b\":1,\"a\":[true]},\"items\":5}".to_owned(),
     ];
     let text = file(&lines).replacen(
@@ -516,6 +519,55 @@ fn what_follows_a_lost_disk_is_put_on_no_other() {
         assert_eq!(label_at(&read, "a/2"), None, "{broken}");
         assert_eq!(label_at(&read, "other/d/3"), Some(Label::Green));
     }
+}
+
+/// Each folder tells which disk it is on: that of the last line of one, or none at all.
+#[test]
+fn a_folder_below_the_line_of_another_disk_is_put_on_no_other() {
+    let (root, other) = (root(), other_root());
+    let item = |label: &str| format!("\"items\":[{{\"n\":\"1\",\"l\":\"{label}\"}}]");
+    let (red, green) = (item("red"), item("green"));
+    let lines = [
+        format!("{{\"disk\":\"D\",\"root\":{root},\"no\":1}}"),
+        format!("{{\"in\":\"a\",\"on\":1,{red}}}"),
+        format!("{{\"disk\":\"E\",\"root\":{other},\"no\":2}}"),
+        format!("{{\"in\":\"b\",\"on\":2,{green}}}"),
+        format!("{{\"trash\":{{\"in\":\"\",\"n\":\"c\",\"at\":5,{green}}},\"on\":2}}"),
+    ];
+    let told = |lines: &[String]| {
+        let (read, lost) = damaged(&file(lines));
+        let on = |id: &str| {
+            let disk = read
+                .disks
+                .iter()
+                .find(|disk| disk.id.as_deref() == Some(id));
+            let has = |disk: &Disk, way: &str| disk.folders.get(way).is_some();
+            disk.map(|disk| (has(disk, "a"), has(disk, "b"), disk.trashed.len()))
+        };
+        (on("D"), on("E"), lost)
+    };
+    // The line of the second disk went without a trace.
+    let mut missing = lines.to_vec();
+    missing.remove(2);
+    assert_eq!(told(&missing), (Some((true, false, 0)), None, 2));
+    // Two folders changed places.
+    let mut swapped = lines.to_vec();
+    swapped.swap(1, 3);
+    let second = Some((false, false, 1));
+    assert_eq!(told(&swapped), (Some((false, false, 0)), second, 2));
+    // A lost line above it may have been that of another disk, and was not.
+    let mut broken = lines.to_vec();
+    broken.insert(1, "{ \"disk\" : \"E\", \"ro".to_owned());
+    let second = Some((false, true, 1));
+    assert_eq!(told(&broken), (Some((true, false, 0)), second, 1));
+    // And a number that is none, or that of a disk whose line has none.
+    let mut odd = lines.to_vec();
+    odd[1] = odd[1].replace("\"on\":1", "\"on\":\"1\"");
+    odd[2] = odd[2].replace(",\"no\":2", "");
+    assert_eq!(
+        told(&odd),
+        (Some((false, false, 0)), Some((false, false, 0)), 3)
+    );
 }
 
 #[test]

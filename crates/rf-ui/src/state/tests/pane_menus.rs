@@ -309,17 +309,21 @@ fn the_trash_and_this_pc_offer_their_own_columns() {
     );
 }
 
-/// A collection lists files of folders: it has their columns.
+/// A collection and the list of a label or a tag have files of folders: they have a folder's columns, and folders
+/// whose sizes are counted.
 #[test]
-fn a_collection_offers_the_columns_of_a_folder() {
+fn what_lists_files_of_many_places_offers_the_columns_of_a_folder() {
     let heads = |place| {
         let facts = HeadMenuFacts {
             place,
+            sums: Some(SumFacts::default()),
             ..folder_heads()
         };
         head_menu(&facts, &ko, &key)
     };
-    assert_eq!(heads(3), heads(0));
+    for place in 3..=5 {
+        assert_eq!(heads(place), heads(0), "place {place}");
+    }
 }
 
 #[test]
@@ -362,7 +366,15 @@ fn the_heads_menu_turns_off_what_one_column_or_none_cannot_do() {
 /// (`;done`).
 #[test]
 fn the_view_menu_s_columns_are_the_heads_menu() {
-    let heads = folder_heads();
+    for place in 0..=5 {
+        has_the_columns_of_the_heads(&HeadMenuFacts {
+            place,
+            ..folder_heads()
+        });
+    }
+}
+
+fn has_the_columns_of_the_heads(heads: &HeadMenuFacts) {
     let facts = ViewMenuFacts {
         place: heads.place,
         shows: heads.shows.clone(),
@@ -375,7 +387,7 @@ fn the_view_menu_s_columns_are_the_heads_menu() {
         .find(|item| item.title == "열")
         .and_then(MenuItem::children)
         .expect("열 ▸");
-    let head = head_menu(&heads, &ko, &key);
+    let head = head_menu(heads, &ko, &key);
     assert_eq!(titles(columns), titles(&head));
     assert_eq!(checks(columns), checks(&head));
     assert_eq!(enabled(columns), enabled(&head));

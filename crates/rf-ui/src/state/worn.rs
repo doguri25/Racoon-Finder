@@ -3,7 +3,7 @@
 
 use super::{AppState, Effect};
 use crate::pane::{WornBy, WornFilter};
-use crate::stickers::Wears;
+use crate::stickers::{Label, Tag, Wears};
 use crate::words::{self, FilteredBy};
 
 /// The id of the menu's item for whatever has a label or a tag, and how those for a label and a tag start.
@@ -99,16 +99,20 @@ impl AppState {
     /// else.
     pub fn filter_by_worn(&mut self, id: &str) -> Option<Vec<Effect>> {
         let what = if id == ANY {
-            WornBy::Any
-        } else if id.starts_with(LABEL) || id.starts_with(TAG) {
-            let mut lines = self.worn_lines().into_iter();
-            let Some((what, _)) = lines.find(|(what, _)| id_of(what) == id) else {
-                // It went while the menu showed.
-                return Some(Vec::new());
-            };
-            what
+            Some(WornBy::Any)
+        } else if let Some(key) = id.strip_prefix(LABEL) {
+            Label::of_key(key).map(|label| WornBy::One(Wears::Label(label)))
         } else {
-            return None;
+            Tag::read(id.strip_prefix(TAG)?).map(|tag| WornBy::One(Wears::Tag(tag)))
+        };
+        let tab = self.tab(self.active);
+        let is_shown = |what: &WornBy| match what {
+            WornBy::Any => true,
+            WornBy::One(one) => tab.worn_filter().has(what) || tab.is_worn_here(one),
+        };
+        let Some(what) = what.filter(is_shown) else {
+            // It went while the menu showed.
+            return Some(Vec::new());
         };
         let mut effects = self.turn_worn(what);
         effects.push(Effect::FocusFilter);

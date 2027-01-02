@@ -530,22 +530,9 @@ impl Tab {
     /// The labels that the items of the list have, in their order, then the tags by their names, each with
     /// the number of items: of all that would show without the filters by name and by these.
     pub fn worn_here(&self) -> Vec<(Wears, usize)> {
-        let worn = self.worn();
-        if worn.is_empty() {
-            return Vec::new();
-        }
-        let filter = self.shown_filter();
-        let has_heads = self.by_folder();
         let mut labels = [0; Label::ALL.len()];
         let mut tags: BTreeMap<&Tag, usize> = BTreeMap::new();
-        for (row, sticker) in self.all.iter().zip(worn.each(&self.all)) {
-            let Some(sticker) = sticker else {
-                continue;
-            };
-            // A folder that heads those below it is no item there.
-            if !filter.is_visible(row) || has_heads && row.kind == EntryKind::Dir {
-                continue;
-            }
+        for sticker in self.worn_by_items() {
             if let Some(label) = sticker.label {
                 labels[label as usize] += 1;
             }
@@ -559,6 +546,26 @@ impl Tab {
             .into_iter()
             .map(|(tag, count)| (Wears::Tag(tag.clone()), count));
         labels.filter(|(_, count)| *count > 0).chain(tags).collect()
+    }
+
+    /// Whether `what` is one of [`Tab::worn_here`]: it takes no longer than until the first item that wears it.
+    pub(crate) fn is_worn_here(&self, what: &Wears) -> bool {
+        self.worn_by_items().any(|sticker| sticker.wears(what))
+    }
+
+    /// What the items of the list wear, of all that would show without the filters by name and by these.
+    fn worn_by_items(&self) -> impl Iterator<Item = &Sticker> {
+        let (worn, filter) = (self.worn(), self.shown_filter());
+        let has_heads = self.by_folder();
+        let rows: &[Row] = if worn.is_empty() { &[] } else { &self.all };
+        let each = rows
+            .chunks(AT_ONCE)
+            .flat_map(|rows| rows.iter().zip(worn.each(rows)));
+        each.filter_map(move |(row, sticker)| {
+            // A folder that heads those below it is no item there.
+            let is_item = filter.is_visible(row) && !(has_heads && row.kind == EntryKind::Dir);
+            sticker.filter(|_| is_item)
+        })
     }
 }
 

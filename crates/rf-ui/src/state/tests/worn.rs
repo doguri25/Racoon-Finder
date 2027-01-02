@@ -115,6 +115,35 @@ fn the_filter_s_menu_chooses_the_labels_and_tags_of_the_folder() {
     assert_eq!(state.worn_chips(), []);
 }
 
+/// The item of the menu is looked for again when it is chosen.
+#[test]
+fn a_label_that_only_a_hidden_row_has_chooses_nothing() {
+    let mut hidden = ["3", "4"].map(file);
+    for row in &mut hidden {
+        row.attributes |= Attributes::HIDDEN;
+    }
+    let rows_of_a = ["1", "2"].map(file).into_iter().chain(hidden);
+    let mut state = ready(rows_of_a.collect(), vec![]);
+    let mut all = Stickers::default();
+    all.change(&items("a", &["3"]), &give(Label::Red));
+    all.change(&items("a", &["1", "4"]), &give(Label::Blue));
+    wear(&mut state, all);
+    assert_eq!(menu(&state), [line("파랑 (1)", false)]);
+    assert_eq!(state.filter_by_worn(RED), Some(vec![]));
+    assert_eq!(state.worn_chips(), []);
+    assert!(state.filter_by_worn("filter-worn:label:blue").is_some());
+    assert_eq!(rows(&state, LEFT), ["1"]);
+    // Neither is there an item for what no label or tag is called.
+    for odd in [
+        "filter-worn:label:",
+        "filter-worn:label:sky",
+        "filter-worn:tag:",
+    ] {
+        assert_eq!(state.filter_by_worn(odd), Some(vec![]));
+        assert_eq!(chips(&state), ["라벨 파랑"]);
+    }
+}
+
 #[test]
 fn each_tab_has_its_own_filter_and_drops_it_with_the_folder() {
     let mut state = wearing(&["1", "2"], &[("a", &["1"], Label::Red)]);

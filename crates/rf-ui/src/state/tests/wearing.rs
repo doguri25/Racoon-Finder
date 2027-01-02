@@ -227,6 +227,28 @@ fn delete_takes_the_label_off_and_leaves_the_file() {
     assert_eq!(names(&state), ["1.txt", "2.txt", "3.txt"]);
 }
 
+/// An item may have got another label since the list was made, or one may wait for a worker that was asked for
+/// before: Delete here is about the label of the list alone.
+#[test]
+fn delete_leaves_the_other_label_that_an_item_has_by_then() {
+    let mut state = showing(worn(), &RED);
+    state.click_row(LEFT, 0, false, false);
+    state.click_row(LEFT, 1, true, false);
+    let asked = delete(&mut state);
+    let mut all = Arc::clone(state.stickers());
+    Arc::make_mut(&mut all).change(&items("c", &["1.txt"]), &give(Label::Blue));
+    let _ = hear(&mut state, all);
+
+    let effects = done(&mut state, &asked);
+
+    assert_eq!(label_at(state.stickers(), "c/1.txt"), Some(Label::Blue));
+    assert_eq!(label_at(state.stickers(), "c/2.txt"), None);
+    assert_eq!(
+        notices(&effects),
+        ["항목 1개에서 ‘빨강’ 라벨을 뗐습니다. 원본은 그대로입니다"]
+    );
+}
+
 /// The notice after it has a button that undoes it, until something else was done.
 #[test]
 fn the_notice_undoes_what_it_tells_of() {

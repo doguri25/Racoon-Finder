@@ -1,11 +1,15 @@
 //! How labels and tags are given and taken off: by the keys, by 라벨과 태그 ▸ of the item menu, and in the two
 //! windows; what is not touched, what can have none, and one undo for all of it.
 
+use std::ffi::OsStr;
+
 use rf_core::Missing;
+use rf_jobs::{JobSpec, UndoRecord};
 use rf_vfs::ShellPlace;
 
 use super::archive::in_archive;
 use super::collections::{at, notices, row, showing};
+use super::jobs::finish;
 use super::trash::in_trash;
 use super::*;
 use crate::collections::Kept;
@@ -421,6 +425,54 @@ fn what_others_gave_meanwhile_stays() {
     let effects = state.tags_confirmed();
     done(&mut state, &effects);
     assert_eq!(tags(&state, "x"), ["여행", "work", "산"]);
+}
+
+/// A rename of this window or of another one ends.
+fn renamed(state: &mut AppState, from: &str, to: &str, by_other: bool) {
+    let (from, to) = (at(from), at(to));
+    let spec = JobSpec::Rename {
+        from: from.clone(),
+        to: to.clone(),
+    };
+    let undo = UndoRecord::Renamed { from, to };
+    if by_other {
+        let mut report = JobReport::new(JobId(7), &spec);
+        report.undo = Some(undo);
+        let _ = state.other_job_ended(&report);
+    } else {
+        let end = |report: &mut JobReport| report.undo = Some(undo);
+        let _ = finish(state, 7, &spec, words::JobWork::Rename, end);
+    }
+}
+
+/// The items have other names, or are elsewhere, by the time the button is pressed.
+#[test]
+fn the_window_is_about_its_items_where_they_are_by_then() {
+    for by_other in [false, true] {
+        let mut state = window(&["x", "y"]);
+        choose(&mut state, 2);
+        open_tags(&mut state);
+        state.tags_edited("여행,");
+        renamed(&mut state, "a/x", "a/new", by_other);
+        renamed(&mut state, "a", "moved", by_other);
+        let effects = state.tags_confirmed();
+        assert_eq!(done(&mut state, &effects).items, 2);
+        for (path, tags) in [("moved/new", 1), ("moved/y", 1), ("a/x", 0), ("a/y", 0)] {
+            let sticker = state.stickers().at(&at(path));
+            let count = sticker.map_or(0, |sticker| sticker.tags.len());
+            assert_eq!(count, tags, "{path}, by another window: {by_other}");
+        }
+
+        // The one item is called as it is now, in a window that waits behind another one too.
+        let mut state = window(&["x"]);
+        choose(&mut state, 1);
+        open_tags(&mut state);
+        let front = state.modal.take();
+        state.later.extend(front);
+        renamed(&mut state, "a/x", "a/new", by_other);
+        state.modal = state.later.pop_front();
+        assert_eq!(form(&state).only(), Some(OsStr::new("new")));
+    }
 }
 
 #[test]

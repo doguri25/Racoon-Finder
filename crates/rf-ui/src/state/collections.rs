@@ -569,23 +569,26 @@ impl AppState {
         effects
     }
 
-    /// The items that wait in the window for the name of their new collection are where the job of
-    /// `report` has put them.
+    /// The items that wait in a window for the name of their new collection, or for their tags, are where the
+    /// job of `report` has put them.
     pub(super) fn waiting_follow(&mut self, report: &JobReport) {
         let windows = self.modal.iter_mut().chain(&mut self.later);
         for window in windows {
-            let Modal::Name(NameDialog {
-                purpose: NamePurpose::NewCollection { items },
-                ..
-            }) = window
-            else {
-                continue;
-            };
-            let moved = Moved::items(report, items.iter().map(|item| &item.path));
-            for item in items {
-                if let Some(now) = moved.now(&item.path).filter(|now| now.as_local().is_some()) {
-                    item.path = now.clone();
+            match window {
+                Modal::Name(NameDialog {
+                    purpose: NamePurpose::NewCollection { items },
+                    ..
+                }) => {
+                    let moved = Moved::items(report, items.iter().map(|item| &item.path));
+                    for item in items {
+                        let now = moved.now(&item.path);
+                        if let Some(now) = now.filter(|now| now.as_local().is_some()) {
+                            item.path = now.clone();
+                        }
+                    }
                 }
+                Modal::Tags(form) => form.follow(report),
+                _ => {}
             }
         }
     }

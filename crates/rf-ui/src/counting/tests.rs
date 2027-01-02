@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use rf_core::{Attributes, Entry, EntryKind, Error, FileId, Scheme, VPath, VolumeId};
-use rf_platform::DiskId;
+use rf_platform::{DiskId, Mount};
 use rf_vfs::{
     CancelToken, Capabilities, DeleteMode, Deleted, DiskSpace, Provider, ReadStream, RenameMode,
     Vfs, WatchHandle, WatchSink, WriteMode, WriteStream,
@@ -20,6 +20,7 @@ use super::desk::{Counted, Desk, Disks, Pace, Turn, Why};
 use super::place::Seen;
 use super::*;
 use crate::properties::{MeasureItem, MeasureRequest, measure};
+use crate::stickers::tests::measure::Times;
 
 /// How long a test waits for what should come.
 const WAIT: Duration = Duration::from_secs(20);
@@ -100,6 +101,10 @@ pub(crate) struct Memory {
     pub(crate) space: Option<DiskSpace>,
     /// A folder, and where it is without the links that lead there.
     pub(crate) leads: Option<(VPath, VPath)>,
+    /// The volumes that say which they are, by their top folders.
+    mounts: Mutex<BTreeMap<VPath, Mount>>,
+    /// The folders whose volume was asked for, in order.
+    sought: Mutex<Vec<VPath>>,
 }
 
 impl Memory {
@@ -153,6 +158,22 @@ impl Memory {
     /// The folders listed since this was asked last.
     pub(crate) fn listed(&self) -> Vec<VPath> {
         std::mem::take(&mut self.listed.lock().expect("the lists"))
+    }
+
+    /// The volume `id` is mounted at `top` now, in the place of what was there.
+    pub(crate) fn put_in(&self, top: &VPath, id: &str) {
+        let mount = Mount::new(top.as_local().expect("a local path"), id);
+        let mut mounts = self.mounts.lock().expect("the mounts");
+        mounts.insert(top.clone(), mount);
+    }
+
+    fn take_out(&self, top: &VPath) {
+        self.mounts.lock().expect("the mounts").remove(top);
+    }
+
+    /// The folders whose volume was asked for since this was asked last.
+    pub(crate) fn sought(&self) -> Vec<VPath> {
+        std::mem::take(&mut self.sought.lock().expect("the mounts"))
     }
 }
 
@@ -256,6 +277,13 @@ impl Provider for Memory {
 
     fn watch(&self, _: &VPath, _: WatchSink) -> Result<WatchHandle> {
         Err(no("watch"))
+    }
+
+    fn mount(&self, path: &VPath) -> Option<Mount> {
+        self.sought.lock().expect("the mounts").push(path.clone());
+        let mounts = self.mounts.lock().expect("the mounts");
+        let mut holders = std::iter::successors(Some(path.clone()), VPath::parent);
+        holders.find_map(|holder| mounts.get(&holder).cloned())
     }
 }
 
@@ -1304,6 +1332,128 @@ fn what_was_on_a_disk_that_goes_is_forgotten() {
     assert_eq!(heard.to_the_end(), [Counted::NotCounted(at("usb/a"))]);
 }
 
+/// The roots that `desk` tells of, in order.
+fn swaps_of(desk: &Desk) -> Receiver<VPath> {
+    let (tell, told) = mpsc::channel();
+    let tell = Mutex::new(tell);
+    desk.when_swapped(move |root| {
+        let _ = tell.lock().expect("one teller").send(root);
+    });
+    told
+}
+
+/// Windows gives the next stick the letter of the one before, and nobody may have seen that either went.
+#[test]
+fn what_was_counted_on_the_disk_before_is_not_known_of_the_next() {
+    let files = [
+        ("usb/a/sub/x", 5),
+        ("usb/b/x", 1),
+        ("usb/d/x", 1),
+        ("one/c/x", 1),
+    ];
+    let bench = Bench::new(Memory::of(&files), PACE);
+    let swaps = swaps_of(&bench.desk);
+    let (usb, one) = (at("usb"), at("one"));
+    bench.memory.put_in(&usb, "red");
+    bench.memory.put_in(&one, "system");
+    // No system is asked for what nobody knows.
+    bench.desk.listed(&usb);
+    assert_eq!(bench.memory.sought(), []);
+
+    assert_eq!(bench.count("usb/a"), Some(sum(5, 1, 1)));
+    assert_eq!(bench.count("one/c"), Some(sum(1, 1, 0)));
+    bench.desk.listed(&usb);
+    bench.desk.listed(&at("one/c"));
+    for way in ["usb/a", "usb/a/sub", "one/c"] {
+        assert_eq!(bench.is_stale(way), Some(false), "{way}");
+    }
+
+    bench.memory.put_in(&usb, "blue");
+    bench.desk.listed(&at("usb/a"));
+    for way in ["usb/a", "usb/a/sub"] {
+        assert_eq!(bench.desk.known(&at(way)), None, "{way}");
+    }
+    assert_eq!(bench.is_stale("one/c"), Some(false), "another disk");
+    assert_eq!(
+        swaps.try_iter().collect::<Vec<_>>(),
+        std::slice::from_ref(&usb)
+    );
+
+    // One that is there when something is counted is found by that.
+    assert_eq!(bench.count("usb/a"), Some(sum(5, 1, 1)));
+    bench.memory.put_in(&usb, "red");
+    assert_eq!(bench.count("usb/b"), Some(sum(1, 1, 0)));
+    assert_eq!(bench.desk.known(&at("usb/a")), None);
+    assert_eq!(bench.is_stale("usb/b"), Some(false), "it is of this one");
+    assert_eq!(
+        swaps.try_iter().collect::<Vec<_>>(),
+        std::slice::from_ref(&usb)
+    );
+    assert_eq!(bench.count("usb/d"), Some(sum(1, 1, 0)));
+    assert_eq!(bench.is_stale("usb/b"), Some(false));
+    assert_eq!(swaps.try_iter().count(), 0);
+
+    // What took its leave is not waited for.
+    bench.leave("usb");
+    bench.memory.put_in(&usb, "blue");
+    assert_eq!(bench.count("usb/a"), Some(sum(5, 1, 1)));
+    assert_eq!(swaps.try_iter().count(), 0);
+}
+
+/// Elsewhere a disk is mounted on a folder, which shows in the list of the folder around it and stays there
+/// when the disk goes.
+#[test]
+fn a_disk_that_is_mounted_on_a_folder_is_told_from_what_is_around_it() {
+    let files = [("one/top/usb/a/x", 5), ("one/top/b/x", 1)];
+    let bench = Bench::new(Memory::of(&files), PACE);
+    let swaps = swaps_of(&bench.desk);
+    let (one, usb) = (at("one"), at("one/top/usb"));
+    let count_both = || {
+        assert_eq!(bench.count("one/top/usb"), Some(sum(5, 1, 1)));
+        assert_eq!(bench.count("one/top/b"), Some(sum(1, 1, 0)));
+    };
+    bench.memory.put_in(&one, "system");
+    bench.memory.put_in(&usb, "red");
+    count_both();
+    bench.memory.sought();
+    bench.desk.listed_mounts(&one);
+    assert_eq!(bench.memory.sought(), [], "it is further down");
+    bench.desk.listed_mounts(&at("one/top"));
+    assert_eq!(bench.memory.sought(), std::slice::from_ref(&usb));
+    assert_eq!(swaps.try_iter().count(), 0);
+
+    bench.memory.put_in(&usb, "blue");
+    bench.desk.listed_mounts(&at("one/top"));
+    assert_eq!(
+        swaps.try_iter().collect::<Vec<_>>(),
+        std::slice::from_ref(&usb)
+    );
+    assert_eq!(bench.desk.known(&usb), None);
+    assert_eq!(bench.is_stale("one/top/b"), Some(false));
+
+    // It goes, and the folder is of the disk around it.
+    count_both();
+    bench.memory.take_out(&usb);
+    bench.desk.listed(&usb);
+    assert_eq!(
+        swaps.try_iter().collect::<Vec<_>>(),
+        std::slice::from_ref(&usb)
+    );
+    assert_eq!(bench.desk.known(&at("one/top/usb/a")), None);
+    assert_eq!(bench.is_stale("one/top/b"), Some(false));
+
+    // And comes back on that.
+    count_both();
+    bench.memory.put_in(&usb, "blue");
+    bench.desk.listed(&usb);
+    assert_eq!(
+        swaps.try_iter().collect::<Vec<_>>(),
+        std::slice::from_ref(&usb)
+    );
+    assert_eq!(bench.desk.known(&usb), None);
+    assert_eq!(bench.is_stale("one/top/b"), Some(false));
+}
+
 #[test]
 fn two_silent_disks_keep_no_third_from_being_counted() {
     let files = [("dead/a/x", 5), ("gone/b/x", 5), ("one/c/x", 1)];
@@ -1678,6 +1828,104 @@ fn the_folders_of_this_machine_are_counted() {
     assert_eq!(desk.known(&top), Some((sum(15, 2, 1), false)));
 }
 
+/// A folder `top` of the disk that the folder for temporary files is on, with `many` folders, each with two
+/// files of 5 bytes and one more folder with a file of 3.
+pub(crate) fn real_folders(many: usize) -> (tempfile::TempDir, VPath) {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let top = dir.path().join("top");
+    for number in 0..many {
+        let folder = top.join(format!("{number}"));
+        std::fs::create_dir_all(folder.join("sub")).expect("folders");
+        for (name, bytes) in [("a", 5), ("b", 5)] {
+            std::fs::write(folder.join(name), vec![0; bytes]).expect("a file");
+        }
+        std::fs::write(folder.join("sub").join("c"), [0; 3]).expect("a file");
+    }
+    let top = VPath::local(top).expect("a local path");
+    (dir, top)
+}
+
+/// Deletes all folders in `top` but `kept`.
+pub(crate) fn delete_all_but(top: &VPath, kept: &VPath) {
+    let top = top.as_local().expect("a local path");
+    for entry in std::fs::read_dir(top).expect("it is there") {
+        let path = entry.expect("an entry").path();
+        if kept.as_local() != Some(&path) {
+            std::fs::remove_dir_all(path).expect("deleted");
+        }
+    }
+}
+
+/// On a real disk: what goes after the folder above it was read is told to be missing, and the count goes on.
+#[test]
+fn folders_that_go_while_they_are_counted_leave_it_unfinished() {
+    let (_dir, top) = real_folders(20);
+    let vfs = Vfs::with_local();
+    let mut kept = None;
+    let sum_of_all = count(&vfs, &top, &ALL, &CancelToken::new(), &mut |step| {
+        if let Step::Done { folder, .. } = step
+            && kept.is_none()
+            && folder.parent().as_ref() == Some(&top)
+        {
+            kept = Some(folder.clone());
+            delete_all_but(&top, folder);
+        }
+    });
+    let missing = Sum {
+        unreadable: 19,
+        whole: false,
+        ..sum(13, 3, 21)
+    };
+    assert_eq!(sum_of_all, Some(missing));
+    assert!(kept.is_some());
+
+    // And when nothing is left at all, not even the folder itself.
+    let (dir, top) = real_folders(3);
+    let mut dir = Some(dir);
+    let sum_of_all = count(&vfs, &top, &ALL, &CancelToken::new(), &mut |_| {
+        if let Some(dir) = dir.take() {
+            // On Windows the folder itself may stay as long as it is read: what is in it is gone.
+            let _ = dir.close();
+        }
+    });
+    let sum_of_all = sum_of_all.expect("not stopped");
+    assert!(
+        !sum_of_all.whole && sum_of_all.unreadable > 0,
+        "{sum_of_all:?}"
+    );
+}
+
+/// Somebody deletes them while the desk counts them, whoever is first: each is told of, and the turn ends.
+#[test]
+fn folders_that_go_while_the_desk_counts_them_keep_nobody_waiting() {
+    let (_dir, top) = real_folders(60);
+    let folders = (0..60).map(|number| top.join(number.to_string()).expect("a name"));
+    let folders: Vec<VPath> = folders.collect();
+    let desk = Desk::new(Vfs::with_local());
+    let (tell, told) = mpsc::channel();
+    let tell = Mutex::new(tell);
+    let _turn = desk.ask(folders.clone(), Why::Asked, move |one| {
+        let _ = tell.lock().expect("one teller").send(one);
+    });
+    let gone = folders.clone();
+    let deletes = std::thread::spawn(move || {
+        for folder in gone.iter().rev() {
+            // On Windows one that is being read may stay, or what is in it.
+            let _ = std::fs::remove_dir_all(folder.as_local().expect("a local path"));
+        }
+    });
+    let told = Heard(told).to_the_end();
+    deletes.join().expect("it deletes");
+    let mut counted = BTreeSet::new();
+    for one in told {
+        if let Counted::Done(folder, found) = one {
+            assert!(found.files <= 3 && found.bytes <= 13, "{found:?}");
+            assert!(counted.insert(folder), "once");
+        }
+    }
+    assert_eq!(counted.len(), folders.len());
+}
+
 /// The system has to be followed through links as it goes itself.
 #[cfg(unix)]
 #[test]
@@ -1703,4 +1951,59 @@ fn a_folder_behind_links_of_this_machine_is_counted() {
     );
     let is_unread = |one: &Counted| matches!(one, Counted::Done(path, sum) if *path == link && !sum.whole && sum.bytes == 0);
     assert!(told.iter().any(is_unread), "{told:?}");
+}
+
+/// How long a folder takes that is there, by a count alone, by the desk, and as a tree: one that the variable
+/// `RF_UI_TEST_COUNTS` names, or 1,000 folders with 100 files each. It measures, and decides nothing: see
+/// `stickers/tests/measure.rs`.
+#[test]
+#[ignore = "measures, and decides nothing"]
+fn measure_how_long_a_count_takes() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let top = std::env::var_os("RF_UI_TEST_COUNTS").map_or_else(
+        || {
+            for file in 0..100_000 {
+                let folder = dir.path().join(format!("{}", file % 1_000));
+                if file < 1_000 {
+                    std::fs::create_dir(&folder).expect("a folder");
+                }
+                let file = std::fs::File::create(folder.join(format!("{file}.txt")));
+                // With a size, and nothing in it that would fill the disk.
+                file.and_then(|file| file.set_len(4)).expect("a file");
+            }
+            dir.path().to_owned()
+        },
+        PathBuf::from,
+    );
+    let top = VPath::local(top).expect("a local path");
+    let vfs = Vfs::with_local();
+    let never = CancelToken::new();
+    let [mut alone, mut desks, mut trees] = [(); 3].map(|()| Times::default());
+    let mut found = None;
+    for _ in 0..7 {
+        let counted = alone.of(|| count(&vfs, &top, &ALL, &never, &mut |_| {}));
+        let counted = counted.expect("not stopped");
+        assert_eq!(*found.get_or_insert(counted), counted);
+        // One that knows nothing yet.
+        let desk = Desk::new(vfs.clone());
+        let (tell, told) = mpsc::channel();
+        let tell = Mutex::new(tell);
+        desks.of(|| {
+            let _turn = desk.ask(vec![top.clone()], Why::Asked, move |one| {
+                let _ = tell.lock().expect("one teller").send(one);
+            });
+            let told = Receiver::iter(&told).find_map(|one| match one {
+                Counted::Done(_, sum) => Some(sum),
+                _ => None,
+            });
+            assert_eq!(told, Some(counted));
+        });
+        let gap = Duration::from_millis(100);
+        let tree = trees.of(|| crate::usage::tree::grow(&vfs, &top, &never, gap, &mut |_| {}));
+        assert!(!tree.expect("not stopped").is_empty());
+    }
+    println!("--- {found:?}");
+    alone.tell("a count");
+    desks.tell("by the desk");
+    trees.tell("as a tree");
 }

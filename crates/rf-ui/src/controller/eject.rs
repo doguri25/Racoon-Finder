@@ -119,22 +119,35 @@ impl Controller {
     fn eject_worker(&self, disk: u64, work: impl FnOnce() + Send + 'static) {
         let worker = std::thread::Builder::new().name("rf-ui-eject".to_owned());
         if worker.spawn(work).is_err() {
-            self.ejects.end(disk, Answer::Stays);
-            show_ejects();
+            self.eject_ends(disk, Answer::Stays);
             self.notice(words::background_failed());
         }
     }
 
     /// The system has answered for the disk `disk`, `name`: this window says what came of it.
-    fn eject_answered(&self, disk: u64, name: &str, result: Result<Ejected, EjectError>) {
+    pub(super) fn eject_answered(
+        &self,
+        disk: u64,
+        name: &str,
+        result: Result<Ejected, EjectError>,
+    ) {
         let answer = match result {
             Ok(_) => Answer::Went,
             Err(EjectError::Unfinished) => Answer::Unsure,
             Err(_) => Answer::Stays,
         };
-        self.ejects.end(disk, answer);
-        show_ejects();
+        self.eject_ends(disk, answer);
         self.update(|state| state.eject_said(name, result));
+    }
+
+    /// It was answered for the disk `disk`. What was being counted there was left for it: on one that may stay
+    /// it is asked for again.
+    fn eject_ends(&self, disk: u64, answer: Answer) {
+        self.ejects.end(disk, answer);
+        if answer != Answer::Went {
+            Controller::sums_changed(|tab| tab.sums().ask_again());
+        }
+        show_ejects();
     }
 
     /// Whether the disk `disk`, `name`, whose volumes are at `roots`, is not to go after all, which is
@@ -148,8 +161,7 @@ impl Controller {
         let Some(notice) = waits else {
             return false;
         };
-        self.ejects.end(disk, Answer::Stays);
-        show_ejects();
+        self.eject_ends(disk, Answer::Stays);
         self.apply(vec![notice]);
         true
     }

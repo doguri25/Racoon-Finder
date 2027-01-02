@@ -24,6 +24,8 @@ use crate::stickers::{self, Change, Label, MOST_TAGS, Proof, Targets};
 use crate::windows::with_window;
 use crate::words::JobWork;
 
+mod measure;
+
 const WAIT: Duration = Duration::from_secs(20);
 
 /// What the workers of one test hand to the thread of the windows.

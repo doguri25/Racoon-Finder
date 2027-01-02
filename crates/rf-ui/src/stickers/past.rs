@@ -167,6 +167,54 @@ impl Past {
         }
     }
 
+    /// The disk `at` of `disks` has its root at `root` now: what was done to the items on it is undone there. Not
+    /// what was done to those of another disk that had its old place before or after it, or one in it.
+    pub(super) fn come_along(&mut self, disks: &[Disk], at: usize, root: &VPath) {
+        let (old, away) = (&disks[at], &self.away);
+        let Some(root) = root.as_local() else {
+            return;
+        };
+        let was_there = |stamp: u64, folder: &str| {
+            if below_root(folder, &old.root_key).is_none() {
+                return false;
+            }
+            let since = away.iter().filter(|away| away.stamp > stamp);
+            let mut since = since.filter(|away| below_root(folder, &away.root).is_some());
+            let first = since.clone().next();
+            let here = disks.iter().filter(|disk| disk.here);
+            let mut here = here.filter(|disk| below_root(folder, &disk.root_key).is_some());
+            let is_deeper = |root: &str| root.len() > old.root_key.len();
+            first.map_or(old.here, |away| {
+                away.root == old.root_key && away.id == old.id
+            }) && !since.any(|away| is_deeper(&away.root))
+                && !here.any(|disk| is_deeper(&disk.root_key))
+        };
+        for step in self.done.iter_mut().chain(&mut self.undone) {
+            // Most are of one folder.
+            let mut last: Option<(&Path, bool)> = None;
+            let now = step.items.iter().map(|item| {
+                let folder = folder_of(item).filter(|_| item.apart.is_none())?;
+                if last.is_none_or(|(known, _)| known != folder) {
+                    last = Some((folder, was_there(step.stamp, &way_key(folder))));
+                }
+                let path = item
+                    .path
+                    .as_local()
+                    .filter(|_| last.is_some_and(|(_, was)| was))?;
+                VPath::local(root.join(old.way_to(path))).ok()
+            });
+            let now: Vec<Option<VPath>> = now.collect();
+            if now.iter().all(Option::is_none) {
+                continue;
+            }
+            for (item, now) in Arc::make_mut(&mut step.items).iter_mut().zip(now) {
+                if let Some(now) = now {
+                    item.path = now;
+                }
+            }
+        }
+    }
+
     /// Whether something was done since `then`.
     pub(super) fn has_since(&self, then: SystemTime) -> bool {
         self.steps().any(|step| step.at >= then)

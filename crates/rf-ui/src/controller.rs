@@ -2747,6 +2747,8 @@ impl Shared {
     /// The windows' share of a start with the job engine `jobs`, which reaches files as `files`
     /// does, and `settings`, written back by `saver`.
     fn new(jobs: Jobs, files: Files, settings: Settings, saver: Saver) -> Shared {
+        let desk = Desk::new(files.readable());
+        sums::follow_swaps(&desk);
         Shared {
             jobs,
             job_kept: Rc::new(RefCell::new(WindowKept::job(&settings))),
@@ -2774,7 +2776,7 @@ impl Shared {
             save_timer: Rc::new(slint::Timer::default()),
             save_failure_told: Rc::new(Cell::new(false)),
             ejects: Ejects::default(),
-            desk: Desk::new(files.readable()),
+            desk,
             notifier: OsNotifier::system(None),
             tray: Rc::new(Tray::new(Box::new(SlintTray::new(|command| {
                 windows::with_active(|c| c.tray_chosen(command));
@@ -2871,7 +2873,7 @@ impl Controller {
         Controller {
             id,
             window: window.as_weak(),
-            loader: Loader::new(shared.files.all()),
+            loader: Loader::new(shared.files.all()).minding(shared.desk.clone()),
             jobs: shared.jobs,
             state: RefCell::new(None),
             early: RefCell::new(Vec::new()),

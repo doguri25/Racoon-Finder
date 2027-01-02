@@ -115,6 +115,8 @@ impl Errand {
                     tell(number, Answer::At(place));
                 }
                 let used = drive.then(|| used(vfs, &folder)).flatten();
+                // The sums are kept for the lists, as those of the disk that is there now.
+                desk.on_volume(&folder);
                 // Nothing else is counted there by itself meanwhile: it would only make both slower.
                 let held = desk.hold(&real(vfs, &folder));
                 let mut tell = |growing| tell(number, Answer::SoFar { growing, used });

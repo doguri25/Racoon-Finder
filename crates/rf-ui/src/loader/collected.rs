@@ -27,6 +27,7 @@ use rf_vfs::{CancelToken, Change, Vfs};
 
 use super::{LoadEvent, LoadRequest, Worker, emit, is_folder, why_missing};
 use crate::collections::{Items, Kept, row_name};
+use crate::counting::desk::Desk;
 use crate::pane::put_in_order;
 
 /// How long the list waits for its items before it shows those it knows.
@@ -337,6 +338,19 @@ fn teller(vfs: &Vfs, items: &Arc<[Kept]>) -> Teller {
     })
 }
 
+/// The same as `teller`, which tells of `items`, once what `sizes` knows of a folder among them is of the disk
+/// that is there now.
+fn minding(sizes: Desk, items: &Arc<[Kept]>, teller: Teller) -> Teller {
+    let items = Arc::clone(items);
+    Arc::new(move |at, is_away| {
+        let entry = teller(at, is_away);
+        if entry.kind == EntryKind::Dir && entry.missing.is_none() {
+            sizes.listed(&items[at].path);
+        }
+        entry
+    })
+}
+
 /// The look at every item of a collection, on threads of their own.
 struct Questions<'a> {
     vfs: &'a Vfs,
@@ -468,6 +482,10 @@ impl Worker {
         list: &mut dyn FnMut(Vec<Option<Entry>>),
         later: &dyn Fn(Vec<(usize, Entry)>),
     ) {
+        let teller = match &self.sizes {
+            Some(sizes) => minding(sizes.clone(), items, teller),
+            None => teller,
+        };
         let (tell, told) = mpsc::channel();
         let mut questions = Questions {
             vfs: &self.vfs,

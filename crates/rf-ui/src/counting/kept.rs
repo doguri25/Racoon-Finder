@@ -3,6 +3,10 @@
 //! for most, stay longest.
 //!
 //! What has changed since is marked, up to the top: the sum is still shown, and counted again in time.
+//!
+//! The folders are known by their paths, and another volume may have the place of one by now: the next stick has
+//! the letter of the one before. So it is kept which volume is where, and what was counted on the one before goes
+//! when another is found in its place ([`Kept::is_on`]).
 
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Bound;
@@ -11,6 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rf_core::VPath;
+use rf_platform::Mount;
 
 use super::Sum;
 use crate::path_key::path_key;
@@ -74,6 +79,30 @@ pub(super) struct Kept {
     walks: Vec<Noted>,
     /// What went, and may still be among `all`.
     gone: Vec<Gone>,
+    /// The volumes that the sums were counted on, by the keys of their top folders, with these.
+    volumes: BTreeMap<Arc<str>, (VPath, Volume)>,
+}
+
+/// What tells a volume from any other that may come to its place.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Volume {
+    id: String,
+    stands_for: Option<String>,
+}
+
+impl Volume {
+    pub(super) fn of(mount: &Mount) -> Volume {
+        Volume {
+            id: mount.id().to_owned(),
+            stands_for: mount.stands_for().map(str::to_owned),
+        }
+    }
+}
+
+/// Whether the folder `key` is `top`, or is somewhere in it.
+fn is_at(key: &str, top: &str) -> bool {
+    let below = key.strip_prefix(top);
+    below.is_some_and(|rest| rest.is_empty() || rest.starts_with(MAIN_SEPARATOR))
 }
 
 /// A folder that went with its disk. What was known of it holds no more from then on, and is taken out
@@ -88,9 +117,7 @@ struct Gone {
 
 impl Gone {
     fn has(&self, key: &str, one: &One) -> bool {
-        let below = key.strip_prefix(&*self.root);
-        let is_in = below.is_some_and(|rest| rest.is_empty() || rest.starts_with(MAIN_SEPARATOR));
-        is_in && one.number < self.before
+        is_at(key, &self.root) && one.number < self.before
     }
 }
 
@@ -144,6 +171,7 @@ impl Kept {
             next: 0,
             walks: Vec::new(),
             gone: Vec::new(),
+            volumes: BTreeMap::new(),
         }
     }
 
@@ -288,12 +316,67 @@ impl Kept {
         for walk in &mut self.walks {
             walk.gone.insert(Arc::clone(&key));
         }
+        self.volumes.retain(|top, _| !is_at(top, &key));
         self.gone.retain(|gone| gone.root != key);
         self.gone.push(Gone {
             root: key,
             before: self.next,
             up_to: None,
         });
+    }
+
+    /// Whether there is anything about the folder `key`, or about what is in it.
+    pub(super) fn knows(&self, key: &str) -> bool {
+        let top = format!("{key}{MAIN_SEPARATOR}");
+        let start = Bound::Included(top.as_str());
+        let mut behind = self.all.range::<str, _>((start, Bound::Unbounded));
+        self.all.contains_key(key) || behind.next().is_some_and(|(key, _)| key.starts_with(&top))
+    }
+
+    /// The top folders of the volumes that are mounted on folders in the folder `key`.
+    pub(super) fn mounted_in(&self, key: &str) -> Vec<VPath> {
+        let top = format!("{key}{MAIN_SEPARATOR}");
+        let start = Bound::Included(top.as_str());
+        let behind = self.volumes.range::<str, _>((start, Bound::Unbounded));
+        let below = behind.map_while(|(key, (root, _))| Some((key.strip_prefix(&top)?, root)));
+        let inside = below.filter(|(rest, _)| !rest.is_empty() && !rest.contains(MAIN_SEPARATOR));
+        inside.map(|(_, root)| root.clone()).collect()
+    }
+
+    /// The folder `folder` is on `volume`, which has its top folder at `top`. When something is known there that
+    /// was counted on another one, that goes: gives the top folder of what went.
+    pub(super) fn is_on(&mut self, folder: &VPath, top: &VPath, volume: Volume) -> Option<VPath> {
+        let (key, top_key) = (key_of(folder), key_of(top));
+        if !is_at(&key, &top_key) {
+            return None;
+        }
+        let mut went = None;
+        // The volumes that the folder was on, as far as they are known, the innermost first.
+        let holders = self.volumes.iter().rev();
+        let holders = holders.filter(|(root, _)| is_at(&key, root));
+        let holders: Vec<Arc<str>> = holders.map(|(root, _)| Arc::clone(root)).collect();
+        for root in holders {
+            let Some((before, known)) = self.volumes.get(&root) else {
+                continue;
+            };
+            if root.len() > top_key.len() {
+                // That one is not there any more. Its folder is, on the volume around it.
+                went = Some(before.clone());
+                self.leave(root);
+                continue;
+            }
+            if root == top_key && *known == volume {
+                return went;
+            }
+            // Another one is there, or one was mounted on a folder that was of the one around it.
+            if root == top_key || self.knows(&top_key) {
+                went = Some(top.clone());
+                self.leave(Arc::clone(&top_key));
+            }
+            break;
+        }
+        self.volumes.insert(top_key, (top.clone(), volume));
+        went
     }
 
     /// Takes some of what went out, and says whether there may be more of it. It looks at [`AT_ONCE`] at
@@ -423,6 +506,65 @@ mod tests {
         kept.leave(key(""));
         assert_eq!(known(&kept), []);
         assert!(!kept.forget() && kept.all.is_empty());
+    }
+
+    fn local(way: &str) -> VPath {
+        let top = std::env::temp_dir();
+        let path = way.split('/').fold(top, |path, name| path.join(name));
+        VPath::local(path).expect("a local path")
+    }
+
+    #[test]
+    fn what_was_counted_goes_with_the_volume_it_was_counted_on() {
+        let mut kept = with([]);
+        let add = |kept: &mut Kept, ways: &[&str]| {
+            let sums = ways.iter().map(|way| (key_of(&local(way)), Sum::NONE));
+            kept.insert(0, sums, None);
+        };
+        let knows = |kept: &Kept, way: &str| {
+            let found = kept.get(&key_of(&local(way)), Instant::now());
+            found.is_some()
+        };
+        let is_on = |kept: &mut Kept, folder: &str, top: &str, mount: Mount| {
+            kept.is_on(&local(folder), &local(top), Volume::of(&mount))
+        };
+        let volume = |id: &str| Mount::new("any", id);
+        assert_eq!(is_on(&mut kept, "a/b", "a", volume("one")), None);
+        add(&mut kept, &["a", "a/b", "a/m", "a/m/c", "a m"]);
+        assert_eq!(is_on(&mut kept, "a", "a", volume("one")), None);
+        assert!(knows(&kept, "a/b"));
+        // A share of the same volume of a server is another one.
+        let share = volume("one").standing_for("share");
+        assert_eq!(is_on(&mut kept, "a/b", "a", share), Some(local("a")));
+        assert!(!knows(&kept, "a") && !knows(&kept, "a/m/c") && knows(&kept, "a m"));
+
+        // One is mounted on a folder of it: what was known there is of the one around it.
+        add(&mut kept, &["a/b", "a/m", "a/m/c"]);
+        let found = is_on(&mut kept, "a/m/c", "a/m", volume("two"));
+        assert_eq!(found, Some(local("a/m")));
+        assert!(!knows(&kept, "a/m") && !knows(&kept, "a/m/c") && knows(&kept, "a/b"));
+        // Of one on a folder that nothing is known of, nobody has to hear.
+        assert_eq!(is_on(&mut kept, "a/n", "a/n", volume("three")), None);
+        assert_eq!(
+            kept.mounted_in(&key_of(&local("a"))),
+            ["a/m", "a/n"].map(local)
+        );
+        add(&mut kept, &["a/m", "a/m/c"]);
+        assert_eq!(is_on(&mut kept, "a/m", "a/m", volume("two")), None);
+        let around = volume("one").standing_for("share");
+        assert_eq!(is_on(&mut kept, "a/b", "a", around.clone()), None);
+        assert!(knows(&kept, "a/m/c"));
+        // It went, and the folder is there still.
+        assert_eq!(is_on(&mut kept, "a/m", "a", around), Some(local("a/m")));
+        assert!(!knows(&kept, "a/m/c") && knows(&kept, "a/b"));
+        assert_eq!(kept.mounted_in(&key_of(&local("a"))), [local("a/n")]);
+
+        // With the outer one goes what is mounted in it, and nothing is kept of those that left.
+        kept.leave(key_of(&local("a")));
+        assert!(kept.volumes.is_empty());
+        // What the system says of another folder is of no use.
+        assert_eq!(is_on(&mut kept, "a/b", "c", volume("one")), None);
+        assert!(kept.volumes.is_empty());
     }
 
     #[test]

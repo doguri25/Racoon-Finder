@@ -16,6 +16,9 @@
 //! to do and end when there is not. There are two at most that count, each on a disk of its own, and no
 //! disk ever has more than one, so that one that does not answer costs one thread. [`Desk::leave`] ends
 //! what is read on a disk that is to be taken out.
+//!
+//! What is known is of the volume it was counted on. Another one may be at the same path by now, and nobody may
+//! have seen that either went: whoever reads there asks which one it is ([`Desk::on_volume`]).
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -23,7 +26,7 @@ use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,7 +34,7 @@ use rf_core::VPath;
 use rf_platform::{Mounts, asked_about, disk_of, is_local};
 use rf_vfs::Vfs;
 
-use super::kept::{AT_ONCE, Kept, Known, Worth, key_of};
+use super::kept::{AT_ONCE, Kept, Known, Volume, Worth, key_of};
 use super::place::{MOST_LINKS, Met, Place, Seen, Way, first_link, renamed};
 use super::work::{End, Folder, Job, Next, Read, Sorted, Teller, Telling, Visit, Work};
 use super::{How, Look, Step, Sum, count};
@@ -169,7 +172,12 @@ struct Shared {
     kept: Mutex<Kept>,
     /// Wakes the thread that waits for something to be due.
     wake: Condvar,
+    /// Who hears of a volume that is another one ([`Desk::when_swapped`]).
+    swapped: OnceLock<TellRoot>,
 }
+
+/// Is told the top folder of a volume.
+type TellRoot = Box<dyn Fn(VPath) + Send + Sync>;
 
 /// Folders that are being counted for somebody. Dropped, it stops, and nothing more is told.
 pub struct Turn {
@@ -216,6 +224,7 @@ impl Desk {
             work: Mutex::default(),
             kept: Mutex::new(Kept::new(pace.most, pace.old, pace.again)),
             wake: Condvar::new(),
+            swapped: OnceLock::new(),
         }))
     }
 
@@ -320,6 +329,36 @@ impl Desk {
         free
     }
 
+    /// From now on `tell` is told the top folder of each volume that is found to be another one than what was
+    /// known there was counted on. It is forgotten by then. The first who wants to hear of it is the only one; the
+    /// thread that found it out calls.
+    pub fn when_swapped(&self, tell: impl Fn(VPath) + Send + Sync + 'static) {
+        let _ = self.0.swapped.set(Box::new(tell));
+    }
+
+    /// Asks the system which volume `folder` is on now: what was counted there on another one is forgotten. For
+    /// whoever counts there, before that begins. It blocks: call it on a worker thread.
+    pub fn on_volume(&self, folder: &VPath) {
+        self.0.on_volume(folder);
+    }
+
+    /// The same for a folder that was just listed, or looked at for a list, before what is known shows with that.
+    /// The system is asked only when something is known there.
+    pub fn listed(&self, folder: &VPath) {
+        let knows = self.0.kept().knows(&key_of(folder));
+        if knows {
+            self.0.on_volume(folder);
+        }
+    }
+
+    /// The same for the volumes that are mounted on folders in `folder`. One of them may take long to answer.
+    pub fn listed_mounts(&self, folder: &VPath) {
+        let mounted = self.0.kept().mounted_in(&key_of(folder));
+        for top in mounted {
+            self.0.on_volume(&top);
+        }
+    }
+
     /// While it is held, nothing is counted by itself on the disk of `root`: another counts there.
     pub fn hold(&self, root: &VPath) -> Held {
         let mut work = self.0.work();
@@ -335,6 +374,12 @@ impl Desk {
 
 #[cfg(test)]
 impl Desk {
+    /// What is counted at `top` from now on is taken to be of the volume `id`, which is mounted there.
+    pub(crate) fn was_on(&self, top: &VPath, id: &str) {
+        let mount = rf_platform::Mount::new(top.as_local().expect("a local path"), id);
+        let _ = self.0.kept().is_on(top, top, Volume::of(&mount));
+    }
+
     /// How many sums take room, those that are no longer good for anything too.
     pub(super) fn kept(&self) -> usize {
         self.0.kept().len()
@@ -439,7 +484,7 @@ impl Shared {
         }
     }
 
-    fn run(&self, job: Job) {
+    fn run(self: &Arc<Self>, job: Job) {
         match job {
             Job::Forget => while self.kept().forget() {},
             Job::Place { single, folder } => {
@@ -584,8 +629,31 @@ impl Shared {
         }
     }
 
+    /// See [`Desk::on_volume`].
+    fn on_volume(self: &Arc<Self>, folder: &VPath) {
+        let provider = self.vfs.provider(folder).ok();
+        let mount = provider.and_then(|provider| provider.mount(folder));
+        // One that does not say which it is cannot be told from the one before.
+        let Some(mount) = mount else {
+            return;
+        };
+        let Ok(top) = VPath::local(mount.root()) else {
+            return;
+        };
+        let went = self.kept().is_on(folder, &top, Volume::of(&mount));
+        let Some(root) = went else {
+            return;
+        };
+        let mut work = self.work();
+        work.forget();
+        self.see_to_it(work);
+        if let Some(tell) = self.swapped.get() {
+            tell(root);
+        }
+    }
+
     /// Asks about the disk of the folder.
-    fn ask_about(&self, read: &mut Read) -> End {
+    fn ask_about(self: &Arc<Self>, read: &mut Read) -> End {
         if let Some(end) = self.follow(read) {
             return end;
         }
@@ -598,6 +666,7 @@ impl Shared {
             // What it leads to is not in it, and may be on a disk that does not answer.
             return End::Counted(Sum::UNREAD);
         }
+        self.on_volume(&read.folder);
         End::Seen(read.spot.way.clone(), self.disks.look(&real))
     }
 

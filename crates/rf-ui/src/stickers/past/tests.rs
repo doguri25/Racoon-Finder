@@ -1,8 +1,10 @@
+use rf_core::FileId;
 use rf_jobs::{JobId, JobReport, JobSpec, MovedItem, UndoRecord};
 
 use super::super::disks::DiskSeen;
+use super::super::meet::Met;
 use super::super::tests::{add, at, give, items, label_at};
-use super::super::{Label, LabelChange};
+use super::super::{Label, LabelChange, Proof};
 use super::*;
 
 /// The engine's history after so many jobs, all of which can be undone.
@@ -268,6 +270,82 @@ fn nothing_is_undone_on_another_stick() {
     same.disk_seen(&stick("one"));
     assert_eq!(undo(&mut same).expect("a step").paths, [at("usb/x")]);
     assert_eq!(label_at(&same, "usb/x"), Some(Label::Red));
+}
+
+/// The stick `id` is at `root`, where it was seen before at the roots `left`.
+fn stick(id: &str, root: &str, left: &[&str]) -> DiskSeen {
+    DiskSeen {
+        left: left.iter().map(|root| at(root)).collect(),
+        ..DiskSeen::new(Some(id.to_owned()), at(root), true)
+    }
+}
+
+/// A worker has looked at the item at `path`: it is on the disk that it was given its label on.
+fn looked(all: &mut Stickers, path: &str) {
+    let proof = Proof {
+        file: Some(FileId(7)),
+        made: None,
+    };
+    all.meet_them(vec![Met::Renewed {
+        path: at(path),
+        proof,
+        as_of: None,
+    }]);
+}
+
+/// It was pulled out without a word, and put in again.
+#[test]
+fn a_step_comes_along_with_a_stick_that_has_another_letter() {
+    let mut all = Stickers::default();
+    all.disk_seen(&stick("one", "e", &[]));
+    labels(&mut all, "e/doc", &["a", "b"], Label::Red);
+    let off = Change {
+        label: LabelChange::TakeOff,
+        ..Change::default()
+    };
+    let order = after_jobs(0);
+    all.change_in_step(&items("e/doc", &["a"]), &off, Said::Label, order, None);
+    all.disk_seen(&stick("one", "f", &["e"]));
+
+    assert_eq!(undo(&mut all).expect("a step").paths, [at("f/doc/a")]);
+    assert_eq!(label_at(&all, "f/doc/a"), Some(Label::Red));
+    assert_eq!(label_at(&all, "e/doc/a"), None, "nothing is there");
+    let both = ["a", "b"];
+    let turned = undo(&mut all).expect("a step").paths;
+    assert_eq!(turned, both.map(|name| at(&format!("f/doc/{name}"))));
+
+    // It goes back, this time after it was ejected: with what was undone there too.
+    all.disk_gone(&at("f"));
+    all.disk_seen(&stick("one", "e", &["f"]));
+    let turned = redo(&mut all).expect("a step").paths;
+    assert_eq!(turned, both.map(|name| at(&format!("e/doc/{name}"))));
+    assert_eq!(redo(&mut all).expect("a step").paths, [at("e/doc/a")]);
+    assert_eq!(label_at(&all, "e/doc/a"), None);
+    assert_eq!(label_at(&all, "e/doc/b"), Some(Label::Red));
+}
+
+#[test]
+fn what_was_done_on_another_stick_does_not_come_along() {
+    let mut all = Stickers::default();
+    all.disk_seen(&stick("one", "e", &[]));
+    labels(&mut all, "e", &["x"], Label::Red);
+    looked(&mut all, "e/x");
+    // Another was at the old letter in between, and still is; and a card is in the slot of the first.
+    all.disk_seen(&stick("two", "e", &[]));
+    labels(&mut all, "e", &["y"], Label::Blue);
+    looked(&mut all, "e/y");
+    all.disk_seen(&stick("one", "f", &["e"]));
+    all.disk_seen(&stick("card", "f/slot", &[]));
+    labels(&mut all, "f/slot", &["z"], Label::Green);
+    looked(&mut all, "f/slot/z");
+    all.disk_seen(&stick("one", "g", &["f"]));
+
+    let turned = undo(&mut all).expect("a step").paths;
+    assert!(!turned.contains(&at("g/slot/z")));
+    assert_eq!(label_at(&all, "g/slot/z"), None);
+    assert_eq!(undo(&mut all).expect("a step").paths, [at("e/y")]);
+    assert_eq!(undo(&mut all).expect("a step").paths, [at("g/x")]);
+    assert_eq!(label_at(&all, "g/x"), None);
 }
 
 #[test]

@@ -16,10 +16,11 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rf_core::{Entry, EntryKind, VPath};
-use rf_vfs::{Change, SortKey, SortSpec};
+use rf_core::{Entry, EntryKind, Os, VPath};
+use rf_vfs::{Change, NameFolding, SortKey, SortSpec, is_within};
 
 use crate::counting::Sum;
 use crate::counting::desk::{Counted, Desk, Why};
@@ -204,6 +205,15 @@ impl Live {
         }
     }
 
+    /// Those that were not counted are asked for the next time, whatever was told of them.
+    fn ask_again(&mut self) {
+        self.break_off(|turn| turn.why == Why::Shown);
+        for folder in self.of.values_mut() {
+            folder.good &= folder.sum.is_some();
+        }
+        self.wanted = Wanted::All;
+    }
+
     /// `name` is to be counted again: it is new, or has changed.
     fn again(&mut self, name: &OsStr) {
         if let Some(folder) = self.of.get_mut(name).filter(|folder| folder.good) {
@@ -220,6 +230,24 @@ impl Live {
         {
             names.insert(name.to_owned());
         }
+    }
+
+    /// What is known of `name` is of another folder, on a disk that was there before.
+    fn forget(&mut self, name: OsString) {
+        if !self.of.contains_key(&name) {
+            return;
+        }
+        self.again(&name);
+        let mut weighed = false;
+        self.show(name, |folder| {
+            weighed = folder.weight.is_some();
+            *folder = Folder {
+                counts: folder.counts,
+                ..Folder::default()
+            };
+        });
+        self.placed = false;
+        self.weighed += u64::from(weighed);
     }
 
     /// Whether `name` is asked for once more after `turn`, because it has changed since.
@@ -256,6 +284,7 @@ impl Live {
     /// The folder `name` of `turn` was told of: it holds `sum`, or is not counted.
     fn told(&mut self, turn: u64, name: OsString, sum: Option<Sum>) {
         let good = !self.is_asked_again(&name, turn);
+        let all_again = matches!(self.wanted, Wanted::All);
         let Some(going) = self.turn(turn) else {
             return;
         };
@@ -266,8 +295,9 @@ impl Live {
         }
         let counts = self.turns.iter().any(|turn| turn.now.contains(&name));
         self.show(name, |folder| {
-            // What it was before is no more than that when it is not counted again.
-            folder.good = good && (sum.is_some() || folder.sum.is_none());
+            // What it was before is no more than that when it is not counted again. And those that were not
+            // counted may be by now, when all are to be asked for.
+            folder.good = good && (sum.is_some() || folder.sum.is_none() && !all_again);
             folder.sum = sum.or(folder.sum);
             folder.counts = counts;
         });
@@ -496,15 +526,16 @@ impl Sums {
         live.is_over();
     }
 
+    /// Folders that were not counted may be now: they are asked for once more. A list that was stopped stays so.
+    pub fn ask_again(&self) {
+        self.live().ask_again();
+    }
+
     /// The user says anew what is counted without being asked to: that goes for folders that were not counted
     /// until now, and for a list that was stopped.
     pub fn start_over(&self) {
         let mut live = self.live();
-        live.break_off(|turn| turn.why == Why::Shown);
-        for folder in live.of.values_mut() {
-            folder.good &= folder.sum.is_some();
-        }
-        live.wanted = Wanted::All;
+        live.ask_again();
         live.halt = None;
     }
 
@@ -896,6 +927,33 @@ impl Tab {
         }
     }
 
+    /// The volume at `root` is another one than that on which the folders there were counted: nothing is known of
+    /// them, and they have neither a place nor a bar by a size before they are counted.
+    pub fn swapped(&self, root: &VPath) {
+        if self.deep.is_some() || self.disk_folder().is_none() {
+            return;
+        }
+        let folding = NameFolding::of(Os::CURRENT);
+        let sums = &self.aside.sums;
+        let all = || -> Vec<OsString> { sums.live().of.keys().cloned().collect() };
+        let names: Vec<OsString> = if self.is_gathered() {
+            let is_there = |name: &OsString| {
+                let path = crate::collections::row_path(name);
+                path.is_some_and(|path| is_within(&path, root, folding))
+            };
+            all().into_iter().filter(is_there).collect()
+        } else if is_within(&self.location, root, folding) {
+            all()
+        } else {
+            // It may be mounted on a folder of the list.
+            self.name_of(root).into_iter().collect()
+        };
+        let mut live = sums.live();
+        for name in names {
+            live.forget(name);
+        }
+    }
+
     /// Each of the items `changed` is another one than it was, and so may be all that is in it: the folders of
     /// the rows that are somewhere in one of them are to be counted again. Those that are the items, or that
     /// these are in, are for [`Tab::changed_below`].
@@ -915,9 +973,15 @@ impl Tab {
         }
         let sums = &self.aside.sums;
         let names: Vec<OsString> = sums.live().of.keys().cloned().collect();
-        let within = names
-            .iter()
-            .filter(|name| crate::collections::row_path(name).is_some_and(is_within));
+        // Many are in the same folders.
+        let mut known: HashMap<&OsStr, bool> = HashMap::new();
+        let within = names.iter().filter(|&name| {
+            let folder = Path::new(name).parent().map(Path::as_os_str);
+            folder.is_some_and(|folder| {
+                let is = known.entry(folder);
+                *is.or_insert_with(|| crate::collections::row_path(folder).is_some_and(is_within))
+            })
+        });
         let within: Vec<&OsString> = within.collect();
         let mut live = sums.live();
         for name in within {
@@ -1296,6 +1360,48 @@ mod tests {
     }
 
     #[test]
+    fn what_was_left_out_is_asked_for_again_once_it_can_be_counted() {
+        let mut tab = tab(["a", "b", "c"].map(folder).to_vec());
+        let desk = nothing_known();
+        let (turn, _) = ask(&tab, &desk);
+        // Their disk is to go: what was being read there, and what waited, is left.
+        let left_out = |name: &str| Counted::NotCounted(place(name));
+        let told = vec![
+            done("c", 3),
+            Counted::Began(place("a")),
+            left_out("a"),
+            left_out("b"),
+            Counted::Ended,
+        ];
+        assert!(tab.counted(turn, told));
+        assert!(tab.to_count(0, 9).is_none());
+        // It stays.
+        tab.sums().ask_again();
+        let (_, left) = ask(&tab, &desk);
+        assert_eq!(left, ["a", "b"].map(place));
+
+        // What the user asked for is left too, and the list hears of that only after the disk stays.
+        let asked = tab.to_count_for_user(0, 9, false).expect("some to count");
+        let left = asked.look_up(&desk);
+        assert!(asked.begin(left.len()));
+        tab.sums().ask_again();
+        let told = vec![left_out("a"), left_out("b"), left_out("c"), Counted::Ended];
+        assert!(tab.counted(asked.turn(), told));
+        assert_eq!(cell(&tab, "c"), Some(known(3, true)));
+        let (turn, left) = ask(&tab, &desk);
+        assert_eq!(left, ["a", "b", "c"].map(place));
+        // Those that are left once more are not asked for without end.
+        let told = vec![left_out("a"), left_out("b"), left_out("c"), Counted::Ended];
+        assert!(tab.counted(turn, told));
+        assert!(tab.to_count(0, 9).is_none());
+
+        // The user stopped it: that stays so.
+        tab.sums().stop();
+        tab.sums().ask_again();
+        assert!(tab.to_count(0, 9).is_none());
+    }
+
+    #[test]
     fn a_change_elsewhere_makes_the_folder_stale() {
         let mut tab = tab(["a", "b", "c", "d"].map(folder).to_vec());
         let desk = nothing_known();
@@ -1372,7 +1478,7 @@ mod tests {
     fn a_folder_of_an_absent_disk_is_not_counted() {
         let [_, label, _] = gathered_lists();
         let (mut tab, request) = Tab::new(label, SortSpec::default(), VisibilityFilter::default());
-        let away = crate::gathered::away_name("stick", std::path::Path::new("/top/away"));
+        let away = crate::gathered::away_name("stick", Path::new("/top/away"));
         let here = crate::collections::row_name(&place("x"));
         let rows = [away.clone(), here].map(|name| Entry::new(name, EntryKind::Dir));
         lists(&request, &mut tab, rows.to_vec());
@@ -1418,6 +1524,64 @@ mod tests {
             assert!(tab.counted(turn, told.chain([Counted::Ended]).collect()));
             within(&tab, place("y"));
             assert_eq!(ask(&tab, &desk).1, [left[1].clone()]);
+        }
+    }
+
+    /// The next disk has the letter of the one before, and maybe folders of the same names.
+    #[test]
+    fn nothing_is_left_of_what_was_counted_on_the_disk_before() {
+        let mut tab = tab(["a", "b"].map(folder).to_vec());
+        tab.set_view(FolderView::sorted(by_size(SortOrder::Ascending)));
+        settle(&mut tab);
+        let desk = nothing_known();
+        let (turn, _) = ask(&tab, &desk);
+        assert!(tab.counted(turn, vec![done("a", 1), done("b", 2), Counted::Ended]));
+        settle(&mut tab);
+        assert_eq!(names(&tab), ["a", "b"]);
+
+        tab.swapped(&at("other"));
+        assert!(tab.to_count(0, 9).is_none());
+        // One that is mounted on a folder of the list.
+        let weighed = tab.sums().weighed();
+        tab.swapped(&place("b"));
+        assert_eq!(cell(&tab, "a"), Some(known(1, false)));
+        assert_eq!(cell(&tab, "b"), None);
+        assert_ne!(tab.sums().weighed(), weighed, "its bar goes");
+        let (turn, left) = ask(&tab, &desk);
+        assert_eq!(left, [place("b")]);
+        assert!(tab.counted(turn, vec![done("b", 3), Counted::Ended]));
+
+        // The one the list is on.
+        let times = tab.sums().times();
+        tab.swapped(&at("top"));
+        for name in ["a", "b"] {
+            assert_eq!(cell(&tab, name), None, "{name}");
+            assert_eq!(tab.sums().placed(&folder(name)), None, "{name}");
+            assert!(tab.sums().is_newer(&folder(name), times), "{name}");
+        }
+        let (turn, left) = ask(&tab, &desk);
+        assert_eq!(left, ["a", "b"].map(place));
+        // They have their places by what this disk has.
+        assert!(tab.counted(turn, vec![done("a", 9), done("b", 2), Counted::Ended]));
+        settle(&mut tab);
+        assert_eq!(names(&tab), ["b", "a"]);
+
+        for gathered in gathered_lists() {
+            let (mut tab, request) =
+                Tab::new(gathered, SortSpec::default(), VisibilityFilter::default());
+            let (here, there) = (place("x"), place("y").join("in").expect("a name"));
+            let rows = [&here, &there].map(crate::collections::row_name);
+            let rows = rows.map(|name| Entry::new(name, EntryKind::Dir));
+            lists(&request, &mut tab, rows.to_vec());
+            let (turn, left) = ask(&tab, &desk);
+            let told = left
+                .iter()
+                .map(|one| Counted::Done(one.clone(), sum(1, 1, 0)));
+            assert!(tab.counted(turn, told.chain([Counted::Ended]).collect()));
+            tab.swapped(&place("y"));
+            let cells = rows.each_ref().map(|row| tab.sums().of(row));
+            assert_eq!(cells, [Some(known(1, false)), None]);
+            assert_eq!(ask(&tab, &desk).1, [there]);
         }
     }
 

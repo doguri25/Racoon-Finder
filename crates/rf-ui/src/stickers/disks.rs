@@ -200,8 +200,11 @@ impl Stickers {
         });
         let mut moved = false;
         for other in old {
+            self.past.come_along(&self.disks, other, &seen.root);
             let old = &mut self.disks[other];
-            old.here = false;
+            if std::mem::take(&mut old.here) {
+                self.past.went(&old.root_key, old.id.as_deref());
+            }
             moved |= !old.is_empty();
             let folders = std::mem::take(&mut old.folders);
             let mut trashed = std::mem::take(&mut old.trashed);
@@ -258,7 +261,7 @@ impl Stickers {
     /// at yet, was on a disk that has gone: which one it was nobody can tell any more. It is kept apart, so
     /// that no other disk gets it. Whether any is on another disk now.
     fn lose_given(&mut self, root: &Path, key: &str) -> bool {
-        let (lost, unasked): (BTreeSet<Box<str>>, _) = std::mem::take(&mut self.unasked)
+        let (lost, unasked): (BTreeSet<Arc<str>>, _) = std::mem::take(&mut self.unasked)
             .into_iter()
             .partition(|folder| below_root(folder, key).is_some());
         self.unasked = unasked;
