@@ -2925,14 +2925,10 @@ impl Controller {
             ai_window: ai::AiWindow::new(id),
             shown_drag: Cell::new(0),
             shown_links: Cell::new(LinkFacts::default()),
-            spring: Spring::new(move |spot| {
-                with(id, |c| c.spring_due(spot));
-            }),
+            spring: spring_for(id),
             dropped_files: RefCell::new(Vec::new()),
             pointer: Cell::new(None),
-            drop_target: DropTarget::new(move |owner| {
-                dnd::register_drop_target(owner, Rc::new(WindowDrops(id)))
-            }),
+            drop_target: drop_target_for(id),
             outside_hint: RefCell::new(DropHint::default()),
             moved_over_tree: Cell::new(false),
             press: pointer::PressWork::new(),
@@ -6359,6 +6355,21 @@ impl Controller {
         window.set_name_view(ui_bridge::name_view(dialog, self.name_serial.get()));
     }
 
+    /// Sets the view of the destination picker, and says whether there is one.
+    fn show_picker(&self, window: &MainWindow, state: &AppState) -> bool {
+        let Some(picker) = state.shown_picker() else {
+            return false;
+        };
+        let found = state.pick_found();
+        window.set_pick_view(self.pick.view(
+            picker,
+            state.pick_tree(),
+            found.as_deref(),
+            &state.pick_places(),
+        ));
+        true
+    }
+
     /// Shows the dialog of the state, setting its view before its kind (the dialog reads the
     /// view when it opens), and only when it changed. The destination picker's view is set at
     /// every redraw while it is on screen, under another dialog too: its tree and what a
@@ -6372,19 +6383,10 @@ impl Controller {
         // Its view changes without a change of the dialog, and is set before it shows.
         self.show_properties(window, state);
         self.show_ai(window, state);
-        let picker = state.shown_picker();
-        if let Some(picker) = picker {
-            let found = state.pick_found();
-            window.set_pick_view(self.pick.view(
-                picker,
-                state.pick_tree(),
-                found.as_deref(),
-                &state.pick_places(),
-            ));
-        }
+        let has_picker = self.show_picker(window, state);
         // The picker goes under the other dialog before that one shows, and comes on top
         // after it is the dialog again, so that it stays one picker all along.
-        let behind = picker.is_some() && kind != DialogKind::Pick;
+        let behind = has_picker && kind != DialogKind::Pick;
         if behind {
             window.set_pick_behind(true);
         }
@@ -6542,6 +6544,18 @@ fn sorter_for(id: WindowId) -> Sorter {
             });
         });
     })
+}
+
+/// What opens the folder under a drag that rests over it, for the window `id`.
+fn spring_for(id: WindowId) -> Spring {
+    Spring::new(move |spot| {
+        with(id, |c| c.spring_due(spot));
+    })
+}
+
+/// What takes the files that other apps drop on the window `id`.
+fn drop_target_for(id: WindowId) -> DropTarget<DropRegistration> {
+    DropTarget::new(move |owner| dnd::register_drop_target(owner, Rc::new(WindowDrops(id))))
 }
 
 /// The worker that reads and writes the clipboard for the window `id`.
