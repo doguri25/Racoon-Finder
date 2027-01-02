@@ -38,8 +38,13 @@ Darwin)
             'create partition primary' 'format fs=ntfs quick label=USB-test' 'assign letter=T' \
             'detach vdisk'
     }
-    comes() { does "select vdisk file=\"$file\"" 'attach vdisk'; }
-    goes() { does "select vdisk file=\"$file\"" 'detach vdisk'; }
+    # diskpart calls a disk that it has just attached detached already, so Windows itself is asked from here on.
+    image() {
+        powershell.exe -NoProfile -NonInteractive -Command \
+            "\$ErrorActionPreference = 'Stop'; $1 -ImagePath '$file' | Out-Null"
+    }
+    comes() { image Mount-DiskImage; }
+    goes() { image Dismount-DiskImage; }
     unmake() { :; }
     ;;
 esac
