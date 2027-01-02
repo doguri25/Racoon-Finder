@@ -11,6 +11,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# For trying what asks a service of AI by hand (see the feature of rf-ui).
+trial = ["rf-ui/trial"]
+
 [dependencies]
 rf-convert = { version = "0.14.1", path = "../../crates/rf-convert" }
 rf-core = { version = "0.14.1", path = "../../crates/rf-core" }

@@ -8,7 +8,7 @@
 //! system's own file manager (탐색기로 열기, WINX-08), and 설정 (what a drop does, the thumbnails, the checkboxes,
 //! the long press, the undo of a dragged move, whether a copy or a move asks about each item
 //! that fails, what they check and which run at the same time, where the destination picker starts,
-//! where a folder from outside opens, how archives open and what shows of them, on
+//! where a folder from outside opens, how archives open and what shows of them, the settings of AI, on
 //! Windows the File Explorer replacement, the start at sign-in and the menu of a right click, the
 //! check for a newer version, and the way out of the app where the system offers one).
 //!
@@ -797,7 +797,7 @@ impl Maker<'_> {
 
     /// 설정: what a drop does, the long press and its time, the thumbnails, the system's icons,
     /// the checkboxes, the mark of split names, the failed items, the picker's start, where a folder another program asks the app to open goes
-    /// (each group of choices in one row, with the choices beside it), Windows' own menu first,
+    /// (each group of choices in one row, with the choices beside it), the window of AI, Windows' own menu first,
     /// and the way out of the app.
     fn settings(&self) -> Vec<MenuItem> {
         let f = self.f;
@@ -828,6 +828,8 @@ impl Maker<'_> {
             ),
             MenuItem::submenu((self.word)("view-archives"), self.archives()),
             MenuItem::submenu((self.word)("view-photos"), self.photos()),
+            // The keys go to its window, not back to the panes.
+            MenuItem::item("command:ai-settings", (self.word)("view-ai")),
             MenuItem::submenu((self.word)("view-format"), self.format()),
         ];
         // Whatever the setting says: what is in place may be more than it knows.

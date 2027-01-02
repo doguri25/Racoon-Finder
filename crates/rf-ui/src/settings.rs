@@ -28,7 +28,8 @@
 //! what Win+E opens (`win_e_opens`, WINX-07), whether the app starts at sign-in and waits in the
 //! tray (`resident`, WINX-04), whether it is the file viewer of macOS (`file_viewer`, MACX-01), and whether it looks for a newer version by itself
 //! (`check_updates`), whether the folders of a list are counted for the column of the sizes and whether
-//! bars show there (`[sizes]`, META-06); the language the app speaks (`language`, I18N-01), which takes effect at
+//! bars show there (`[sizes]`, META-06); whether the services of AI are used, which one, and the folders
+//! whose files never go to one (`[ai]`, AI-01, [`AiSettings`]: a key is never in this file); the language the app speaks (`language`, I18N-01), which takes effect at
 //! the next start; and the sidebar's favorites the user
 //! keeps (`[[favorites]]`, NAV-05: none until the user first edits the list, then the whole list),
 //! the last ten folders visited (`recent_folders`) and whether their group is folded
@@ -70,6 +71,8 @@
 //!
 //! Folders are stored as `VPath::to_uri`, which reads back losslessly with `VPath::parse`.
 
+mod ai;
+
 use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -89,6 +92,8 @@ use crate::state::{
     Column, DEFAULT_THUMB_SIZE, FolderView, Layout, SavedPlace, ShownColumn, StoredView, TreeMode,
     UnknownParts, ViewMode, ViewStore,
 };
+
+pub use ai::{AiSettings, NeverList};
 
 /// The name of the settings file in the config folder.
 pub const FILE_NAME: &str = "settings.toml";
@@ -1151,6 +1156,14 @@ pub struct Settings {
     /// they are.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub sizes: SizeSettings,
+    /// What the person chose about the services of AI (AI-01). A file without the table (0.14.1 and
+    /// before) has them off. Each value is read for itself ([`AiSettings`]); not written while nothing
+    /// was chosen.
+    #[serde(
+        skip_serializing_if = "AiSettings::is_empty",
+        deserialize_with = "or_default"
+    )]
+    pub ai: AiSettings,
     /// The window of [`Settings::windows`] that was active last (LAY-07), by its place in the
     /// list: the one that shows in front at the next start, which a folder the app is asked to
     /// open shows in. Not written while it is the first.
@@ -1394,6 +1407,7 @@ impl Default for Settings {
             language: LanguageChoice::default(),
             format: FormatSettings::default(),
             sizes: SizeSettings::default(),
+            ai: AiSettings::default(),
             active_window: 0,
             job_window: None,
             photo_window: None,
@@ -2495,6 +2509,7 @@ impl Settings {
             language: self.language,
             format: self.format,
             sizes: self.sizes.clone(),
+            ai: self.ai.clone(),
             active_window: self.active_window,
             job_window: self.job_window,
             photo_window: self.photo_window,
@@ -2778,6 +2793,7 @@ mod tests {
                 slideshow: 10,
             },
             win_e_opens: WinEOpens::ThisPc,
+            ai: ai::tests::full(dir),
             ..Settings::default()
         };
         first_mut(&mut settings).set_session(&Session {

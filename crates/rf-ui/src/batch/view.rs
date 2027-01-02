@@ -7,10 +7,12 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use rf_core::Os;
 use rf_rename::{Outcome, changed};
 use slint::{Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 
 use super::{Batch, Chosen, Draft, Field, FieldKind, Preview, own_name};
+use crate::keys::{BatchKey, batch_shortcut};
 use crate::{BatchField, BatchFieldKind, BatchRow, BatchRowKind, BatchRule, BatchView, words};
 
 /// The models that the window shows through, which stay from one view of it to the next.
@@ -53,8 +55,11 @@ impl BatchModels {
                 wrong: draft.rule.on && (draft.odd().is_some() || wrong(at)),
             });
         sync(&self.rules, rules.collect());
-        let of = batch.draft().map(Draft::fields).unwrap_or_default();
-        let fields: Vec<BatchField> = batch.draft().map_or_else(Vec::new, |draft| {
+        let given = batch.given().is_some();
+        // While the rules rest none of their fields shows.
+        let draft = batch.draft().filter(|_| !given);
+        let of = draft.map(Draft::fields).unwrap_or_default();
+        let fields: Vec<BatchField> = draft.map_or_else(Vec::new, |draft| {
             of.iter().map(|field| field_view(draft, *field)).collect()
         });
         // Other fields, or texts that were not typed: they are made anew, and take their texts.
@@ -77,20 +82,34 @@ impl BatchModels {
             items: words::batch_items(batch.chosen.rows.len()).into(),
             rules: ModelRc::from(self.rules.clone()),
             at: number(batch.at),
-            can_add: batch.drafts.len() < rf_rename::MAX_RULES,
+            can_add: !given && batch.drafts.len() < rf_rename::MAX_RULES,
             serial: batch.serial,
             fields: ModelRc::from(self.fields.clone()),
             keyed,
             cursor,
             rows: ModelRc::from(self.rows.clone()),
             row: number(batch.row),
-            warns: troubles || (problem.is_some() && !batch.drafts.is_empty()),
+            warns: troubles || (problem.is_some() && (given || !batch.drafts.is_empty())),
             has_trouble: troubles,
             says: problem
                 .or_else(|| counts.map(|counts| words::batch_summary(&counts)))
                 .unwrap_or_default()
                 .into(),
             ok_enabled: batch.takes_apply(),
+            given,
+            note: if given {
+                words::batch_given(&batch_shortcut(BatchKey::Edit, Os::CURRENT)).into()
+            } else {
+                SharedString::new()
+            },
+            editing: batch.editing.as_ref().map_or(-1, |field| number(field.row)),
+            opened: batch.opened,
+            edit_text: batch
+                .editing
+                .as_ref()
+                .map_or("", |field| &field.text)
+                .into(),
+            edit_end: batch.editing.as_ref().map_or(0, |field| number(field.end)),
         }
     }
 }
@@ -163,7 +182,15 @@ impl NameRows {
         }
         *self.chosen.borrow_mut() = Some(Arc::clone(chosen));
         *self.preview.borrow_mut() = preview.cloned();
-        self.notify.reset();
+        if !items {
+            self.notify.reset();
+            return;
+        }
+        // The rows in sight stay and take what is new: an answer between the two clicks of a double
+        // click would else put another row below the second. The others are not looked at.
+        for at in 0..chosen.rows.len() {
+            self.notify.row_changed(at);
+        }
     }
 }
 

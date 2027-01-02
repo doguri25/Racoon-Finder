@@ -11,6 +11,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# For trying the app by hand: what it asks of a service of AI goes to a server on this computer
+# (scripts/ai-trial-server.py), and its keys stay in memory. A release build refuses it.
+trial = ["rf-ai/trial"]
+
 [dependencies]
 # `pure`: no C or assembly, so that the cross-target clippy of the development container
 # builds (its Windows check has no `ml64.exe` for blake3's assembly, and its aarch64 macOS check
@@ -30,6 +35,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 jiff = "0.2.38"
 md-5 = { version = "0.11.0", default-features = false }
 opener = "0.9.0"
+rf-ai = { version = "0.14.1", path = "../rf-ai" }
 rf-archive = { version = "0.14.1", path = "../rf-archive" }
 rf-convert = { version = "0.14.1", path = "../rf-convert" }
 rf-core = { version = "0.14.1", path = "../rf-core" }

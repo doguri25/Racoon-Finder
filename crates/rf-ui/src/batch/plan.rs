@@ -11,12 +11,14 @@ use std::time::SystemTime;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use rf_core::{Entry, Facts, Moment, Os, VPath};
+use rf_core::{Entry, EntryKind, Facts, Moment, Os, VPath};
 use rf_jobs::preflight::{FsKind, check_name, check_path_len};
 use rf_jobs::{IssueKind, NewName};
-use rf_rename::{Item, Outcome, Problem, Rule, Rules};
+use rf_rename::{Item, LONGEST, Outcome, Problem, Rule, Rules};
 use rf_vfs::{CancelToken, NameFolding, Vfs, fold_name};
 
+use super::given::{Given, joined};
+use crate::dialogs::stem_end;
 use crate::facts::{Known, tells};
 use crate::pane::{Paths, Row};
 
@@ -332,7 +334,7 @@ pub fn plan(
     let items = chosen.rows.iter().zip(&look.items).enumerate();
     let items = items.map(|(at, (row, placed))| Item {
         name: own_name(row),
-        is_dir: row.kind == rf_core::EntryKind::Dir,
+        is_dir: row.kind == EntryKind::Dir,
         folder: placed.folder,
         parent: look
             .folders
@@ -351,6 +353,46 @@ pub fn plan(
         return None;
     }
     Some(Ok(judged(outcomes, chosen, look)))
+}
+
+/// What becomes of the items `chosen`, of which `look` tells, when they get the names `given`; `None` when
+/// `stop` said so. What is in the way of a name is what would be of one that rules make.
+pub fn plan_given(
+    given: &Given,
+    chosen: &Chosen,
+    look: &Look,
+    stop: impl Fn() -> bool,
+) -> Option<Preview> {
+    let mut outcomes = Vec::with_capacity(chosen.rows.len());
+    for (at, row) in chosen.rows.iter().enumerate() {
+        if stop() {
+            return None;
+        }
+        let name = given.names.get(at).and_then(Option::as_deref);
+        outcomes.push(name.map_or(Outcome::Same, |name| called(row, name)));
+    }
+    Some(judged(outcomes, chosen, look))
+}
+
+/// What becomes of the item of `row` that is to be called `name`.
+fn called(row: &Row, name: &str) -> Outcome {
+    // The job could not give such an item its old name back.
+    let Some(old) = own_name(row).to_str() else {
+        return Outcome::NotText;
+    };
+    if name.len() > LONGEST {
+        return Outcome::TooLong;
+    }
+    let name = joined(name);
+    if name == old || name == joined(old) {
+        return Outcome::Same;
+    }
+    let ending = &old[stem_end(old, row.kind == EntryKind::Dir)..];
+    if ending.len() > 1 && name == ending {
+        Outcome::Bare(name.into_owned())
+    } else {
+        Outcome::New(name.into_owned())
+    }
 }
 
 /// Which name an item of a folder ends with, as the folder compares names.
@@ -471,7 +513,6 @@ fn in_the_way(
 mod tests {
     use std::path::Path;
 
-    use rf_core::EntryKind;
     use rf_rename::{Act, Letters, Part, Variable};
 
     use super::*;
@@ -776,6 +817,180 @@ mod tests {
             !shown.contains("a.txt") && shown.contains("Look"),
             "{shown}"
         );
+    }
+
+    fn given(names: &[Option<&str>]) -> Given {
+        Given {
+            names: names.iter().map(|name| name.map(str::to_owned)).collect(),
+        }
+    }
+
+    fn outcomes(preview: &Preview) -> Vec<Outcome> {
+        let rows = preview.rows.iter();
+        rows.map(|row| row.outcome.clone()).collect()
+    }
+
+    /// The items of a window over a disk that takes names as those of Windows do, whatever the disk of
+    /// the tests is, with `others` beside them in their folder.
+    fn look_on_windows(chosen: &Chosen, others: &[&str]) -> Look {
+        let look = Look::of(chosen, &TimeZone::UTC);
+        let folding = FsKind::Ntfs.folding();
+        let others = others.iter();
+        let seen = Seen {
+            fs: FsKind::Ntfs,
+            folding,
+            others: others
+                .map(|name| fold_name(OsStr::new(name), folding))
+                .collect(),
+        };
+        assert!(look.seen.set(vec![seen]).is_ok());
+        look
+    }
+
+    /// What is in the way of a name that came whole is what is in the way of one that rules make.
+    #[test]
+    fn given_names_are_judged_as_others() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let old = [
+            "a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt",
+        ];
+        let chosen = chosen(dir.path(), &old);
+        let look = look_on_windows(&chosen, &["Kept.txt"]);
+        let long = "가".repeat(300);
+        let names = [
+            Some("new.txt"),
+            // Another in capitals is the same name there.
+            Some("NEW.txt"),
+            Some("kept.TXT"),
+            Some("CON"),
+            Some(""),
+            Some(long.as_str()),
+            Some("a.txt"),
+        ];
+        let preview = plan_given(&given(&names), &chosen, &look, || false).expect("an answer");
+        let bad = |issue: IssueKind| Some(Trouble::Bad(issue));
+        let expected = [
+            Some(Trouble::Twice),
+            Some(Trouble::Twice),
+            Some(Trouble::Taken),
+            bad(IssueKind::ReservedName),
+            Some(Trouble::Empty),
+            bad(IssueKind::NameTooLong { len: 300, max: 255 }),
+            // The item that has it gets another.
+            None,
+        ];
+        assert_eq!(troubles(&preview), expected);
+        assert_eq!((preview.counts.changes, preview.counts.troubles), (7, 6));
+        assert_eq!(preview.names, [], "no job is made of it");
+
+        // A rule that writes the same name for one of them hears the same.
+        for name in ["kept.TXT", "CON", &long, "b.txt", "x:y", "x.", ".."] {
+            let mut names = [None; 7];
+            names[0] = Some(name);
+            let whole = plan_given(&given(&names), &chosen, &look, || false).expect("an answer");
+            let rules = [replaced(r"^a\.txt$", name)];
+            let ruled = plan(&rules, &chosen, &look, &Known::default(), || false);
+            let ruled = ruled.expect("an answer").expect("rules");
+            assert!(whole.rows[0].trouble.is_some(), "{name}");
+            assert_eq!(whole.rows, ruled.rows, "{name}");
+            assert_eq!(whole.counts, ruled.counts, "{name}");
+        }
+        // Far more letters than any disk takes, and an ending alone.
+        let endless = "a".repeat(5_000);
+        let names = [
+            Some(endless.as_str()),
+            Some(".txt"),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
+        let preview = plan_given(&given(&names), &chosen, &look, || false).expect("an answer");
+        assert_eq!(preview.rows[0].outcome, Outcome::TooLong);
+        assert!(matches!(
+            preview.rows[0].trouble,
+            Some(Trouble::Bad(IssueKind::NameTooLong { .. }))
+        ));
+        assert_eq!(preview.rows[1].trouble, Some(Trouble::Empty));
+        assert!(plan_given(&given(&names), &chosen, &look, || true).is_none());
+    }
+
+    #[test]
+    fn a_row_without_a_name_stays() {
+        let dir = folder_of(&["a.txt", "b.txt", "c.txt"]);
+        let chosen = chosen(dir.path(), &["a.txt", "b.txt", "c.txt"]);
+        let look = look(&chosen);
+        let ask = |names: &[Option<&str>]| {
+            plan_given(&given(names), &chosen, &look, || false).expect("an answer")
+        };
+        // The second has the name proposed that it has already.
+        let preview = ask(&[None, Some("b.txt"), Some("새.txt")]);
+        let new = Outcome::New("새.txt".to_owned());
+        assert_eq!(outcomes(&preview), [Outcome::Same, Outcome::Same, new]);
+        assert_eq!((preview.counts.changes, preview.counts.same), (1, 2));
+        assert_eq!(troubles(&preview), [None, None, None]);
+        assert_eq!(preview.names.len(), 1);
+        // It keeps its name, which another cannot have then.
+        let preview = ask(&[None, None, Some("a.txt")]);
+        assert_eq!(troubles(&preview), [None, None, Some(Trouble::Taken)]);
+        // Nothing for the last rows is as no name for them.
+        let preview = ask(&[Some("d.txt")]);
+        assert_eq!(preview.rows.len(), 3);
+        assert_eq!(preview.counts.same, 2);
+    }
+
+    /// The letters of a name that came split (`ㅎㅏㄴ`) are joined, as in the names that rules make, and
+    /// a name that differs from that of the item in this alone is no other.
+    #[test]
+    fn given_names_are_joined() {
+        let split = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.txt";
+        let dir = tempfile::tempdir().expect("a folder");
+        let chosen = chosen(dir.path(), &["a.txt", split]);
+        let look = Look::of(&chosen, &TimeZone::UTC);
+        let ask = |names: &[Option<&str>]| {
+            plan_given(&given(names), &chosen, &look, || false).expect("an answer")
+        };
+        let joined = Outcome::New("한글.txt".to_owned());
+        let preview = ask(&[Some(split), Some("b.txt")]);
+        let other = Outcome::New("b.txt".to_owned());
+        assert_eq!(outcomes(&preview), [joined, other]);
+        for name in [split, "한글.txt"] {
+            let preview = ask(&[None, Some(name)]);
+            assert_eq!(outcomes(&preview), [Outcome::Same, Outcome::Same]);
+        }
+        // So is one that rules leave.
+        let ruled = plan(
+            &[replaced("z", "y")],
+            &chosen,
+            &look,
+            &Known::default(),
+            || false,
+        );
+        let ruled = ruled.expect("an answer").expect("rules");
+        assert_eq!(outcomes(&ruled), [Outcome::Same, Outcome::Same]);
+        // Two that are one name once they are joined.
+        let preview = ask(&[Some("나.txt"), Some("\u{1102}\u{1161}.txt")]);
+        let twice = Some(Trouble::Twice);
+        assert_eq!(troubles(&preview), [twice.clone(), twice]);
+    }
+
+    /// The name of such an item is no text, and the job could not give it back: it stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_no_text_stays() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().expect("a folder");
+        let odd = Entry::new(OsStr::from_bytes(b"a\xff.txt"), EntryKind::File);
+        let chosen = Chosen {
+            rows: vec![Row::new(odd)],
+            paths: Paths::in_folder(VPath::local(dir.path()).expect("a local path")),
+        };
+        let look = Look::of(&chosen, &TimeZone::UTC);
+        let preview = plan_given(&given(&[Some("b.txt")]), &chosen, &look, || false);
+        let preview = preview.expect("an answer");
+        assert_eq!(outcomes(&preview), [Outcome::NotText]);
+        assert_eq!((preview.counts.changes, preview.counts.lacks), (0, 1));
     }
 
     /// The folder of the items cannot be listed: nothing more is known than the window has.

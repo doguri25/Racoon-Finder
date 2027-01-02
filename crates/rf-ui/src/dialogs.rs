@@ -31,7 +31,7 @@ use crate::pack::PackDraft;
 use crate::pick::Picker;
 use crate::resolver::QuestionId;
 use crate::search::{Search, SearchError, SearchField, SearchForm};
-use crate::state::{FolderView, LabelNames, OfferKey, TagForm, TagProblem, TagWords};
+use crate::state::{AiDraft, FolderView, LabelNames, OfferKey, TagForm, TagProblem, TagWords};
 use crate::stickers::past::Said;
 use crate::stickers::{BadTag, Tag, Wears};
 use crate::unpack::Unpack;
@@ -68,6 +68,8 @@ pub enum Modal {
     Tags(Box<TagForm>),
     /// What the labels are called (라벨 이름 바꾸기…, META-01).
     LabelNames(Box<LabelNames>),
+    /// The settings of AI (AI-01).
+    Ai(Box<AiDraft>),
     /// The properties of the chosen items and the checksums of their files (OPS-06, OPS-10).
     /// What it shows is the state's (`AppState::properties`): it changes as workers report,
     /// which this window's place among the others does not.
@@ -95,6 +97,7 @@ impl Modal {
             | Modal::Batch(_)
             | Modal::Tags(_)
             | Modal::LabelNames(_)
+            | Modal::Ai(_)
             | Modal::Properties => {}
         }
     }
@@ -121,6 +124,7 @@ impl Modal {
             | Modal::Batch(_)
             | Modal::Tags(_)
             | Modal::LabelNames(_)
+            | Modal::Ai(_)
             | Modal::Properties => None,
         }
     }

@@ -1,22 +1,26 @@
 //! The worker of the window that gives many items new names (REN-02): it says what the rules, as they
-//! are, make of the names ([`plan`]), and reads the files when a rule asks for what they tell. A rule
-//! that changes stops the work for the rules as they were; the look at the folders ([`Look`]) is made
-//! once for each window and stays. It has a thread of its own, as a folder may take long to answer: until
-//! then the names show, and 적용 waits.
+//! are, make of the names ([`plan`]), or looks at names that came whole ([`plan_given`]), and reads the
+//! files when a rule asks for what they tell. A rule that changes stops the work for the rules as they
+//! were; the look at the folders ([`Look`]) is made once for each window and stays. It has a thread of
+//! its own, as a folder may take long to answer: until then the names show, and 적용 waits.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use jiff::tz::TimeZone;
+use rf_core::Os;
 use rf_rename::{Outcome, Rule, Variable};
 use rf_vfs::{CancelToken, Vfs};
 use slint::TimerMode;
 
 use super::newest::{Job, Newest, Outcome as Answer};
 use super::{Controller, post, with};
-use crate::batch::{Batch, BatchModels, Chosen, Look, Planned, Preview, RuleKind, plan};
+use crate::batch::{
+    Batch, BatchModels, Chosen, Given, Look, Planned, Preview, RuleKind, plan, plan_given,
+};
 use crate::facts::{FactsPool, Known, ReadFacts, read_facts};
+use crate::keys::{BatchKey, Mods, batch_key};
 use crate::state::AppState;
 use crate::state::batch_menus::{kinds_menu, presets_menu, variables_menu};
 use crate::state::menu::MenuItem;
@@ -29,11 +33,27 @@ const HARVEST: Duration = Duration::from_millis(200);
 /// then, and the names are worked out once.
 const FOLDERS: Duration = Duration::from_millis(250);
 
-/// The rules of a window, for the worker.
+/// What the worker makes the new names of.
+enum Makes {
+    Rules(Vec<Rule>),
+    /// They came whole, and are looked at alone.
+    Given(Arc<Given>),
+}
+
+impl Makes {
+    fn of(batch: &Batch) -> Makes {
+        match batch.given() {
+            Some(given) => Makes::Given(Arc::clone(given)),
+            None => Makes::Rules(batch.rules()),
+        }
+    }
+}
+
+/// The rules of a window, or the names that came whole, for the worker.
 struct PlanJob {
     id: u64,
     number: u64,
-    rules: Vec<Rule>,
+    makes: Makes,
     window: Arc<Open>,
 }
 
@@ -159,7 +179,7 @@ impl BatchPlace {
         };
         if open.number != batch.number {
             open.number = batch.number;
-            self.submit(open, batch.rules());
+            self.submit(open, Makes::of(batch));
         }
         let answered = batch.is_current() && batch.problems.is_empty() && !open.asked;
         let Some(preview) = batch.preview.as_ref().filter(|_| answered) else {
@@ -173,7 +193,7 @@ impl BatchPlace {
         }
         let seen = open.window.look.get().is_some_and(|look| look.is_seen());
         if preview.counts.looking && seen {
-            self.submit(open, batch.rules());
+            self.submit(open, Makes::of(batch));
         }
     }
 
@@ -190,14 +210,14 @@ impl BatchPlace {
         Some(pool)
     }
 
-    fn submit(&self, open: &mut Followed, rules: Vec<Rule>) {
+    fn submit(&self, open: &mut Followed, makes: Makes) {
         open.asked = true;
         open.news = false;
         // Without a worker the job comes back as failed.
         let _ = self.worker.submit(PlanJob {
             id: open.id,
             number: open.number,
-            rules,
+            makes,
             window: Arc::clone(&open.window),
         });
     }
@@ -221,7 +241,7 @@ impl std::fmt::Debug for BatchPlace {
     }
 }
 
-/// What the rules of `job` make of its names; `None` once `token` or the window's own says that nobody
+/// What becomes of the names of `job`; `None` once `token` or the window's own says that nobody
 /// waits for it.
 fn work(job: &PlanJob, vfs: &Vfs, id: WindowId, token: &CancelToken) -> Option<Planned> {
     let window = &job.window;
@@ -234,7 +254,10 @@ fn work(job: &PlanJob, vfs: &Vfs, id: WindowId, token: &CancelToken) -> Option<P
     while !look.is_seen() && !stop() && window.since.elapsed() < FOLDERS {
         std::thread::sleep(Duration::from_millis(2));
     }
-    let found = plan(&job.rules, &window.chosen, look, &window.known, stop)?;
+    let found = match &job.makes {
+        Makes::Rules(rules) => plan(rules, &window.chosen, look, &window.known, stop)?,
+        Makes::Given(given) => Ok(plan_given(given, &window.chosen, look, stop)?),
+    };
     Some(Planned {
         id: job.id,
         number: job.number,
@@ -309,6 +332,10 @@ pub(super) fn connect(window: &MainWindow, id: WindowId) {
             "down" => batch.shift(false),
             "row" => batch.go_to_row(at),
             "next" => batch.go_to_trouble(),
+            "edit" => batch.edit(at),
+            "done" => batch.finish_edit(),
+            "back" => batch.drop_edit(),
+            "drop" => batch.take_back(),
             "part" => {
                 if let Some(field) = batch.field(at / PARTS) {
                     batch.choose_of(field, at % PARTS);
@@ -321,6 +348,16 @@ pub(super) fn connect(window: &MainWindow, id: WindowId) {
             }
             _ => {}
         });
+    });
+    window.on_batch_name_typed(move |text| change(&|batch| batch.type_name(&text)));
+    window.on_batch_opens_row(|text, ctrl, shift, alt, meta| {
+        let mods = Mods {
+            ctrl,
+            shift,
+            alt,
+            meta,
+        };
+        batch_key(&text, mods, Os::CURRENT) == Some(BatchKey::Edit)
     });
     window.on_batch_accepted(move || {
         with(id, |c| c.update(AppState::batch_confirmed));
@@ -445,7 +482,7 @@ impl Controller {
             if let (Some(batch), Some(open)) = (batch, open.as_mut())
                 && batch.id == open.id
             {
-                self.batch.submit(open, batch.rules());
+                self.batch.submit(open, Makes::of(batch));
             }
         } else {
             self.follow_batch();
@@ -680,6 +717,94 @@ mod tests {
             becomes(bench) == ["1.gif", "2.gif"]
         });
         assert!(!reads(&bench) && !controller.batch.harvest.running());
+        bench.finish();
+    }
+
+    /// Names that came whole go the way of those that rules make: the worker looks at them, a row that is
+    /// written by hand is looked at again, and the job gives them.
+    #[test]
+    fn names_that_came_whole_are_looked_at_and_given() {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a folder");
+        let bench = opened(dir.path());
+        let controller = bench.controller();
+        let window = || {
+            let state = bench.controller().state.borrow();
+            let batch = state.as_ref().and_then(AppState::batch);
+            batch.expect("the window").clone()
+        };
+        // The answer for the rules is still on its way.
+        let names = vec![Some("봄.gif".to_owned()), Some("봄.gif".to_owned())];
+        let id = window().id;
+        controller.update(|state| {
+            assert!(state.batch_given(id, Given { names }));
+            Vec::new()
+        });
+        until(&bench, "the worker answers", |bench| {
+            becomes(bench) == ["봄.gif", "봄.gif"]
+        });
+        let view = bench.window.get_batch_view();
+        assert!(view.given && view.has_trouble && !view.ok_enabled);
+        assert!(view.note.contains("F2") && !view.can_add);
+        assert_eq!((view.fields.row_count(), view.editing), (0, -1));
+        // The menu of the lists of rules keeps nothing of them.
+        let menu = controller.batch_menu(BatchMenu::Presets);
+        let keep = menu.iter().find(|item| item.id.as_str() == "keep");
+        assert!(keep.is_some_and(|item| !item.enabled));
+
+        let act = |name: &str, value: i32| bench.window.invoke_batch_acted(name.into(), value);
+        act("edit", 1);
+        let view = bench.window.get_batch_view();
+        assert_eq!((view.editing, view.edit_text.as_str()), (1, "봄.gif"));
+        assert_eq!(view.edit_end, 3);
+        bench.window.invoke_batch_name_typed("여름.gif".into());
+        act("back", 0);
+        assert_eq!(bench.window.get_batch_view().editing, -1);
+        assert!(window().is_current(), "nothing was changed");
+        act("edit", 1);
+        bench.window.invoke_batch_name_typed("여름.gif".into());
+        act("done", 0);
+        until(&bench, "the worker answers again", |bench| {
+            becomes(bench) == ["봄.gif", "여름.gif"]
+        });
+        assert!(bench.window.get_batch_view().ok_enabled);
+        bench.window.invoke_batch_accepted();
+        let folder = dir.path().join("그림");
+        until(&bench, "the job gives the names", |_| {
+            folder.join("봄.gif").exists() && folder.join("여름.gif").exists()
+        });
+        assert!(controller.batch.open.borrow().is_none());
+        bench.finish();
+    }
+
+    /// 제안 버리기 brings the rules back, and the worker answers for them once more.
+    #[test]
+    fn without_the_proposal_the_rules_make_the_names() {
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().expect("a folder");
+        let bench = opened(dir.path());
+        let controller = bench.controller();
+        controller.batch_menu_chosen(BatchMenu::Kinds, "kind:1");
+        bench.window.invoke_batch_edited(0, "{n}".into());
+        controller.update(|state| {
+            let id = state.batch().expect("the window").id;
+            let names = vec![Some("봄.gif".to_owned()), None];
+            assert!(state.batch_given(id, Given { names }));
+            Vec::new()
+        });
+        until(&bench, "the worker answers", |bench| {
+            becomes(bench) == ["봄.gif", "b.gif"]
+        });
+        bench.window.invoke_batch_acted("drop".into(), 0);
+        let view = bench.window.get_batch_view();
+        assert!(!view.given && view.note.is_empty() && view.can_add);
+        assert_eq!(
+            view.fields.iter().next().map(|field| field.text),
+            Some("{n}".into())
+        );
+        until(&bench, "the rules make the names", |bench| {
+            becomes(bench) == ["1.gif", "2.gif"]
+        });
         bench.finish();
     }
 

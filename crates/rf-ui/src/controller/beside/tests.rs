@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use jiff::tz::TimeZone;
+use rf_ai::{Service, Trouble};
 use rf_archive::NameEncoding;
 use rf_core::{Entry, EntryKind, VPath};
 use rf_ipc::{Endpoint, OpenRequest, OpenTarget, Reply, Request, Source, serve};
@@ -22,6 +23,7 @@ use slint::{ComponentHandle, Model as _};
 
 use super::super::drops::WindowDrops;
 use super::super::{Controller, Early, connect, testkit, window_focused};
+use crate::ai::desk::NoAnswer;
 use crate::config_file::Saver;
 use crate::dialogs::{ConfirmPurpose, ConflictChoice, Modal};
 use crate::instance::{self, InstanceLock, RequestStop};
@@ -1155,6 +1157,47 @@ fn the_app_s_end_keeps_every_window_open() {
     assert_eq!(places, [Some((100, 80)), Some((400, 300))], "{text}");
     assert_eq!(settings.active_window, 1, "{text}");
     p.end();
+}
+
+/// The app has one desk of AI: a key given in one window is there in the other, and stays when a window
+/// closes. `ends` ends the app in the window that is left, and then the key is gone from the memory, and
+/// what is asked stops.
+fn the_windows_share_the_keys_of_ai(ends: impl FnOnce(&Pair)) {
+    let mut p = Pair::new();
+    p.open_b();
+    let desk = std::sync::Arc::clone(&p.controller.ai);
+    let is_the_same = with(p.b_id(), |c| std::sync::Arc::ptr_eq(&desk, &c.ai));
+    assert_eq!(is_the_same, Some(true));
+    desk.open();
+    let key = rf_core::Secret::new("sk-1".to_owned());
+    desk.keep(Service::Claude, key, false);
+    p.b().invoke_command("close-window".into());
+    slint::platform::update_timers_and_animations();
+    assert_eq!(windows::count(), 1, "B is gone");
+    assert!(desk.unlock(Service::Claude, false).is_ok());
+
+    ends(&p);
+
+    let unlocked = desk.unlock(Service::Claude, false);
+    let is_stopped = matches!(unlocked, Err(NoAnswer::Trouble(Trouble::Stopped)));
+    assert!(is_stopped, "a key is left in memory, or can come back");
+    p.end();
+}
+
+#[test]
+fn the_end_forgets_the_keys_of_ai() {
+    the_windows_share_the_keys_of_ai(|p| {
+        p.a.invoke_command("quit".into());
+        slint::platform::update_timers_and_animations();
+        let end = p.controller.quitting.borrow_mut().take();
+        end.expect("the end's worker").join().expect("it ends");
+    });
+}
+
+/// The loop can end without 끝내기 before it.
+#[test]
+fn an_end_without_a_worker_forgets_the_keys_of_ai() {
+    the_windows_share_the_keys_of_ai(|_| super::super::end());
 }
 
 /// 끝내기 from another window while the app ends: nothing starts again (no second end, no second

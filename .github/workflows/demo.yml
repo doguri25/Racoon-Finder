@@ -733,9 +733,10 @@ jobs:
       #    the app started as that value starts it stays without a window, and ends when it is asked
       #    to (`--quit`), by the installer too, which then replaces it; an uninstall while the app
       #    holds its lock stops and removes nothing; the next one's --cleanup puts both back as they
-      #    were;
+      #    were, and forgets the keys that the Credential Manager has for the app (a made-up one here);
       # 2. once both are turned off, a silent upgrade without /TASKS leaves them off
-      #    (UsePreviousTasks=no).
+      #    (UsePreviousTasks=no), and a --cleanup that cannot read the ledger file forgets the keys
+      #    all the same: the uninstaller goes on without it.
       # It takes about a minute. The limit is the step's own: a job that hits its limit leaves no log.
       - name: Smoke-test the x64 installer
         timeout-minutes: 10
@@ -806,6 +807,20 @@ jobs:
             $value = Read-Run
             Write-Host "${label}: the start at sign-in = $(if ($null -eq $value) { 'absent' } else { "'$value'" })"
             if (-not ($value -ceq $expected)) { throw "${label}: the start at sign-in is not as expected ($expected)" }
+          }
+          # The keys of the app in the Credential Manager: all whose name begins with this
+          # (crates/rf-core/src/identity.rs, `SECRET_PREFIX`). The one of this check is made up.
+          $secrets = 'io.github.doguri25.RaccoonFinder.'
+          function Test-Secret {
+            return [bool](cmdkey /list | Select-String -SimpleMatch $secrets)
+          }
+          function Add-Secret($label) {
+            cmdkey "/generic:${secrets}test" /user:test /pass:test | Out-Null
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Secret)) { throw "${label}: the made-up key was not stored" }
+          }
+          function Assert-NoSecret($label) {
+            if (Test-Secret) { throw "${label}: the Credential Manager still has a key of the app" }
+            Write-Host "${label}: the Credential Manager has no key of the app"
           }
           # The windows of a process a person can see. MainWindowHandle would not do: the app's event
           # loop has a helper window, never drawn, that Windows calls visible, a tool window.
@@ -956,7 +971,9 @@ jobs:
             Assert-Replaced 'after the stopped uninstall'
             Assert-Run 'after the stopped uninstall' $resident
 
+            Add-Secret 'before the uninstall'
             Uninstall-All 'uninstall'
+            Assert-NoSecret 'after the uninstall'
             Assert-AsBefore 'after the uninstall'
             Assert-Run 'after the uninstall' $null
 
@@ -974,6 +991,21 @@ jobs:
             if ($log -match '--winx on|--resident-setting on') { throw 'the upgrade without /TASKS turned a task on (see the log below)' }
             Assert-AsBefore 'after the upgrade'
             Assert-Run 'after the upgrade' $null
+
+            # The uninstaller goes on with the removal when --cleanup cannot read the ledger file
+            # (exit code 1), and the app would be gone and its keys still there.
+            Add-Secret 'before the cleanup without a ledger'
+            $ledger = Join-Path $env:LOCALAPPDATA 'RaccoonFinder\state\ledger.json'
+            New-Item -ItemType Directory -Force -Path (Split-Path $ledger) | Out-Null
+            $was = if (Test-Path $ledger) { [System.IO.File]::ReadAllBytes($ledger) } else { $null }
+            [System.IO.File]::WriteAllText($ledger, 'this is no ledger file')
+            $p = Start-Process -FilePath $exe -ArgumentList '--cleanup' -PassThru -NoNewWindow
+            $null = $p.Handle
+            if (-not $p.WaitForExit(60000)) { throw 'the cleanup without a ledger did not end in 60 s' }
+            if ($p.ExitCode -ne 1) { throw "the cleanup without a ledger: exit code $($p.ExitCode), not 1" }
+            Assert-NoSecret 'after the cleanup without a ledger'
+            if ($null -eq $was) { Remove-Item -LiteralPath $ledger } else { [System.IO.File]::WriteAllBytes($ledger, $was) }
+
             Uninstall-All 'uninstall-again'
             Assert-AsBefore 'after the second uninstall'
             Assert-Run 'after the second uninstall' $null
@@ -990,8 +1022,9 @@ jobs:
             throw
           }
           finally {
-            # Whatever failed, no app of this check keeps running.
+            # Whatever failed, no app of this check keeps running, and its made-up key goes.
             Get-Process -Name 'raccoon-finder' -ErrorAction SilentlyContinue | Where-Object Path -eq $exe | Stop-Process -Force
+            if (Test-Secret) { cmdkey "/delete:${secrets}test" | Out-Null }
             foreach ($log in $logs) {
               if (Test-Path $log) { Write-Host "::group::$log"; Get-Content $log; Write-Host '::endgroup::' }
             }

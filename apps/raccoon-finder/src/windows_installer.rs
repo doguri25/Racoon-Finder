@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use rf_core::identity::{
     AUMID, DATA_DIR_NAME, DISPLAY_NAME, EARLIER_DISPLAY_NAME, EARLIER_RUNNING_MUTEX, RUNNING_MUTEX,
+    SECRET_PREFIX,
 };
 use rf_ledger::Target;
 use rf_ui::settings::EscapeKey;
@@ -345,6 +346,40 @@ fn every_message_is_there_in_both_languages() {
         }
     }
     assert_eq!(messages.len(), 2 * used.len(), "a message nothing says");
+}
+
+/// What `[CustomMessages]` has under `name`, in each language.
+fn said<'a>(script: &'a str, name: &str) -> [&'a str; 2] {
+    let messages = section(script, "CustomMessages");
+    ["english", "korean"].map(|language| {
+        let line = format!("{language}.{name}=");
+        let mut said = messages.iter().filter_map(|said| said.strip_prefix(&line));
+        said.next().unwrap_or_else(|| panic!("no {line}"))
+    })
+}
+
+/// `--cleanup` forgets the saved keys before it does what can fail, and runs without a window. So the
+/// uninstaller says where they can be left when it did not all work, or did not run, and that they can be
+/// gone when it stops after that: only before that is it true that nothing was removed.
+#[test]
+fn the_uninstaller_tells_of_the_saved_keys() {
+    let script = script();
+    for name in ["RfCleanupPartly", "RfCleanupNotStarted"] {
+        for said in said(&script, name) {
+            assert!(said.contains(SECRET_PREFIX), "{name}: {said}");
+        }
+    }
+    let nothing = ["nothing was removed", "아무것도 지우지 않았습니다"];
+    for said in said(&script, "RfWinxStillOn") {
+        assert!(said.contains("AI"), "{said}");
+        assert!(!nothing.iter().any(|text| said.contains(text)), "{said}");
+    }
+    // The log has one line for every such stop.
+    assert!(script.contains("Log('stopping the uninstall, no file removed: '"));
+    for name in ["RfCleanupRunning", "RfBackupFailed"] {
+        let said = said(&script, name);
+        assert!(said[0].contains(nothing[0]) && said[1].contains(nothing[1]));
+    }
 }
 
 /// The tasks winx and resident are off unless the run asks for them, and the app itself turns

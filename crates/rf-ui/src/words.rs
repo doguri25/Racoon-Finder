@@ -32,6 +32,7 @@ use rf_update::{UpdateError, Version};
 use rf_vfs::convert::NotMade;
 use rf_vfs::{PackFormat, ShellPlace};
 
+mod ai;
 mod batch;
 mod compare;
 mod dups;
@@ -40,6 +41,7 @@ mod stickers;
 mod usage;
 mod wearing;
 
+pub use ai::*;
 pub use batch::*;
 pub use compare::*;
 pub use dups::*;
@@ -1472,6 +1474,16 @@ pub fn cleanup_step_backup(from: &std::path::Path, to: &std::path::Path) -> Stri
     )
 }
 
+/// A step of the plan: the keys that the system's store has for the app are deleted.
+pub fn cleanup_step_forget_secrets() -> &'static str {
+    t_static("cleanup-step-forget-secrets")
+}
+
+/// What a removal says when the system's store keeps a key: where it can be deleted by hand.
+pub fn cleanup_secrets_stay() -> &'static str {
+    t_static("cleanup-secrets-stay")
+}
+
 /// A step of the plan: a recorded change of the system is put back.
 pub fn cleanup_step_revert(change: &str) -> String {
     t("cleanup-step-revert", &[("change", change.into())])
@@ -1558,7 +1570,7 @@ pub fn cleanup_revert_failed(change: &str, reason: &str) -> String {
     )
 }
 
-/// Nothing was deleted because a change of the system could not be put back.
+/// Nothing but the saved keys was deleted, because a change of the system could not be put back.
 pub fn cleanup_deletes_skipped() -> &'static str {
     t_static("cleanup-deletes-skipped")
 }

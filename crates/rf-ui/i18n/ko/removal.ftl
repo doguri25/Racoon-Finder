@@ -7,6 +7,13 @@ cleanup-still-running = 앱이 아직 실행 중입니다. 앱을 끝낸 뒤 다
 cleanup-runs-from-owned = 이 프로그램이 지울 폴더 안에서 실행 중이라 아무것도 지우지 않았습니다: { $folder }. 앱을 다른 폴더에 설치한 뒤 다시 시도하세요.
 cleanup-plan-empty = 지울 것이 없습니다.
 cleanup-step-backup = 설정 백업: { $from } → { $to }
+cleanup-step-forget-secrets = 저장한 AI 키 지우기
+cleanup-secrets-stay =
+    저장한 AI 키를 지우지 못했습니다. { $os ->
+        [windows] Windows 자격 증명 관리자
+        [macos] 키체인 접근
+       *[other] 시스템의 비밀번호 보관함
+    }에서 지워 주세요.
 # $change: 기록된 시스템 변경.
 cleanup-step-revert = 시스템 변경 되돌리기: { $change }
 # $domain: macOS의 환경설정 도메인.
@@ -21,7 +28,7 @@ cleanup-backup-failed = 설정을 백업하지 못해 아무것도 지우지 않
 cleanup-failed = 정리하지 못했습니다: { $reason }
 cleanup-reverted = 되돌린 시스템 변경: { $count }개
 cleanup-revert-failed = 되돌리지 못함: { $change } ({ $reason })
-cleanup-deletes-skipped = 시스템 변경을 되돌리지 못해 아무것도 지우지 않았습니다. 다시 실행하면 남은 것부터 이어서 합니다.
+cleanup-deletes-skipped = 시스템 변경을 되돌리지 못해 나머지는 지우지 않았습니다. 다시 실행하면 남은 것부터 이어서 합니다.
 # $step: 위의 cleanup-step-* 하나.
 cleanup-done-line = 완료 · { $step }
 cleanup-remaining-line = 남음 · { $step } ({ $reason })

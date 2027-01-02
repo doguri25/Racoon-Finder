@@ -67,6 +67,7 @@ use crate::usage::Subject;
 use crate::words;
 
 mod address;
+mod ai;
 mod archive;
 mod batch;
 pub mod batch_menus;
@@ -145,6 +146,7 @@ pub use address::{
     Completion, Environment, FileUrl, MAX_NAMES, Names, Subfolders, Typed, expand_user_path,
     is_remote_url, read_file_url, read_typed, shell_place_named, split_last,
 };
+pub use ai::{AiDraft, AiTask, TroubleButton, TroubleLine, another_model, trouble_line};
 pub use archive::{ArchiveWays, ArchiveWork, name_encoding_of};
 pub use beside::JobSeed;
 pub use clipboard::{
@@ -488,6 +490,8 @@ pub enum Effect {
     /// A step of 내려받기 페이지 or 설치하고 다시 시작 of a newer version, on a worker thread
     /// ([`UpdateWork`]).
     Update(UpdateWork),
+    /// A step of the settings of AI ([`AiTask`]).
+    Ai(AiTask),
     /// Find the places of the sidebar again on a worker thread (the well-known folders and the
     /// drives, `crate::places`), then call [`AppState::places_found`] in every window: F5, besides what the
     /// system says of disks that come and go.
@@ -808,6 +812,8 @@ pub struct AppState {
     /// What 휴지통 비우기… and 모두 복원 are at: the listing the question waits for, and their jobs
     /// (module `trash`).
     trash_work: trash::TrashWork,
+    /// What was chosen about AI, and the number of what was asked last (module `ai`).
+    ai: ai::AiWork,
 }
 
 impl AppState {
@@ -826,13 +832,20 @@ impl AppState {
     pub fn restore(
         left: VPath,
         right: VPath,
-        session: Session,
+        mut session: Session,
         waiting: &[Waiting],
         home: Option<VPath>,
     ) -> (AppState, Vec<Effect>) {
         let filter = shows(session.show_hidden);
-        let (panes, effects) = restored_panes(session.panes, [left, right], filter, waiting);
-        let state = AppState {
+        let saved = std::mem::take(&mut session.panes);
+        let (panes, effects) = restored_panes(saved, [left, right], filter, waiting);
+        (AppState::at_start(panes, &session, home), effects)
+    }
+
+    /// The window with `panes` and the rest of `session`, before anything else is known.
+    fn at_start(panes: [Pane; 2], session: &Session, home: Option<VPath>) -> AppState {
+        let filter = shows(session.show_hidden);
+        AppState {
             panes,
             active: session.active_pane.min(RIGHT),
             show_hidden: filter.show_hidden,
@@ -928,8 +941,8 @@ impl AppState {
             shows_for_asked: false,
             background_failed: false,
             trash_work: trash::TrashWork::default(),
-        };
-        (state, effects)
+            ai: ai::AiWork::default(),
+        }
     }
 
     /// What the window shows, to keep for the next run: the tabs in their order, which of them

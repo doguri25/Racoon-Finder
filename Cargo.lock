@@ -7439,6 +7439,7 @@ dependencies = [
  "md-5 0.11.0",
  "opener",
  "regex",
+ "rf-ai",
  "rf-archive",
  "rf-convert",
  "rf-core",

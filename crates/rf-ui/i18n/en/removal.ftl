@@ -8,6 +8,13 @@ cleanup-still-running = The app is still running. Quit it and try again.
 cleanup-runs-from-owned = Nothing was deleted: this program runs from inside a folder it would delete: { $folder }. Install the app in another folder and try again.
 cleanup-plan-empty = Nothing to delete.
 cleanup-step-backup = Back up the settings: { $from } → { $to }
+cleanup-step-forget-secrets = Delete saved AI keys
+cleanup-secrets-stay =
+    The saved AI keys couldn't be deleted. Please delete them in { $os ->
+        [windows] Windows Credential Manager
+        [macos] Keychain Access
+       *[other] the system's password store
+    }.
 # $change: a recorded change of the system.
 cleanup-step-revert = Undo a system change: { $change }
 # $domain: a preferences domain of macOS.
@@ -22,7 +29,7 @@ cleanup-backup-failed = Nothing was deleted: the settings couldn't be backed up:
 cleanup-failed = Couldn't clean up: { $reason }
 cleanup-reverted = System changes undone: { $count }
 cleanup-revert-failed = Couldn't undo: { $change } ({ $reason })
-cleanup-deletes-skipped = Nothing was deleted because a system change couldn't be undone. Running it again goes on with what is left.
+cleanup-deletes-skipped = The rest was not deleted because a system change couldn't be undone. Running it again goes on with what is left.
 # $step: one of the cleanup-step-* lines above.
 cleanup-done-line = Done · { $step }
 cleanup-remaining-line = Left · { $step } ({ $reason })

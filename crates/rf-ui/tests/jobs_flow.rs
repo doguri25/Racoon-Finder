@@ -14,6 +14,7 @@ use rf_jobs::{
     TransferMode, TransferOptions, TransferSpec, UndoRecord,
 };
 use rf_platform::dnd::{DragMods, DropEffect, DroppedItems, Effects};
+use rf_ui::batch::{Given, Look, Planned, plan_given};
 use rf_ui::dialogs::{ConfirmPurpose, ConflictChoice, ErrorChoice, Modal, NameCheck};
 use rf_ui::jobs::{JobEffect, Jobs};
 use rf_ui::loader::{LoadEvent, LoadTicket, Loader};
@@ -679,6 +680,62 @@ fn move_then_undo_restores() {
     );
     assert!(!state.can_undo());
     assert!(state.can_redo());
+}
+
+/// Names that came whole for the selected files are given by one job, and one undo gives the files back
+/// the names they had: also two that change names with each other.
+#[test]
+fn undo_puts_given_names_back() {
+    let (_dir, left, right) = folders();
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        write(&left.join(name), name);
+    }
+    let mut harness = Harness::new();
+    let mut state = harness.open(&left, &right);
+    select_all(&mut state, LEFT);
+    let names = [Some("b.txt"), Some("a.txt"), None, Some("여행.txt")];
+    let names = names.into_iter().map(|name| name.map(str::to_owned));
+    let given = Given {
+        names: names.collect(),
+    };
+    assert!(state.open_batch_for(LEFT, 2, Some(given)));
+    let window = state.batch().expect("the window is open");
+    let (vfs, token) = (Vfs::with_local(), rf_vfs::CancelToken::new());
+    let look = Look::at(&window.chosen, &vfs, &jiff::tz::TimeZone::UTC, &token);
+    let given = window.given().expect("the names");
+    let found = plan_given(given, &window.chosen, &look, || false);
+    let planned = Planned {
+        id: window.id,
+        number: window.number,
+        found: Ok(found.expect("nobody stopped it")),
+    };
+    assert_eq!(state.batch_planned(planned), []);
+    let effects = state.batch_confirmed();
+    assert_eq!(effects.len(), 1, "one job");
+    harness.run(&mut state, effects);
+    for (name, held) in [
+        ("a.txt", "b.txt"),
+        ("b.txt", "a.txt"),
+        ("c.txt", "c.txt"),
+        ("여행.txt", "d.txt"),
+    ] {
+        assert_eq!(read(&left.join(name)), held);
+    }
+    assert!(state.can_undo());
+    let undo = rf_ui::keys::Command::Undo;
+    let effects = state
+        .key(
+            undo,
+            rf_ui::keys::Mods::NONE,
+            Paging::rows(10),
+            Instant::now(),
+        )
+        .expect("the window takes it");
+    harness.run(&mut state, effects);
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        assert_eq!(read(&left.join(name)), name);
+    }
+    assert!(!left.join("여행.txt").exists());
 }
 
 #[test]

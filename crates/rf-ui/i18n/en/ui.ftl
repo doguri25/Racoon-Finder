@@ -361,6 +361,8 @@ view-order = Job Order
 view-order-auto = Together on Different Disks
 view-order-together = Always Together
 view-order-in-order = Always One at a Time
+# Opens the AI settings window (AI-01).
+view-ai = AI…
 # How dates and sizes are written (I18N-03).
 view-format = Dates and Sizes
 view-dates-system = Dates: As the System Writes Them
@@ -827,6 +829,7 @@ batch-to = New
 batch-next = Next Problem
 batch-presets = Presets
 batch-apply = Apply
+batch-drop = Discard the Proposal
 
 # The window that compares two folders (SYNC-01 to 04). The kinds of rows, the progress and what is asked
 # are in compare.ftl.
@@ -890,3 +893,38 @@ error-ask-retry = Retry
 recovery-discard = Discard
 recovery-run-again = Run Again
 preflight-skip-blocked = Skip Blocked Items
+# The AI settings window (AI-01 to AI-04, View ▸ Settings ▸ AI…). What changes with its state is in ai.ftl.
+ai-window = AI settings
+ai-on = Use AI features
+ai-intro-cost = Uses your own API key. You pay that company for what you use. This is separate from a monthly plan such as ChatGPT Plus.
+ai-intro-send = Nothing is sent until you press a button. Before a file is sent, you see what goes out.
+ai-what-is-key = An API key is like a password that lets this app use AI with your account.
+# What a screen reader says: the three lines that choose the company.
+ai-company = Company
+ai-step-join = 1. Sign up
+ai-step-key = 3. Make a key, copy it and paste it below (it is shown only once)
+ai-open-page = Open page
+ai-limit-tip = Setting a small monthly limit on the company's page keeps costs safe.
+ai-key = API key
+ai-key-stays = Save on this computer (if off, kept only until you quit the app)
+ai-key-again = Enter the key again
+ai-key-save = Save
+ai-key-check = Check key
+ai-key-checking = Checking…
+ai-key-check-note = Checking sends one very short question (about 0.1 cent).
+ai-key-forget = Delete key
+ai-gemini-paid = This key has billing set up
+ai-gemini-adults = The Gemini API is for people aged 18 or over.
+ai-stop = Stop
+ai-grade = Answer quality
+ai-never = Folders never sent
+ai-never-note = Names and contents of files below these folders are never sent.
+ai-never-add = Add the current folder
+ai-never-remove = Remove
+ai-network = When this app uses the internet
+ai-network-update = Checking for and downloading updates (can be turned off in settings)
+ai-network-ai = AI: only when you press a button, to the company you chose
+# What goes out, shown before it does (renaming, asking).
+ai-send-shown = Exactly the text below is sent.
+ai-send-open = Show
+ai-send-fold = Hide

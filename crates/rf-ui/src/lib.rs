@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use slint::ComponentHandle;
 
+pub mod ai;
 pub mod batch;
 pub mod collections;
 pub mod compare;
@@ -55,6 +56,7 @@ pub mod selection;
 pub mod settings;
 pub mod state;
 pub mod stickers;
+pub mod stopping;
 pub mod text;
 pub mod theme;
 pub mod thumbs;

@@ -25,6 +25,7 @@ use rf_vfs::ShellPlace;
 use slint::ComponentHandle;
 
 use super::{Controller, connect};
+use crate::ai::desk::Desk;
 use crate::config_file::Saver;
 use crate::format::shell_place_at;
 use crate::jobs::{self, Jobs};
@@ -73,6 +74,19 @@ impl Bench {
         entries: &[Entry],
         size: (f32, f32),
     ) -> Bench {
+        Bench::with_desk(data, left, right, entries, size, Arc::new(Desk::apart()))
+    }
+
+    /// The same, where the keys of the services of AI are at `desk`, and what is asked of them goes over its
+    /// wire.
+    pub fn with_desk(
+        data: &Path,
+        left: &Path,
+        right: &Path,
+        entries: &[Entry],
+        size: (f32, f32),
+        desk: Arc<Desk>,
+    ) -> Bench {
         let window = ui_bridge::new_main_window().expect("the main window");
         window
             .window()
@@ -93,6 +107,7 @@ impl Bench {
         windows::clear();
         let mut controller = Controller::new(&window, jobs.clone(), Settings::default(), saver);
         let tray = Rc::new(TrayRecord::default());
+        controller.ai = desk;
         controller.tray = Rc::new(Tray::new(Box::new(Rc::clone(&tray))));
         let controller = Rc::new(controller);
         let id = controller.id();

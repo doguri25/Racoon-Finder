@@ -1,14 +1,15 @@
 //! 이름 바꾸기 for several items (REN-01 to REN-06) from the state's side: the window opens for what is
 //! selected ([`Batch`]), its rules change as the user edits them, a worker says what they make of the
-//! names (`controller::batch`), and 적용 hands the new names to one job. The lists of rules the user
-//! keeps are part of the settings ([`RenameSettings`]).
+//! names (`controller::batch`), and 적용 hands the new names to one job. Names that were worked out
+//! elsewhere come to it whole ([`Given`]). The lists of rules the user keeps are part of the settings
+//! ([`RenameSettings`]).
 
 use rf_jobs::JobSpec;
 use rf_rename::Rule;
 
 use super::jobs::submit;
 use super::{AppState, Effect};
-use crate::batch::{Batch, Chosen, Planned};
+use crate::batch::{Batch, Chosen, Given, Planned};
 use crate::dialogs::{Modal, NameDialog};
 use crate::pane::Row;
 use crate::settings::{Preset, RenameSettings};
@@ -39,9 +40,11 @@ impl AppState {
         }
     }
 
-    /// Opens the window for what is selected in pane `side`, when that is more than one item with a
-    /// name on a disk. Whether it did; an archive's items get their names one at a time.
-    pub(super) fn open_batch(&mut self, side: usize) -> bool {
+    /// Opens the window for what is selected in pane `side`, when that is at least `least` items with a
+    /// name on a disk, and with the names `given` for them when there are some: what is selected by now
+    /// is what they have to be made for. Whether it did; an archive's items get their names one at a
+    /// time.
+    pub fn open_batch_for(&mut self, side: usize, least: usize, given: Option<Given>) -> bool {
         if self.in_archive(side) || self.shell_place_of(side).is_some() {
             return false;
         }
@@ -49,14 +52,40 @@ impl AppState {
         let selected = tab.selection().indices(tab.visible());
         let there = |row: usize| tab.visible().get(row).filter(|row| row.missing.is_none());
         let rows: Vec<Row> = selected.into_iter().filter_map(there).cloned().collect();
-        if rows.len() < 2 {
+        if rows.len() < least {
             return false;
         }
         let paths = tab.paths();
+        self.open_names(side, Chosen { rows, paths }, given)
+    }
+
+    /// Opens the window for the items `chosen`, whatever the panes show, with the names `given` for them.
+    /// Whether it did, as [`AppState::open_batch_for`]; behind a window that shows already it waits for
+    /// its turn.
+    pub fn open_batch_on(&mut self, chosen: Chosen, given: Given) -> bool {
+        self.open_names(self.active, chosen, Some(given))
+    }
+
+    /// The window for `chosen`, asked for in pane `side`. None opens for no item, for a proposal with more
+    /// or fewer names than there are items, and while the app ends.
+    fn open_names(&mut self, side: usize, chosen: Chosen, given: Option<Given>) -> bool {
+        if chosen.rows.is_empty() || self.quitting {
+            return false;
+        }
+        let mut window = Batch::new(self.shell.batch.windows + 1, side, chosen);
+        if given.is_some_and(|given| !window.give(given)) {
+            return false;
+        }
         self.shell.batch.windows += 1;
-        let window = Batch::new(self.shell.batch.windows, side, Chosen { rows, paths });
         self.open(Modal::Batch(Box::new(window)));
         true
+    }
+
+    /// Puts the names `given` in the place of the rules of the window `id`, for whose items they were
+    /// made. Whether it did: that window may be closed by now, and another be open for as many items.
+    pub fn batch_given(&mut self, id: u64, given: Given) -> bool {
+        let window = self.batch_mut().filter(|window| window.id == id);
+        window.is_some_and(|window| window.give(given))
     }
 
     /// The window, while it is open: also under the one that asks for the name of a list of rules.
@@ -104,11 +133,13 @@ impl AppState {
 
     /// 적용 (or Enter) in the window: it closes, and a job gives the items their new names. While the
     /// worker has not answered for the rules as they are, that waits for it; while something is in the
-    /// way of an item, nothing happens.
+    /// way of an item, nothing happens. A name that is being written is taken first. Names that came
+    /// whole leave the rules that were used last alone.
     pub fn batch_confirmed(&mut self) -> Vec<Effect> {
         let Some(Modal::Batch(window)) = &mut self.modal else {
             return Vec::new();
         };
+        window.finish_edit();
         if !window.can_apply() {
             if window.failed {
                 window.asks_again();
@@ -121,8 +152,10 @@ impl AppState {
             .as_ref()
             .map(|preview| preview.names.clone())
             .unwrap_or_default();
-        let (rules, side) = (window.rules(), window.side);
-        self.shell.batch.settings.last = rules;
+        let side = window.side;
+        if window.given().is_none() {
+            self.shell.batch.settings.last = window.rules();
+        }
         self.close();
         let spec = JobSpec::RenameMany {
             items,
@@ -152,7 +185,8 @@ impl AppState {
         self.batch().is_some_and(|window| {
             // The list they were taken from takes them back.
             let kept = !settings.is_full() || window.preset.is_some();
-            kept && !window.drafts.is_empty() && window.odd().is_none()
+            let rules = window.given().is_none() && !window.drafts.is_empty();
+            kept && rules && window.odd().is_none()
         })
     }
 

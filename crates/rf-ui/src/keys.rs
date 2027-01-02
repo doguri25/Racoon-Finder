@@ -1083,6 +1083,33 @@ fn usage_bindings(os: Os) -> impl Iterator<Item = &'static (Chord, UsageKey)> {
     own.iter().chain(USAGE)
 }
 
+/// What a key of the system's own does in the window that gives many items new names ([`batch_key`],
+/// REN); the keys that go round it are those of every dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BatchKey {
+    /// The name of the row that the keys are on is written by hand.
+    Edit,
+}
+
+/// What `text`, held with `mods`, does on `os` in the table of that window; `None` for any other key.
+pub fn batch_key(text: &str, mods: Mods, os: Os) -> Option<BatchKey> {
+    bound(batch_bindings(os), text, mods)
+}
+
+/// How `os` writes the key of `key` there.
+pub fn batch_shortcut(key: BatchKey, os: Os) -> String {
+    batch_bindings(os)
+        .find(|(_, bound)| *bound == key)
+        .map(|(chord, _)| label(*chord, os))
+        .unwrap_or_default()
+}
+
+/// The same on every system: Enter, which gives an item another name in a list on macOS, gives all of
+/// them theirs here.
+fn batch_bindings(_os: Os) -> impl Iterator<Item = &'static (Chord, BatchKey)> {
+    BATCH.iter()
+}
+
 /// What a key does in the PDF viewer ([`pdf_key`], VIEW-05).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PdfKey {
@@ -1932,6 +1959,9 @@ static MACOS_USAGE: &[(Chord, UsageKey)] = &[
     (c('r', CMD), UsageKey::Again),
     (c('w', CMD), UsageKey::Close),
 ];
+
+/// The keys of the table of new names.
+static BATCH: &[(Chord, BatchKey)] = &[(k(Key::F2, NONE), BatchKey::Edit)];
 
 /// The PDF viewer's keys on every system.
 static PDF: &[(Chord, PdfKey)] = &[
@@ -3613,6 +3643,19 @@ mod tests {
             let up = key(Key::UpArrow);
             assert_eq!(command_for(&up, mods, os), Some(Command::Up));
             assert_eq!(usage_key(&up, mods, os), Some(U::Leave));
+        }
+    }
+
+    #[test]
+    fn the_table_of_new_names_has_one_key_of_its_own() {
+        for os in [Os::Windows, Os::MacOs, Os::Other] {
+            let does = |key: Key, mods: Mods| batch_key(&self::key(key), mods, os);
+            assert_eq!(does(Key::F2, NONE), Some(BatchKey::Edit));
+            // Enter gives all of them their names, also where it renames in a list.
+            for (key, mods) in [(Key::Return, NONE), (Key::F2, SHIFT), (Key::F2, CTRL)] {
+                assert_eq!(does(key, mods), None, "{os:?} {mods:?}");
+            }
+            assert_eq!(batch_shortcut(BatchKey::Edit, os), "F2");
         }
     }
 

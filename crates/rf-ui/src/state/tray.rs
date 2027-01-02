@@ -134,6 +134,8 @@ impl AppState {
         if self.background {
             return Vec::new();
         }
+        // Nobody waits for the check of a key any more: it would go on unseen.
+        let mut effects = self.ai_closing();
         let over = self.modal.take().into_iter().chain(self.later.drain(..));
         self.behind
             .extend(over.filter(|modal| matches!(modal, Modal::Recovery(_))));
@@ -142,7 +144,8 @@ impl AppState {
         self.drop_empty_ask();
         self.background = true;
         self.folders_rest = true;
-        vec![Effect::ToTray]
+        effects.push(Effect::ToTray);
+        effects
     }
 
     /// Whether the last window hides at its close button instead of ending the app: in a

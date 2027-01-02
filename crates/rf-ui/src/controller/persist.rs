@@ -706,6 +706,7 @@ impl Controller {
             settings.on_error = state.on_error();
             settings.transfers = state.transfer_settings();
             settings.rename = state.rename_settings().clone();
+            settings.ai = state.ai_settings().clone();
             settings.pick_start = state.pick_start();
             settings.open_in = state.open_in();
             settings.archives = state.archive_settings();

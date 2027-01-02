@@ -19,6 +19,7 @@ use slint::platform::Key;
 use std::sync::Arc;
 
 mod address;
+mod ai;
 mod archive;
 mod batch;
 mod beside;

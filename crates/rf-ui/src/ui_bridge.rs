@@ -87,8 +87,12 @@ use crate::{
     UsageKeys, UsageWindow, VisitEntry,
 };
 
+mod ai;
 mod sizes;
 
+pub use ai::{
+    SentLines, ai_grade, ai_send_head, ai_service, ai_stop_after, ai_view, trouble_buttons,
+};
 use sizes::RowSizes;
 
 /// What separates the parts of a pane's status line in `PaneView.status`:
@@ -3572,6 +3576,7 @@ pub fn dialog_kind(modal: Option<&Modal>, quitting: bool) -> DialogKind {
         Some(Modal::Batch(_)) => DialogKind::Batch,
         Some(Modal::Tags(_)) => DialogKind::Tags,
         Some(Modal::LabelNames(_)) => DialogKind::LabelNames,
+        Some(Modal::Ai(_)) => DialogKind::Ai,
         Some(Modal::Properties) => DialogKind::Properties,
     }
 }

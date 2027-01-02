@@ -152,6 +152,11 @@ batch-sum-no-rules = Add at least one rule
 batch-sum-looking = Checking the folder for items with the same names
 batch-sum-failed = The new names could not be worked out. Choose Apply to try again
 
+## Proposed names
+
+# $key: the key that changes the name of a row (F2).
+batch-given = While the proposed names are used, the rules are not. Double-click a row or press { $key } to change its name
+
 ## Presets
 
 batch-preset-last = Rules Used Last

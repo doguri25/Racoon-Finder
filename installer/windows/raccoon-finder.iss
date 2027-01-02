@@ -148,22 +148,23 @@ english.RfQuitRunning=Raccoon Finder is still running, so nothing was installed.
 korean.RfQuitRunning=Raccoon Finder가 아직 실행 중이라 아무것도 설치하지 않았습니다. 끝나지 않은 작업을 묻고 있으면 답한 뒤, Raccoon Finder를 끝내고(트레이 아이콘에서도 끝낼 수 있습니다) 다시 설치하세요.
 english.RfBackupAsk=Back up the settings before uninstalling?%n%nYes copies the settings file to RaccoonFinder-settings-backup.toml in your Documents folder.
 korean.RfBackupAsk=삭제하기 전에 설정을 백업할까요?%n%n"예"를 누르면 설정 파일을 문서 폴더의 RaccoonFinder-settings-backup.toml로 복사합니다.
-english.RfCleanupNotStarted=The program that cleans up the app's data couldn't be started. Uninstalling goes on.%nIf the folders %APPDATA%\RaccoonFinder and %LOCALAPPDATA%\RaccoonFinder are still there, delete them yourself.
-korean.RfCleanupNotStarted=앱의 데이터를 정리하는 프로그램을 실행하지 못했습니다. 프로그램은 계속 삭제합니다.%n%APPDATA%\RaccoonFinder 와 %LOCALAPPDATA%\RaccoonFinder 폴더가 남아 있으면 직접 지워 주세요.
+english.RfCleanupNotStarted=The program that cleans up the app's data couldn't be started. Uninstalling goes on.%nIf the folders %APPDATA%\RaccoonFinder and %LOCALAPPDATA%\RaccoonFinder are still there, delete them yourself. If you saved AI keys, look in Windows Credential Manager too, and delete the entries whose names begin with io.github.doguri25.RaccoonFinder.
+korean.RfCleanupNotStarted=앱의 데이터를 정리하는 프로그램을 실행하지 못했습니다. 프로그램은 계속 삭제합니다.%n%APPDATA%\RaccoonFinder 와 %LOCALAPPDATA%\RaccoonFinder 폴더가 남아 있으면 직접 지워 주세요. AI 키를 저장해 두었다면 Windows 자격 증명 관리자도 열어 이름이 io.github.doguri25.RaccoonFinder. 로 시작하는 항목을 지워 주세요.
 ; Exit codes 3 and 4 of --cleanup, and the replacement still in place: the uninstall stops before
-; any file is removed, and running the uninstaller again does the whole removal. RfWinxNoRecord is
+; any file is removed, and running the uninstaller again does the whole removal. In the last case
+; the saved AI keys can be gone by then: --cleanup forgets them first. RfWinxNoRecord is
 ; the same stop once --cleanup has finished (exit code 0) with the replacement still in place: the
 ; app had no record of the keys, so its data is gone and only the program is kept.
 english.RfCleanupRunning=Raccoon Finder is still running, so nothing was removed. Quit it and run the uninstaller again.
 korean.RfCleanupRunning=Raccoon Finder가 아직 실행 중이라 아무것도 지우지 않았습니다. 앱을 끝낸 뒤 제거 프로그램을 다시 실행하세요.
 english.RfBackupFailed=The settings couldn't be backed up, so nothing was removed (exit code 4).%nRun the uninstaller again and answer No to the backup question.
 korean.RfBackupFailed=설정을 백업하지 못해 아무것도 지우지 않았습니다 (종료 코드 4).%n제거 프로그램을 다시 실행하고 백업 질문에 "아니요"를 누르세요.
-english.RfWinxStillOn=Folders are still set to open in Raccoon Finder, so nothing was removed: without the program, folders would no longer open.%nStart Raccoon Finder, untick View ▸ Settings ▸ Replace File Explorer (Experimental) ▸ On, quit it, and run the uninstaller again. If Raccoon Finder doesn't start, install it again first.
-korean.RfWinxStillOn=폴더가 아직 Raccoon Finder에서 열리도록 되어 있어 아무것도 지우지 않았습니다. 지금 프로그램을 지우면 폴더가 열리지 않습니다.%nRaccoon Finder를 실행한 뒤 보기 ▸ 설정 ▸ 탐색기 대체 (실험적) ▸ 켜기의 체크를 풀고, 앱을 끝낸 뒤 제거 프로그램을 다시 실행하세요. Raccoon Finder가 실행되지 않으면 먼저 다시 설치하세요.
+english.RfWinxStillOn=Folders are still set to open in Raccoon Finder, so the program was kept: without it, folders would no longer open. Saved AI keys may already have been deleted.%nStart Raccoon Finder, untick View ▸ Settings ▸ Replace File Explorer (Experimental) ▸ On, quit it, and run the uninstaller again. If Raccoon Finder doesn't start, install it again first.
+korean.RfWinxStillOn=폴더가 아직 Raccoon Finder에서 열리도록 되어 있어 프로그램을 지우지 않았습니다. 지금 프로그램을 지우면 폴더가 열리지 않습니다. 저장해 둔 AI 키는 이미 지워졌을 수 있습니다.%nRaccoon Finder를 실행한 뒤 보기 ▸ 설정 ▸ 탐색기 대체 (실험적) ▸ 켜기의 체크를 풀고, 앱을 끝낸 뒤 제거 프로그램을 다시 실행하세요. Raccoon Finder가 실행되지 않으면 먼저 다시 설치하세요.
 english.RfWinxNoRecord=Folders are still set to open in Raccoon Finder, but the app has no record of the values to put back. Its settings and cache were removed; the program was kept, because without it folders would no longer open.%nOpen the Registry Editor, go to HKEY_CURRENT_USER\Software\Classes, delete each command key of the File Explorer replacement whose value names rf-open.exe (the list of keys is in installer/windows/README.md in the project's repository), and run the uninstaller again.
 korean.RfWinxNoRecord=폴더가 아직 Raccoon Finder에서 열리도록 되어 있지만, 앱에 되돌릴 값의 기록이 없습니다. 설정과 캐시는 지웠고, 프로그램은 남겨 두었습니다. 지금 프로그램을 지우면 폴더가 열리지 않습니다.%n레지스트리 편집기에서 HKEY_CURRENT_USER\Software\Classes 아래 탐색기 대체 키 가운데 값에 rf-open.exe가 들어 있는 command 키만 지운 뒤(키 목록은 저장소의 installer/windows/README.md에 있습니다) 제거 프로그램을 다시 실행하세요.
-english.RfCleanupPartly=Not all of the app's data could be cleaned up (exit code [code]).%nUninstalling goes on. If the folders %APPDATA%\RaccoonFinder and %LOCALAPPDATA%\RaccoonFinder are still there, delete them yourself.
-korean.RfCleanupPartly=앱의 데이터를 모두 정리하지 못했습니다 (종료 코드 [code]).%n프로그램은 계속 삭제합니다. %APPDATA%\RaccoonFinder 와 %LOCALAPPDATA%\RaccoonFinder 폴더가 남아 있으면 직접 지워 주세요.
+english.RfCleanupPartly=Not all of the app's data could be cleaned up (exit code [code]).%nUninstalling goes on. If the folders %APPDATA%\RaccoonFinder and %LOCALAPPDATA%\RaccoonFinder are still there, delete them yourself. If you saved AI keys, look in Windows Credential Manager too, and delete the entries whose names begin with io.github.doguri25.RaccoonFinder.
+korean.RfCleanupPartly=앱의 데이터를 모두 정리하지 못했습니다 (종료 코드 [code]).%n프로그램은 계속 삭제합니다. %APPDATA%\RaccoonFinder 와 %LOCALAPPDATA%\RaccoonFinder 폴더가 남아 있으면 직접 지워 주세요. AI 키를 저장해 두었다면 Windows 자격 증명 관리자도 열어 이름이 io.github.doguri25.RaccoonFinder. 로 시작하는 항목을 지워 주세요.
 
 ; What an install under the app's earlier names (0.7.1 and before, identity::EARLIER_DISPLAY_NAME)
 ; put in place under those names and no entry below replaces: its program and its shortcuts,
@@ -404,7 +405,7 @@ end;
 // uninstall log is processed, so no file is removed and the uninstaller can be run again.
 procedure StopUninstall(const Why, MessageName: String);
 begin
-  Log('stopping the uninstall, nothing removed: ' + Why);
+  Log('stopping the uninstall, no file removed: ' + Why);
   if not UninstallSilent then
     SuppressibleMsgBox(CustomMessage(MessageName), mbError, MB_OK, IDOK);
   Abort;
@@ -446,11 +447,12 @@ end;
 
 // Runs before the files are deleted (usUninstall comes before the uninstall log is processed),
 // while raccoon-finder.exe and rf-open.exe are still there. --cleanup asks a running app to quit,
-// puts back what the app changed (the File Explorer replacement and the start at sign-in too), and
-// deletes its settings, cache and logs. The uninstall stops, removing nothing, when the user can fix
-// the cause and run the uninstaller again: the app still runs (3) or the backup failed (4), which
-// both leave the replacement in place; or the replacement still runs this rf-open.exe once --cleanup is over,
-// however it ended, and deleting the launcher would leave folders that no longer open. In that
+// deletes the saved AI keys, puts back what the app changed (the File Explorer replacement and the
+// start at sign-in too), and deletes its settings, cache and logs. The uninstall stops, removing no
+// file, when the user can fix the cause and run the uninstaller again: the app still runs (3) or the
+// backup failed (4), which both leave the replacement in place; or the replacement still runs this
+// rf-open.exe once --cleanup is over, however it ended, and deleting the launcher would leave folders
+// that no longer open. In that
 // last case after a --cleanup that finished (0), the app's data is already gone and only the
 // program is kept (RfWinxNoRecord). Any other failure is reported (unless silent) and the
 // uninstall goes on.

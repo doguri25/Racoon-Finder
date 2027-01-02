@@ -609,6 +609,7 @@ impl AppState {
                 question.id,
                 rf_jobs::PreflightAnswer::Cancel,
             ))],
+            Some(Modal::Ai(_)) => self.ai_closing(),
             _ => Vec::new(),
         };
         self.close();
@@ -1624,10 +1625,10 @@ impl AppState {
     }
 
     /// F2: the window for the names of several items when several are selected
-    /// ([`AppState::open_batch`]); else the name window for the cursor's row, once the user put the
+    /// ([`AppState::open_batch_for`]); else the name window for the cursor's row, once the user put the
     /// cursor there and while it is not unselected (or else the first selected row).
     pub(super) fn rename(&mut self, side: usize) -> Vec<Effect> {
-        if self.open_batch(side) {
+        if self.open_batch_for(side, 2, None) {
             return Vec::new();
         }
         let tab = self.tab(side);

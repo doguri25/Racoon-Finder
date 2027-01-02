@@ -11,7 +11,10 @@ use super::archive::in_archive;
 use super::deep::{a_file, flat};
 use super::drag::the_submit;
 use super::*;
-use crate::batch::{Batch, Field, Look, MAX_PRESETS, Planned, RuleKind, plan};
+use crate::batch::{
+    Batch, Chosen, Field, Given, Look, MAX_PRESETS, Planned, RowPlan, RuleKind, Trouble, plan,
+    plan_given,
+};
 use crate::dialogs::{Modal, NameCheck};
 use crate::facts::Known;
 use crate::settings::{Preset, RenameSettings};
@@ -32,13 +35,16 @@ fn the_window(state: &AppState) -> &Batch {
     state.batch().expect("the window is open")
 }
 
-/// What the worker says of the rules as they are.
+/// What the worker says of the rules, or of the names that came whole, as they are.
 fn planned(state: &AppState) -> Planned {
     let window = the_window(state);
     let chosen = &window.chosen;
     let token = CancelToken::new();
     let look = Look::at(chosen, &Vfs::with_local(), &TimeZone::UTC, &token);
-    let found = plan(&window.rules(), chosen, &look, &Known::default(), || false);
+    let found = match window.given() {
+        Some(given) => plan_given(given, chosen, &look, || false).map(Ok),
+        None => plan(&window.rules(), chosen, &look, &Known::default(), || false),
+    };
     Planned {
         id: window.id,
         number: window.number,
@@ -497,4 +503,421 @@ fn the_menus_offer_the_rules_the_variables_and_the_lists() {
         "{ids:?}"
     );
     assert_eq!(below, ["forget:0", "forget:1"]);
+}
+
+fn given(names: &[Option<&str>]) -> Given {
+    Given {
+        names: names.iter().map(|name| name.map(str::to_owned)).collect(),
+    }
+}
+
+/// The window over `d`, `a.txt`, `b.txt` and `c.txt`, for which `names` came whole.
+fn window_with(names: &[Option<&str>]) -> AppState {
+    let mut state = window();
+    let id = the_window(&state).id;
+    assert!(state.batch_given(id, given(names)));
+    state
+}
+
+/// The names that the job of `effects` gives.
+fn names_of(effects: &[Effect]) -> Vec<NewName> {
+    let (spec, _) = the_submit(effects);
+    let JobSpec::RenameMany { items, .. } = spec else {
+        panic!("another job: {spec:?}");
+    };
+    items
+}
+
+/// Opens the field of row `at`, and types `text` in the place of what it holds.
+fn write_in(state: &mut AppState, at: usize, text: &str) {
+    state.change_batch(|window| {
+        window.edit(at);
+        assert_eq!(window.editing.as_ref().map(|field| field.row), Some(at));
+        window.type_name(text);
+    });
+}
+
+fn row(state: &AppState, at: usize) -> RowPlan {
+    let preview = the_window(state).preview.as_ref().expect("an answer");
+    preview.rows[at].clone()
+}
+
+#[test]
+fn names_that_came_whole_are_given_in_one_job() {
+    let mut state = window_with(&[None, Some("가.txt"), Some("나.txt"), None]);
+    assert!(the_window(&state).takes_apply(), "it waits for the worker");
+    assert_eq!(answer(&mut state), []);
+    let expected = [new_name("a.txt", "가.txt"), new_name("b.txt", "나.txt")];
+    assert_eq!(names_of(&state.batch_confirmed()), expected);
+    assert!(state.modal().is_none(), "the window closed");
+}
+
+/// The user changes a name by hand: what is in its way is looked for once more, and an answer for the
+/// names before that says nothing of it.
+#[test]
+fn an_edited_row_is_looked_at_again() {
+    let mut state = window_with(&[None, Some("가.txt"), Some("가.txt"), None]);
+    answer(&mut state);
+    assert_eq!(row(&state, 1).trouble, Some(Trouble::Twice));
+    assert!(!the_window(&state).takes_apply());
+
+    // What came for the names as they were is no answer for these.
+    let old = planned(&state);
+    let number = the_window(&state).number;
+    write_in(&mut state, 2, "나.txt");
+    assert_eq!(the_window(&state).number, number, "not before it is done");
+    state.change_batch(Batch::finish_edit);
+    let window = the_window(&state);
+    assert_eq!(window.number, number + 1);
+    assert!(window.editing.is_none() && !window.is_current());
+    assert_eq!(state.batch_planned(old), []);
+    assert!(!the_window(&state).is_current());
+    answer(&mut state);
+    assert_eq!(row(&state, 1).trouble, None);
+    let expected = [new_name("a.txt", "가.txt"), new_name("b.txt", "나.txt")];
+    assert_eq!(names_of(&state.batch_confirmed()), expected);
+}
+
+/// The answer for the names before comes while a row is written: what is typed stays, and so does the
+/// field.
+#[test]
+fn an_answer_leaves_the_row_that_is_written_alone() {
+    let mut state = window_with(&[None, Some("가.txt"), None, None]);
+    write_in(&mut state, 1, "여행.tx");
+    let opened = the_window(&state).opened;
+    answer(&mut state);
+    let window = the_window(&state);
+    let field = window.editing.as_ref().expect("the field");
+    assert_eq!((field.row, field.text.as_str()), (1, "여행.tx"));
+    assert_eq!(window.opened, opened, "it does not open anew");
+    state.change_batch(Batch::finish_edit);
+    answer(&mut state);
+    let expected = [new_name("a.txt", "여행.tx")];
+    assert_eq!(names_of(&state.batch_confirmed()), expected);
+}
+
+/// The field opens with the name the item is to get, or with its own; what is not changed in it changes
+/// nothing, and Esc takes back what was typed.
+#[test]
+fn an_edit_that_is_taken_back_changes_nothing() {
+    let mut state = window_with(&[None, Some("가.b.txt"), None, None]);
+    answer(&mut state);
+    let number = the_window(&state).number;
+    for (at, text, end) in [(0, "d", 1), (1, "가.b.txt", 5), (2, "b.txt", 1)] {
+        state.change_batch(|window| window.edit(at));
+        let field = the_window(&state).editing.clone().expect("the field");
+        assert_eq!((field.text.as_str(), field.end), (text, end));
+        // Enter right away, letters that are taken out again, and Esc.
+        state.change_batch(Batch::finish_edit);
+        write_in(&mut state, at, "다른 것");
+        state.change_batch(|window| window.type_name(text));
+        state.change_batch(Batch::finish_edit);
+        write_in(&mut state, at, "다른 것");
+        state.change_batch(Batch::drop_edit);
+        assert!(the_window(&state).editing.is_none());
+    }
+    let window = the_window(&state);
+    assert_eq!(window.number, number, "nobody asks the worker");
+    let names = &window.given().expect("the names").names;
+    assert_eq!(*names, given(&[None, Some("가.b.txt"), None, None]).names);
+    // A name that is given back to the item is no new one.
+    write_in(&mut state, 1, "a.txt");
+    state.change_batch(Batch::finish_edit);
+    answer(&mut state);
+    assert_eq!(the_window(&state).number, number + 1);
+    assert_eq!(
+        the_window(&state)
+            .preview
+            .as_ref()
+            .map(|found| found.counts.changes),
+        Some(0)
+    );
+}
+
+/// Another row, 다음 문제 and 적용 take what is typed with them, as Enter does.
+#[test]
+fn what_is_typed_is_taken_wherever_the_user_goes() {
+    let goes: [fn(&mut AppState); 4] = [
+        |state| state.change_batch(|window| window.go_to_row(3)),
+        |state| state.change_batch(|window| window.edit(3)),
+        |state| state.change_batch(Batch::go_to_trouble),
+        |state| assert_eq!(state.batch_confirmed(), []),
+    ];
+    for (at, go) in goes.into_iter().enumerate() {
+        let mut state = window_with(&[None, Some("가.txt"), None, None]);
+        answer(&mut state);
+        write_in(&mut state, 1, "나.txt");
+        go(&mut state);
+        let names = &the_window(&state).given().expect("the names").names;
+        assert_eq!(names[1].as_deref(), Some("나.txt"), "{at}");
+    }
+
+    // 적용 waits for the worker to look at what was typed, also when nothing was to do before.
+    let mut state = window_with(&[None; 4]);
+    answer(&mut state);
+    assert!(!the_window(&state).takes_apply());
+    write_in(&mut state, 1, "나.txt");
+    assert!(the_window(&state).takes_apply());
+    assert_eq!(state.batch_confirmed(), []);
+    assert!(the_window(&state).confirming);
+    // Another row is written meanwhile: nothing is given before the user says so once more.
+    write_in(&mut state, 2, "다");
+    assert_eq!(answer(&mut state), []);
+    assert!(the_window(&state).editing.is_some(), "the window stays");
+    state.change_batch(Batch::drop_edit);
+    assert_eq!(
+        names_of(&state.batch_confirmed()),
+        [new_name("a.txt", "나.txt")]
+    );
+}
+
+#[test]
+fn a_name_that_rules_make_is_not_written_by_hand() {
+    let mut state = window();
+    answer(&mut state);
+    let before = the_window(&state).clone();
+    state.change_batch(|window| {
+        window.edit(1);
+        window.type_name("x");
+        window.finish_edit();
+        window.name_edited(1, "x");
+        window.take_back();
+    });
+    assert_eq!(*the_window(&state), before);
+}
+
+/// The names are no rules: neither the rules that were used last nor a kept list learn anything of them.
+#[test]
+fn given_names_do_not_become_the_last_rules() {
+    let mut state = window();
+    let (last, kept) = (vec![named("{n}")], vec![preset("여행", "여행 {n}")]);
+    let settings = RenameSettings::new(last.clone(), kept.clone());
+    state.set_rename_settings(settings);
+    state.batch_taken(Some(0));
+    let id = the_window(&state).id;
+    let names = given(&[None, Some("가.txt"), None, None]);
+    assert!(state.batch_given(id, names));
+    assert!(!state.batch_can_keep());
+    state.batch_keep();
+    assert!(matches!(state.modal(), Some(Modal::Batch(_))));
+    answer(&mut state);
+    assert_eq!(names_of(&state.batch_confirmed()).len(), 1);
+    assert_eq!(state.rename_settings().last, last);
+    assert_eq!(state.rename_settings().presets, kept);
+}
+
+/// The rules rest while the names are there: nothing that is done to them takes the names away, and only
+/// 제안 버리기 does, which brings the rules back as they were.
+#[test]
+fn a_rule_changed_takes_the_proposal_away_only_after_asking() {
+    let mut state = window();
+    state.set_rename_settings(RenameSettings::new(vec![named("{n}")], Vec::new()));
+    template(&mut state, "{n}");
+    state.change_batch(|window| window.add(RuleKind::Case));
+    answer(&mut state);
+    let (rules, at) = (the_window(&state).rules(), the_window(&state).at);
+    let id = the_window(&state).id;
+    assert!(state.batch_given(id, given(&[None, Some("가.txt"), None, None])));
+    answer(&mut state);
+    let before = the_window(&state).clone();
+    let changes: [fn(&mut Batch); 10] = [
+        |window| window.add(RuleKind::Tidy),
+        Batch::remove,
+        |window| window.shift(true),
+        |window| window.flip(0),
+        |window| window.choose(0),
+        |window| window.choose_of(Field::Letters, 2),
+        |window| window.type_text(Field::Text, "x"),
+        |window| window.flip_box(Field::Spaces),
+        |window| window.insert(rf_rename::Variable::Name, 0),
+        |window| window.take(&[named("x")], None),
+    ];
+    for (at, change) in changes.into_iter().enumerate() {
+        state.change_batch(change);
+        assert_eq!(*the_window(&state), before, "{at}");
+    }
+    state.batch_taken(None);
+    assert_eq!(*the_window(&state), before);
+
+    write_in(&mut state, 2, "쓰다 만 것");
+    state.change_batch(Batch::take_back);
+    let window = the_window(&state);
+    assert!(window.given().is_none() && window.editing.is_none());
+    assert_eq!((window.rules(), window.at), (rules, at));
+    assert_ne!(window.serial, before.serial, "the fields of the rule show");
+    answer(&mut state);
+    let items = names_of(&state.batch_confirmed());
+    assert_eq!(items[1], new_name("a.txt", "2.txt"));
+}
+
+/// Rules that cannot be followed, or a number field that holds none, are in the way of no name that came
+/// whole; once the rules are back they say so again.
+#[test]
+fn rules_that_are_wrong_rest_too() {
+    let mut state = window();
+    template(&mut state, "{nothing}");
+    state.change_batch(|window| {
+        window.add(RuleKind::Number);
+        window.type_text(Field::Digits, "x");
+    });
+    answer(&mut state);
+    assert!(words::batch_problem(the_window(&state)).is_some());
+    let id = the_window(&state).id;
+    assert!(state.batch_given(id, given(&[None, Some("가.txt"), None, None])));
+    answer(&mut state);
+    let window = the_window(&state);
+    assert_eq!(words::batch_problem(window), None);
+    assert!(window.can_apply());
+    // That no worker answers is said all the same.
+    write_in(&mut state, 1, "나.txt");
+    state.change_batch(Batch::finish_edit);
+    let (id, number) = (the_window(&state).id, the_window(&state).number);
+    state.batch_failed(id, number);
+    assert!(words::batch_problem(the_window(&state)).is_some());
+    state.change_batch(Batch::take_back);
+    answer(&mut state);
+    assert!(words::batch_problem(the_window(&state)).is_some());
+    assert!(!the_window(&state).takes_apply());
+}
+
+/// A proposal that took its time goes to the window it was made for, and to no other that is open by
+/// then, however many items that has; nor one with more or fewer names than there are items.
+#[test]
+fn a_proposal_goes_to_its_own_window_alone() {
+    let names = [None, Some("가.txt"), None, None];
+    let mut state = window();
+    let id = the_window(&state).id;
+    assert!(!state.batch_given(id, given(&names[..3])));
+    assert!(the_window(&state).given().is_none());
+    state.dialog_cancelled();
+    assert!(!state.batch_given(id, given(&names)), "it is closed");
+    press(&mut state, &special(Key::F2), NONE);
+    assert_eq!(the_window(&state).chosen.rows.len(), 4);
+    assert!(!state.batch_given(id, given(&names)));
+    assert!(the_window(&state).given().is_none());
+    // Also while the name of a list of rules is asked for over it.
+    let id = the_window(&state).id;
+    state.batch_keep();
+    assert!(matches!(state.modal(), Some(Modal::Name(_))));
+    assert!(state.batch_given(id, given(&names)));
+    state.name_confirmed("내 규칙");
+    assert_eq!(state.rename_settings().presets.len(), 1);
+    assert!(the_window(&state).given().is_some());
+}
+
+/// What is selected, how the list is sorted and what it shows change behind the window: the names stay
+/// with the files that they were made for.
+#[test]
+fn the_names_stay_with_their_files_whatever_the_pane_shows() {
+    let mut state = window_with(&[None, Some("가.txt"), None, Some("다.txt")]);
+    write_in(&mut state, 2, "나.txt");
+    state.click_row(LEFT, 0, false, false);
+    assert_eq!(selected(&state, LEFT), [0]);
+    // Another program changed much in the folder: it is read anew, and sorted another way.
+    let generation = state.panes()[LEFT].active_tab().generation();
+    let request = the_load(&state.loaded(LoadEvent::Rescan { generation }));
+    state.loaded(LoadEvent::Listed {
+        generation: request.generation,
+        entries: vec![file("b.txt"), file("z.txt")],
+    });
+    state.sort(LEFT, SortKey::Size);
+    assert_eq!(rows(&state, LEFT), ["b.txt", "z.txt"]);
+    state.change_batch(Batch::finish_edit);
+    answer(&mut state);
+    let expected = [
+        new_name("a.txt", "가.txt"),
+        new_name("b.txt", "나.txt"),
+        new_name("c.txt", "다.txt"),
+    ];
+    assert_eq!(names_of(&state.batch_confirmed()), expected);
+}
+
+/// One file alone has the window when it is asked for so: F2 gives it a field of its own.
+#[test]
+fn one_file_opens_with_least_one() {
+    let mut state = ready(vec![file("a.txt"), file("b.txt")], vec![]);
+    assert!(!state.open_batch_for(LEFT, 1, None), "nothing is selected");
+    state.click_row(LEFT, 0, false, false);
+    assert!(!state.open_batch_for(LEFT, 2, None));
+    assert!(state.batch().is_none());
+    assert!(state.open_batch_for(LEFT, 1, None));
+    assert_eq!(the_window(&state).chosen.rows.len(), 1);
+    assert!(the_window(&state).given().is_none());
+    state.dialog_cancelled();
+    // With names, as many as there are items.
+    assert!(!state.open_batch_for(LEFT, 1, Some(given(&[None, None]))));
+    assert!(state.batch().is_none());
+    assert!(state.open_batch_for(LEFT, 1, Some(given(&[Some("가.txt")]))));
+    answer(&mut state);
+    assert_eq!(
+        names_of(&state.batch_confirmed()),
+        [new_name("a.txt", "가.txt")]
+    );
+
+    // An archive gives names one at a time.
+    let mut state = in_archive();
+    press(&mut state, "a", CTRL);
+    assert!(!state.open_batch_for(LEFT, 1, None));
+}
+
+/// Files of several folders come with the folder that they are below; the pane may show another.
+#[test]
+fn files_of_several_folders_open_as_they_are() {
+    let of_many = flat(vec![
+        a_file("x/one.txt"),
+        a_file("y/one.txt"),
+        a_file("z.txt"),
+    ]);
+    let tab = of_many.panes()[LEFT].active_tab();
+    let top = tab.location().clone();
+    let chosen = || Chosen {
+        rows: tab.visible().to_vec(),
+        paths: tab.paths(),
+    };
+    let ways: Vec<String> = chosen()
+        .rows
+        .iter()
+        .map(|row| row.name.to_string_lossy().replace('\\', "/"))
+        .collect();
+    let new = |way: &str| (way != "z.txt").then_some("둘.txt");
+    let names: Vec<Option<&str>> = ways.iter().map(|way| new(way)).collect();
+
+    let mut state = ready(vec![file("a.txt")], vec![]);
+    assert!(!state.open_batch_on(chosen(), given(&names[..2])));
+    let none = Chosen {
+        rows: Vec::new(),
+        ..chosen()
+    };
+    assert!(!state.open_batch_on(none, given(&[])));
+    assert!(state.batch().is_none());
+    assert!(state.open_batch_on(chosen(), given(&names)));
+    assert_eq!(answer(&mut state), []);
+    // One name in two folders is in nobody's way.
+    let counts = the_window(&state)
+        .preview
+        .as_ref()
+        .expect("an answer")
+        .counts;
+    assert_eq!((counts.changes, counts.same, counts.troubles), (2, 1, 0));
+    let items = names_of(&state.batch_confirmed());
+    let at = |folder: &str| NewName {
+        path: top
+            .join(folder)
+            .and_then(|inside| inside.join("one.txt"))
+            .expect("a name"),
+        name: "둘.txt".to_owned(),
+    };
+    assert_eq!(items, [at("x"), at("y")]);
+}
+
+/// The names of the user's files are not written for a developer.
+#[test]
+fn what_is_proposed_and_typed_stays_out_of_the_log() {
+    let mut state = window_with(&[None, Some("비밀.txt"), None, None]);
+    write_in(&mut state, 1, "더 비밀.txt");
+    let shown = format!("{:?}", the_window(&state));
+    assert!(
+        shown.contains("Given") && !shown.contains("비밀"),
+        "{shown}"
+    );
 }

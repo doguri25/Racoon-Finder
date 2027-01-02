@@ -135,6 +135,7 @@ use crate::state::{
     by_trash, dropped_effect, preview_width, start_folders, start_place,
 };
 use crate::stickers::past::Said;
+use crate::stopping::Stopping;
 use crate::ui_bridge::{
     self, PaneModels, PickModels, PreviewModels, PropertiesModels, RecentBlock, RecentFolder,
     RowSlot, SEARCH_NAMES, TreeRows, post,
@@ -145,6 +146,7 @@ use crate::{
     JobWindow, MainWindow, RecentRowView, StatusFit, TabDrop, VisitEntry, open, words,
 };
 
+mod ai;
 mod app_menu;
 mod archive;
 mod asked;
@@ -439,7 +441,7 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
     let Startup {
         mut start,
         hidden,
-        settings,
+        mut settings,
         saver,
         collections,
         files,
@@ -457,7 +459,10 @@ pub fn begin(window: &MainWindow, startup: Startup, jobs: Jobs) -> WindowId {
         update: update_way,
     } = startup;
     let (collections, collections_backup) = KeptCollections::of(collections, &saver);
+    let ai = crate::ai::desk(paths.mode());
+    crate::ai::start(&ai, &mut settings.ai);
     let mut shared = Shared::new(jobs, files, settings.clone(), saver);
+    shared.ai = Arc::new(ai);
     shared.collections = Rc::new(collections);
     shared.stickers = Rc::new(KeptStickers::new(paths.data_dir().to_owned()));
     winx::set_run(
@@ -793,8 +798,9 @@ const PRINT_WAIT: Duration = Duration::from_secs(20);
 /// What the app's end does on a worker, after the windows' part ([`End`]): the cancelled cuts
 /// the clipboard may still hold are emptied (waiting [`CLEAR_AT_END`] at most for them all; one
 /// that stays is noted in the log), `last`, the text of the settings, the collections, and the labels
-/// and tags are written (waiting [`FINAL_SAVE_WAIT`] at most for them all), the update's check or download, told to stop, ends (waiting
-/// [`update::STOP_WAIT`] at most: curl does not outlive the app, nor what it wrote), then the
+/// and tags are written (waiting [`FINAL_SAVE_WAIT`] at most for them all), the update's check or
+/// download and what is asked of a service of AI, told to stop, end (waiting
+/// [`update::STOP_WAIT`] at most for them all: curl does not outlive the app, nor what it wrote), then the
 /// engine shuts down and the jobs' questions are released ([`Jobs::close_down`]), the copies made
 /// of files in archives to open them are deleted ([`Files::delete_copies`]), and the last
 /// notification, of the jobs that ended behind the tray icon, is waited for ([`NOTICE_WAIT`] at
@@ -809,7 +815,7 @@ fn end_work(end: End) {
         collections,
         stickers,
         cleared,
-        update,
+        network,
         files,
     } = end;
     // One wait for all the windows' cuts: the clipboard is one.
@@ -833,7 +839,7 @@ fn end_work(end: End) {
     if let Some(stickers) = stickers {
         stickers.save_within(until.saturating_duration_since(Instant::now()));
     }
-    update.wait(update::STOP_WAIT);
+    network.wait(update::STOP_WAIT);
     jobs.close_down(QUIT_TIMEOUT);
     // After the jobs, which may be making one.
     files.delete_copies();
@@ -891,8 +897,9 @@ struct End {
     /// The answers of the clipboard's workers to the emptying of the cancelled cuts, one for
     /// each window that had one due.
     cleared: Vec<Receiver<Result<bool, ClipboardFailure>>>,
-    /// The update's check or download, told to stop ([`update::stop`]).
-    update: update::Stopping,
+    /// What uses the network, told to stop: the update's check or download ([`update::stop`]), and
+    /// what is asked of a service of AI ([`crate::ai::desk::Desk::stop_all`]).
+    network: Stopping,
     files: Files,
 }
 
@@ -908,11 +915,14 @@ fn log_cut_left(why: &str) {
 }
 
 /// Drops the windows' controllers of this thread, which stops every listing and watch, and
-/// stops an update's check or download under way, waiting [`update::STOP_WAIT`] at most for it
-/// (nothing is left to stop after the normal end, which did it already).
+/// stops an update's check or download under way and what is asked of a service of AI, waiting
+/// [`update::STOP_WAIT`] at most for them (nothing is left to stop after the normal end, which did
+/// it already).
 pub fn end() {
+    let ai = windows::with_active(|c| c.ai.stop_all());
     windows::clear();
-    let _ = update::stop().wait(update::STOP_WAIT);
+    let network = update::stop().and(ai.unwrap_or_default());
+    let _ = network.wait(update::STOP_WAIT);
 }
 
 /// Runs `f` on a new thread. A thread that cannot start (the system is out of threads or
@@ -1129,6 +1139,7 @@ fn connect(window: &MainWindow, id: WindowId) {
     connect_jobs(window, id);
     connect_pattern(window, id);
     pack::connect(window, id);
+    ai::connect(window, id);
     convert::connect(window, id);
     tagging::connect(window, id);
     connect_search(window, id);
@@ -2640,6 +2651,9 @@ pub struct Controller {
     /// The search for duplicate files (DUP).
     dups: DupsPlace,
     usage: UsagePlace,
+    /// The keys of the services of AI and what is asked of them: one for all the windows.
+    ai: Arc<crate::ai::desk::Desk>,
+    ai_window: ai::AiWindow,
     /// The thumbnails of the icon views, and the icon size of Ctrl+wheel and a pinch.
     thumber: Thumber,
     /// The system's icons (THEME-08).
@@ -2703,6 +2717,8 @@ struct Shared {
     disks: Disks,
     /// What counts folders, one thing at a time for each disk, whichever window asks.
     desk: Desk,
+    /// The keys of the services of AI and what is asked of them, for whichever window asks.
+    ai: Arc<crate::ai::desk::Desk>,
     notifier: OsNotifier,
     tray: Rc<Tray>,
     request_stop: Rc<RefCell<Option<RequestStop>>>,
@@ -2768,6 +2784,7 @@ impl Shared {
             ejects: Ejects::default(),
             disks: Disks::default(),
             desk,
+            ai: Arc::new(crate::ai::desk::Desk::apart()),
             notifier: OsNotifier::system(None),
             tray: Rc::new(Tray::new(Box::new(SlintTray::new(|command| {
                 windows::with_active(|c| c.tray_chosen(command));
@@ -2904,6 +2921,8 @@ impl Controller {
             rows_settle: slint::Timer::default(),
             usage: UsagePlace::new(id, &shared.files, &shared.desk, shared.usage_kept),
             counter: Counter::new(shared.desk),
+            ai: shared.ai,
+            ai_window: ai::AiWindow::new(id),
             shown_drag: Cell::new(0),
             shown_links: Cell::new(LinkFacts::default()),
             spring: Spring::new(move |spot| {
@@ -2972,6 +2991,7 @@ impl Controller {
             ejects: self.ejects.clone(),
             disks: self.disks.clone(),
             desk: self.counter.desk.clone(),
+            ai: Arc::clone(&self.ai),
             notifier: self.notifier.clone(),
             tray: Rc::clone(&self.tray),
             request_stop: Rc::clone(&self.request_stop),
@@ -3000,6 +3020,17 @@ impl Controller {
     /// The window's place in the app's list of windows.
     pub fn id(&self) -> WindowId {
         self.id
+    }
+
+    /// What the app keeps in a file that cannot be read, and is not written back.
+    fn unreadable(&self) -> Option<&'static str> {
+        if !self.saver.writable() {
+            Some(words::settings_unreadable())
+        } else if !self.collections.writable() {
+            Some(words::collections_unreadable())
+        } else {
+            None
+        }
     }
 
     /// Shows the tabs of `session` in the panes (`left` and `right` for a pane without), with
@@ -3037,6 +3068,7 @@ impl Controller {
             state.set_on_error(settings.on_error);
             state.set_transfer_settings(settings.transfers);
             state.set_rename_settings(settings.rename.clone());
+            effects.extend(state.set_ai_settings(settings.ai.clone()));
             state.set_pick_start(settings.pick_start);
             state.set_open_in(settings.open_in);
             state.set_system_menu_first(settings.system_menu_first);
@@ -3060,10 +3092,8 @@ impl Controller {
         // The folders came while the app ends, which another window asked for: nothing is told
         // over the closing note (the windows that showed theirs told of the settings before).
         let ending = self.quitting.borrow().is_some();
-        if !self.saver.writable() && !ending {
-            effects.push(Effect::Notice(words::settings_unreadable().to_owned()));
-        } else if !self.collections.writable() && !ending {
-            effects.push(Effect::Notice(words::collections_unreadable().to_owned()));
+        if let Some(note) = self.unreadable().filter(|_| !ending) {
+            effects.push(Effect::Notice(note.to_owned()));
         }
         let places = self.places.borrow().clone();
         if !places.is_empty() {
@@ -3235,9 +3265,10 @@ impl Controller {
         if let Some(stop) = self.request_stop.borrow().as_ref() {
             stop.stop();
         }
-        // A check or a download under way stops now; the end's worker waits for it, so that curl
-        // does not outlive the app.
-        let update = update::stop();
+        // A check or a download under way stops now, and so does what is asked of a service of AI;
+        // the end's worker waits for them, so that curl does not outlive the app. The keys go from
+        // the memory.
+        let network = update::stop().and(self.ai.stop_all());
         let mut cleared = Vec::new();
         self.each_window(|c| cleared.extend(c.end_own()));
         let ready = beside::ready_window().filter(|id| *id != self.id);
@@ -3253,7 +3284,7 @@ impl Controller {
             collections: self.collections.last(),
             stickers: self.stickers.end(),
             cleared,
-            update,
+            network,
             files: self.files.clone(),
         }
     }
@@ -4564,7 +4595,7 @@ impl Controller {
         });
     }
 
-    /// The commands of the trash (its menus, its strip), of the drives, about collections and of the filter by
+    /// The commands of the trash (its menus, its strip), of the drives, the settings of AI, about collections and of the filter by
     /// labels and tags: true when `name` was one of them.
     fn place_command(&self, name: &str) -> bool {
         if name.starts_with("filter-worn") {
@@ -4575,6 +4606,8 @@ impl Controller {
             self.update(AppState::eject_chosen);
         } else if name == USAGE_COMMAND {
             self.update(AppState::chosen_usage);
+        } else if name == "ai-settings" {
+            self.update(AppState::open_ai_settings);
         } else if name == "folder-usage" {
             self.update(AppState::folder_usage);
         } else if let Some(asked) = CollectionAsk::of(name) {
@@ -4707,7 +4740,7 @@ impl Controller {
                 | Effect::Stickers(_)
                 | Effect::TurnStickers { .. } => self.change_shared(effect),
                 Effect::SaveLog { report, folder } => self.save_log(report, folder),
-                Effect::Removal(_) | Effect::Update(_) => self.app_work(effect),
+                Effect::Removal(_) | Effect::Update(_) | Effect::Ai(_) => self.app_work(effect),
                 Effect::Notify(_)
                 | Effect::ToTray
                 | Effect::FromTray
@@ -4820,6 +4853,7 @@ impl Controller {
         match effect {
             Effect::Removal(work) => self.removal_work(work),
             Effect::Update(work) => self.update_work(work),
+            Effect::Ai(task) => self.ai_task(task),
             _ => {}
         }
     }
@@ -5000,6 +5034,7 @@ impl Controller {
             | Effect::Quit
             | Effect::Removal(_)
             | Effect::Update(_)
+            | Effect::Ai(_)
             | Effect::Notify(_)
             | Effect::ToTray
             | Effect::Eject { .. }
@@ -5201,6 +5236,7 @@ impl Controller {
             | Effect::Quit
             | Effect::Removal(_)
             | Effect::Update(_)
+            | Effect::Ai(_)
             | Effect::Notify(_)
             | Effect::ToTray
             | Effect::Eject { .. }
@@ -6335,6 +6371,7 @@ impl Controller {
         }
         // Its view changes without a change of the dialog, and is set before it shows.
         self.show_properties(window, state);
+        self.show_ai(window, state);
         let picker = state.shown_picker();
         if let Some(picker) = picker {
             let found = state.pick_found();
@@ -6417,7 +6454,7 @@ impl Controller {
                 window.set_batch_view(self.batch.view(batch));
             }
             // Set above.
-            Some(Modal::Pick(_) | Modal::Properties) | None => {}
+            Some(Modal::Pick(_) | Modal::Ai(_) | Modal::Properties) | None => {}
         }
         window.set_dialog(kind);
         if kind != DialogKind::Pack {
@@ -6726,7 +6763,7 @@ mod tests {
             collections: collections.last(),
             stickers: stickers.end(),
             cleared: vec![cleared],
-            update: update::Stopping::default(),
+            network: Stopping::default(),
             files: files.clone(),
         });
         answering.join().expect("the answer");
@@ -6758,7 +6795,7 @@ mod tests {
             collections: None,
             stickers: None,
             cleared: vec![unanswered, unanswered_too],
-            update: update::Stopping::default(),
+            network: Stopping::default(),
             files,
         });
         assert!(started.elapsed() >= CLEAR_AT_END);

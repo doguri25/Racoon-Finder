@@ -4,25 +4,26 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot};
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, ElementRoot};
 // The input method's composition has no public event; Slint's own backends send it this way.
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
+use rf_ai::{BadKeyText, Checked, Service, Trouble};
 use rf_core::{Cloud, Entry, EntryKind, Facts, Missing, Moment, Os, Tag, TagColor, VPath};
 use rf_platform::shell::WindowPoint;
 use rf_platform::{DiskId, DiskSpace, KnownFolder};
-use rf_ui::batch::{Batch, BatchModels, Chosen, Look, Planned, RuleKind, plan};
+use rf_ui::batch::{Batch, BatchModels, Chosen, Given, Look, Planned, RuleKind, plan, plan_given};
 use rf_ui::facts::{Known, Stamp, Told};
-use rf_ui::i18n::{Lang, Localizer, OS_ARG, os_arg};
-use rf_ui::keys::PanelKey;
+use rf_ui::i18n::{Lang, Localizer, OS_ARG, os_arg, speaking};
+use rf_ui::keys::{Mods, PanelKey, batch_key};
 use rf_ui::loader::LoadEvent;
 use rf_ui::marks::{Item, Rows, ShownLines, Tones};
 use rf_ui::pane::Pane;
 use rf_ui::places::{FoundPlaces, Place, PlaceKind};
 use rf_ui::selection::Selection;
-use rf_ui::settings::{Density, FontScale, ThemeChoice};
+use rf_ui::settings::{AiSettings, Density, FontScale, NeverList, ThemeChoice};
 use rf_ui::state::{
-    AppState, ArchiveWays, Column, DEFAULT_THUMB_SIZE, DropSpot, Effect, FolderView, Hover, Layout,
-    MAX_THUMB_SIZE, MIN_THUMB_SIZE, MenuFacts, ShownColumn, TreeMode, ViewMode, WornChip,
+    AiTask, AppState, ArchiveWays, Column, DEFAULT_THUMB_SIZE, DropSpot, Effect, FolderView, Hover,
+    Layout, MAX_THUMB_SIZE, MIN_THUMB_SIZE, MenuFacts, ShownColumn, TreeMode, ViewMode, WornChip,
     grid_shape,
 };
 use rf_ui::stickers::{Change, Label, LabelChange, Stickers, Tag as StickerTag, Targets};
@@ -7686,10 +7687,10 @@ fn the_view_menu_s_settings_choose_whether_a_transfer_asks_about_each_failure() 
     close();
     // The keys reach it (KEY-02): F10 opens the menu, as its test shows; here the item is in
     // the sub-menu the keys walk, inside the smallest window with every other item there is.
-    // At 보통 and 100 % an installed Windows build's 설정 is 28 px taller than the window has
-    // room for (the tokens alone tell:
-    // `state::tests::menu::settings_shows_whole_in_the_smallest_window_at_normal_density`):
-    // the panel scrolls each item the keys reach into view.
+    // At 보통 and 100 % an installed Windows build's 설정 is taller than the window has room for
+    // (the tokens alone tell:
+    // `state::tests::menu::settings_stays_inside_the_smallest_window_at_normal_density`): the
+    // panel scrolls each item the keys reach into view.
     window.window().set_size(LogicalSize::new(900.0, 560.0));
     window.set_system_menu_offered(true);
     window.set_removal_offer(2);
@@ -15175,7 +15176,7 @@ fn the_size_slider_leaves_the_modified_arrows_to_the_window_and_a_press_gives_th
     // As the controller judges them (`Controller::size_key`): a key of the rows is used there.
     let record = calls.clone();
     window.on_size_key(move |text, ctrl, shift, alt, meta| {
-        let mods = rf_ui::keys::Mods {
+        let mods = Mods {
             ctrl,
             shift,
             alt,
@@ -17929,6 +17930,548 @@ fn the_convert_window_shows_what_it_asks_for() {
     }
 }
 
+/// A window that notes each call of the settings of AI, with the way of its keys as the app has it.
+fn ai_window() -> (MainWindow, Calls) {
+    let window = window();
+    let calls = Calls::default();
+    let record = calls.clone();
+    window.on_ai_chosen(move |name, at| record.note(format!("{name} {at}")));
+    let record = calls.clone();
+    window.on_ai_key_given(move |key| record.note(format!("key {key}")));
+    window.on_ai_stop_after(|stops, stop, step| {
+        let stops: Vec<i32> = stops.iter().collect();
+        ui_bridge::ai_stop_after(&stops, stop, step)
+    });
+    let record = calls.clone();
+    window.on_dialog_cancelled(move || record.note("cancelled"));
+    (window, calls)
+}
+
+/// A state whose settings of AI are open, for `service` with a key or without one, and two folders that are
+/// never sent, one of which is not there.
+fn ai_state(service: Service, is_keyed: bool) -> AppState {
+    let folder = |name: &str| {
+        VPath::local(std::env::temp_dir().join(name)).expect("a folder of this system")
+    };
+    let (mut state, _) = AppState::new(folder("one"), folder("two"), None);
+    let folders = ["생활기록부", "건강 기록"].map(folder);
+    let _ = state.set_ai_settings(AiSettings {
+        on: true,
+        service,
+        keyed: if is_keyed { vec![service] } else { Vec::new() },
+        never: NeverList::Known(folders.iter().map(ToString::to_string).collect()),
+        ..AiSettings::default()
+    });
+    let look = state
+        .open_ai_settings()
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Ai(AiTask::Look { number, .. }) => Some(number),
+            _ => None,
+        });
+    state.ai_missing_known(look.expect("it looks"), vec![folders[1].clone()]);
+    state
+}
+
+/// Shows the settings of `state` in `lang`.
+fn show_ai(window: &MainWindow, state: &AppState, lang: Lang) {
+    ui_bridge::speak_in(window, &Localizer::new(lang));
+    let view = speaking(lang, || ui_bridge::ai_view(state, true));
+    window.set_ai_view(view.expect("they are open"));
+    window.set_dialog(DialogKind::Ai);
+    settle();
+}
+
+/// The element of the settings of AI that the keys are on at `stop`.
+fn ai_stop(window: &MainWindow, words: &Localizer, stop: i32) -> ElementHandle {
+    use AccessibleRole::{Button, Checkbox, RadioGroup, TextInput};
+    let view = window.get_ai_view();
+    let say = |key: &str| words.text(key, &[]);
+    let page = |step: String| format!("{} ({step})", say("ai-open-page"));
+    let help = |at| view.buttons.row_data(at).unwrap_or_default().to_string();
+    let (label, role) = match stop {
+        0 => (say("ai-on"), Checkbox),
+        1 => (say("ai-company"), RadioGroup),
+        2 => (page(say("ai-step-join")), Button),
+        3 => (page(view.step_pay.to_string()), Button),
+        4 => (page(say("ai-step-key")), Button),
+        5 => (say("ai-key"), TextInput),
+        6 => (say("ai-key-stays"), Checkbox),
+        7 => (say("ai-key-save"), Button),
+        8 => (say("ai-key-again"), Button),
+        9 if view.checking => (say("ai-stop"), Button),
+        9 => (say("ai-key-check"), Button),
+        10 => (say("ai-key-forget"), Button),
+        11 => (help(0), Button),
+        12 => (help(1), Button),
+        13 => (say("ai-gemini-paid"), Checkbox),
+        14 => (say("ai-grade"), RadioGroup),
+        15 => (say("ai-never-add"), Button),
+        16 => (say("common-close"), Button),
+        _ => {
+            let at = usize::try_from(stop - 20).expect("a folder");
+            let folder = view.folders.row_data(at).expect("a folder").path;
+            (format!("{} ({folder})", say("ai-never-remove")), Button)
+        }
+    };
+    let mut found = labelled(window, &label, role);
+    assert_eq!(found.len(), 1, "{stop}: {label}");
+    found.remove(0)
+}
+
+/// The settings of AI in the smallest window with the largest text, in both languages and in high contrast,
+/// for each company with a key and without one: nothing is wider than the window, 닫기 and the switch always
+/// show, and what the keys are on comes into sight.
+#[test]
+fn the_settings_of_ai_fit_the_smallest_window() {
+    let (window, calls) = ai_window();
+    window.window().set_size(LogicalSize::new(900.0, 560.0));
+    window.set_density(2);
+    window.set_font_scale(130);
+    for is_high in [false, true] {
+        if is_high {
+            ui_bridge::show_theme(&window, &theme::Builtin::HighContrast.tokens());
+        }
+        for (lang, service, is_keyed) in Lang::ALL.into_iter().flat_map(|lang| {
+            Service::ALL
+                .into_iter()
+                .flat_map(move |service| [false, true].map(|is_keyed| (lang, service, is_keyed)))
+        }) {
+            let words = Localizer::new(lang);
+            let mut state = ai_state(service, is_keyed);
+            if is_keyed {
+                // No credit: the longest of what a check says has a button.
+                let number = state
+                    .ai_check(false)
+                    .into_iter()
+                    .find_map(|effect| match effect {
+                        Effect::Ai(AiTask::Check { number, .. }) => Some(number),
+                        _ => None,
+                    });
+                let checked = Checked {
+                    has: None,
+                    answers: Err(Trouble::NoCredit),
+                };
+                state.ai_checked(number.expect("a check"), service, Ok(checked));
+            }
+            window.set_dialog(DialogKind::None);
+            settle();
+            show_ai(&window, &state, lang);
+            let of = format!("{lang:?} {service:?} {is_keyed} {is_high}");
+            let dialog = ElementQuery::from_root(&window)
+                .match_inherits("AiDialog")
+                .find_first()
+                .expect("the window of AI");
+            let (at, size) = (dialog.absolute_position(), dialog.size());
+            assert!(at.y >= 0.0 && at.y + size.height <= 560.0, "{of}");
+            let right = at.x + size.width;
+            assert!(at.x >= 0.0 && right <= 900.0, "{of}");
+            for part in dialog.query_descendants().find_all() {
+                let (from, width) = (part.absolute_position().x, part.size().width);
+                assert!(
+                    from >= at.x - 0.5 && from + width <= right + 0.5,
+                    "{of}: {:?} is from {from} to {}",
+                    part.accessible_label(),
+                    from + width
+                );
+            }
+
+            let view = window.get_ai_view();
+            let stops: Vec<i32> = view.stops.iter().collect();
+            assert_eq!(stops.contains(&5), !is_keyed, "{of}");
+            assert_eq!(stops.contains(&9), is_keyed, "{of}");
+            assert_eq!(stops.contains(&13), is_keyed && service == Service::Gemini);
+            for stop in stops {
+                // 저장 is off while its field is empty, and passed by.
+                if stop == 7 {
+                    continue;
+                }
+                let place = ai_stop(&window, &words, stop);
+                let (top, height) = (place.absolute_position().y, place.size().height);
+                assert!(
+                    height > 20.0 && top >= at.y && top + height <= at.y + size.height,
+                    "{of}: stop {stop} is from {top} to {}",
+                    top + height
+                );
+                for always in [0, 16] {
+                    let top = ai_stop(&window, &words, always).absolute_position().y;
+                    assert!(top >= at.y && top < at.y + size.height, "{of}: {always}");
+                }
+                press(&window, Key::Tab);
+                settle();
+            }
+            assert_eq!(calls.take(), Vec::<String>::new(), "{of}");
+        }
+    }
+}
+
+/// Whether all of `text` is in sight in the part of the settings of AI that scrolls. (What is wholly out of
+/// it is not even found.)
+fn ai_shows(window: &MainWindow, words: &Localizer, text: &str) -> bool {
+    let above = ai_stop(window, words, 0);
+    let above = above.absolute_position().y + above.size().height;
+    let below = ai_stop(window, words, 16).absolute_position().y;
+    let found = labelled(window, text, AccessibleRole::Text);
+    assert!(found.len() <= 1, "{text}");
+    found.first().is_some_and(|text| {
+        let top = text.absolute_position().y;
+        top >= above && top + text.size().height <= below
+    })
+}
+
+#[test]
+fn all_that_the_settings_of_ai_say_is_read_with_the_keys() {
+    let (window, _) = ai_window();
+    window.window().set_size(LogicalSize::new(900.0, 560.0));
+    window.set_font_scale(130);
+    let words = Localizer::new(Lang::En);
+    show_ai(&window, &ai_state(Service::Gemini, true), Lang::En);
+    let shows = |key: &str| ai_shows(&window, &words, &words.text(key, &[]));
+    let (first, last) = ("ai-intro-cost", "ai-network-ai");
+    assert!(shows(first) && !shows(last));
+    for (key, at_last) in [
+        (Key::End, true),
+        (Key::Home, false),
+        // 닫기 is after all of it, and the switch before.
+        (Key::Backtab, true),
+        (Key::Tab, false),
+    ] {
+        press(&window, key);
+        settle();
+        assert_eq!((shows(first), shows(last)), (!at_last, at_last), "{key:?}");
+    }
+    for (key, at_last) in [(Key::PageDown, true), (Key::PageUp, false)] {
+        press(&window, key);
+        settle();
+        assert!(
+            !shows(first) && !shows(last),
+            "{key:?} goes a part of the way"
+        );
+        for _ in 0..20 {
+            press(&window, key);
+        }
+        settle();
+        assert_eq!((shows(first), shows(last)), (!at_last, at_last), "{key:?}");
+    }
+}
+
+/// What is said of a key is below its field, which may be all that shows of it.
+#[test]
+fn what_is_said_of_a_key_comes_into_sight() {
+    let (window, _) = ai_window();
+    window.window().set_size(LogicalSize::new(900.0, 560.0));
+    window.set_density(2);
+    window.set_font_scale(130);
+    for (lang, is_keyed) in Lang::ALL
+        .into_iter()
+        .flat_map(|lang| [(lang, false), (lang, true)])
+    {
+        let words = Localizer::new(lang);
+        let mut state = ai_state(Service::Claude, is_keyed);
+        window.set_dialog(DialogKind::None);
+        settle();
+        show_ai(&window, &state, lang);
+        let steps = if is_keyed { 2 } else { 5 };
+        for _ in 0..steps {
+            press(&window, Key::Tab);
+            settle();
+        }
+        if is_keyed {
+            let number = state.ai_check(false).into_iter().find_map(|effect| {
+                if let Effect::Ai(AiTask::Check { number, .. }) = effect {
+                    Some(number)
+                } else {
+                    None
+                }
+            });
+            let checked = Checked {
+                has: None,
+                answers: Err(Trouble::NoCredit),
+            };
+            state.ai_checked(number.expect("a check"), Service::Claude, Ok(checked));
+        } else {
+            state.ai_key_refused(BadKeyText::Odd);
+        }
+        show_ai(&window, &state, lang);
+        let note = window.get_ai_view().note;
+        assert!(!note.is_empty(), "{lang:?} {is_keyed}");
+        assert!(ai_shows(&window, &words, &note), "{lang:?}: {note}");
+    }
+}
+
+/// Tab goes round everything there is, Shift+Tab back, and each does what it says by the keys alone.
+#[test]
+fn the_settings_of_ai_are_used_by_the_keys() {
+    let (window, calls) = ai_window();
+    let tab = || {
+        press(&window, Key::Tab);
+        settle();
+    };
+    let back = || {
+        press_shifted(&window, Key::Tab);
+        settle();
+    };
+    show_ai(&window, &ai_state(Service::Gemini, false), Lang::Ko);
+    // (↑ at the first and ↓ at the last of a few stay there: the choice is the same.)
+    press(&window, Key::Return);
+    assert_eq!(
+        calls.take(),
+        Vec::<String>::new(),
+        "a box is turned by Space"
+    );
+    let mut done = Vec::new();
+    for _ in 0..13 {
+        chord(&window, &[" "]);
+        done.extend(calls.take());
+        press(&window, Key::DownArrow);
+        done.extend(calls.take());
+        tab();
+    }
+    let round = [
+        "switch 0",
+        "company 2",
+        "page 0",
+        "page 1",
+        "page 2",
+        "stays 0",
+        "key  ",
+        "grade 1",
+        "remove 0",
+        "remove 1",
+        "add 0",
+        "cancelled",
+    ];
+    // The blank in the field turned 저장 on, and it was given with it: what it is, Rust says.
+    assert_eq!(done, round);
+    back();
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["cancelled"], "the other way round the end");
+
+    // With a key there is no field, and a check can be stopped.
+    let mut state = ai_state(Service::Gemini, true);
+    window.set_dialog(DialogKind::None);
+    settle();
+    show_ai(&window, &state, Lang::Ko);
+    let mut done = Vec::new();
+    for _ in 0..11 {
+        chord(&window, &[" "]);
+        done.extend(calls.take());
+        tab();
+    }
+    let round = [
+        "switch 0",
+        "check 0",
+        "again 0",
+        "forget 0",
+        "paid 0",
+        "remove 0",
+        "remove 1",
+        "add 0",
+        "cancelled",
+    ];
+    assert_eq!(done, round);
+    let _ = state.ai_check(false);
+    show_ai(&window, &state, Lang::Ko);
+    tab();
+    tab();
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["stop 0"]);
+    press(&window, Key::Escape);
+    assert_eq!(calls.take(), ["cancelled"]);
+}
+
+/// 키 확인 asks a company with a key that costs money, and comes under the keys by itself once the key is
+/// kept. Enter that is pressed twice or held on the field was not for it, and neither was one for 멈추기 that
+/// came as the check ended.
+#[test]
+fn enter_twice_or_held_asks_no_company() {
+    let (window, calls) = ai_window();
+    let none = Vec::<String>::new();
+    let enter: SharedString = special(Key::Return).into();
+    let hold = |text: &SharedString| {
+        for _ in 0..3 {
+            let text = text.clone();
+            let event = WindowEvent::KeyPressRepeated { text };
+            window.window().dispatch_event(event);
+            settle();
+        }
+    };
+    let wait = || {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(2));
+        slint::platform::update_timers_and_animations();
+    };
+    let give = || {
+        window.set_dialog(DialogKind::None);
+        settle();
+        show_ai(&window, &ai_state(Service::Claude, false), Lang::Ko);
+        for _ in 0..5 {
+            press(&window, Key::Tab);
+            settle();
+        }
+        chord(&window, &["k"]);
+        window.window().dispatch_event(WindowEvent::KeyPressed {
+            text: enter.clone(),
+        });
+        assert_eq!(calls.take(), ["key k"]);
+        // It is kept within a moment.
+        show_ai(&window, &ai_state(Service::Claude, true), Lang::Ko);
+    };
+    give();
+    hold(&enter);
+    wait();
+    hold(&enter);
+    assert_eq!(calls.take(), none, "it is held");
+    window.window().dispatch_event(WindowEvent::KeyReleased {
+        text: enter.clone(),
+    });
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["check 0"], "the keys are there");
+
+    give();
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), none, "it is pressed twice");
+    // Who has moved the keys knows where they are.
+    press(&window, Key::Tab);
+    settle();
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["again 0"]);
+
+    let mut state = ai_state(Service::Claude, true);
+    let _ = state.ai_check(false);
+    show_ai(&window, &state, Lang::Ko);
+    press_shifted(&window, Key::Tab);
+    settle();
+    wait();
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), ["stop 0"]);
+    let _ = state.ai_check_stopped();
+    show_ai(&window, &state, Lang::Ko);
+    press(&window, Key::Return);
+    assert_eq!(calls.take(), none, "it was for the check that ended");
+
+    // Nor is anything else done at the rate of the keyboard.
+    window.set_dialog(DialogKind::None);
+    settle();
+    show_ai(&window, &ai_state(Service::Claude, false), Lang::Ko);
+    for (key, does) in [(" ".into(), "switch 0"), (enter.clone(), "page 0")] {
+        let text: SharedString = key;
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        hold(&text);
+        window
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        assert_eq!(calls.take(), [does]);
+        press(&window, Key::Tab);
+        press(&window, Key::Tab);
+        settle();
+    }
+}
+
+/// The field of the key: dots on the screen and for a screen reader, 저장 off while there is nothing in it or
+/// a syllable is composed in it, and empty before the key is given away.
+#[test]
+fn the_field_of_a_key_gives_it_away_once() {
+    let (window, calls) = ai_window();
+    let words = Localizer::new(Lang::Ko);
+    show_ai(&window, &ai_state(Service::Claude, false), Lang::Ko);
+    let save = || ai_stop(&window, &words, 7).accessible_enabled() == Some(true);
+    let value = || {
+        ai_stop(&window, &words, 5)
+            .accessible_value()
+            .unwrap_or_default()
+    };
+    assert!(!save());
+    for _ in 0..5 {
+        press(&window, Key::Tab);
+        settle();
+    }
+    press(&window, Key::Return);
+    assert_eq!(
+        calls.take(),
+        Vec::<String>::new(),
+        "there is nothing to give"
+    );
+
+    compose(&window, "ㅎ");
+    settle();
+    assert!(!save());
+    // Neither Enter nor Tab takes the syllable away from the input method.
+    press(&window, Key::Return);
+    press(&window, Key::Tab);
+    settle();
+    assert_eq!(calls.take(), Vec::<String>::new());
+    commit_composition(&window, "하");
+    settle();
+    assert!(save());
+    chord(&window, &["k"]);
+    settle();
+    assert_eq!(value(), "●●●●●●");
+    let shown: Vec<_> = ElementQuery::from_root(&window)
+        .match_inherits("AiDialog")
+        .find_first()
+        .expect("the window of AI")
+        .query_descendants()
+        .find_all()
+        .iter()
+        .flat_map(|part| [part.accessible_label(), part.accessible_value()])
+        .flatten()
+        .collect();
+    assert!(shown.iter().all(|text| !text.contains("하k")), "{shown:?}");
+
+    press(&window, Key::Return);
+    settle();
+    assert_eq!(calls.take(), ["key 하k"]);
+    assert_eq!(value(), "");
+    assert!(!save());
+    // What is typed and not given goes with the window, as it goes when it opens again.
+    chord(&window, &["k"]);
+    window.set_dialog(DialogKind::None);
+    settle();
+    window.set_dialog(DialogKind::Ai);
+    settle();
+    assert_eq!(value(), "");
+}
+
+/// While AI is off only the switch, 닫기 and the way out of a key answer.
+#[test]
+fn the_settings_of_ai_are_off_but_for_a_key_that_is_kept() {
+    let (window, calls) = ai_window();
+    let words = Localizer::new(Lang::Ko);
+    let mut state = ai_state(Service::ChatGpt, true);
+    let _ = state.ai_switched();
+    show_ai(&window, &state, Lang::Ko);
+    let view = window.get_ai_view();
+    assert_eq!(view.stops.iter().collect::<Vec<_>>(), [0, 10, 16]);
+    let kept = words.text("ai-key-kept-off", &[]);
+    assert_eq!(view.switch_note, kept);
+    for (stop, is_on) in [
+        (0, true),
+        (8, false),
+        (9, false),
+        (10, true),
+        (14, true),
+        (16, true),
+    ] {
+        let place = ai_stop(&window, &words, stop);
+        assert_eq!(place.accessible_enabled().unwrap_or(true), is_on, "{stop}");
+    }
+    let click = |label: &str, role| {
+        for part in labelled(&window, label, role) {
+            part.invoke_accessible_default_action();
+        }
+        settle();
+        calls.take()
+    };
+    let company = click("Claude", AccessibleRole::RadioButton);
+    assert_eq!(company, Vec::<String>::new());
+    let add = words.text("ai-never-add", &[]);
+    assert_eq!(click(&add, AccessibleRole::Button), Vec::<String>::new());
+    let forget = words.text("ai-key-forget", &[]);
+    assert_eq!(click(&forget, AccessibleRole::Button), ["forget 0"]);
+}
+
 /// The password of a document is for this once: the window has no 앱을 끝낼 때까지 기억, and Tab passes by
 /// where it is otherwise.
 #[test]
@@ -19704,6 +20247,17 @@ impl NamesWindow {
         let record = calls.clone();
         window.on_batch_acted(move |name, value| record.note(format!("{name} {value}")));
         let record = calls.clone();
+        window.on_batch_name_typed(move |text| record.note(format!("typed {text}")));
+        window.on_batch_opens_row(|text, ctrl, shift, alt, meta| {
+            let mods = Mods {
+                ctrl,
+                shift,
+                alt,
+                meta,
+            };
+            batch_key(&text, mods, Os::CURRENT).is_some()
+        });
+        let record = calls.clone();
         window.on_batch_accepted(move || record.note("accepted"));
         let record = calls.clone();
         window.on_dialog_cancelled(move || record.note("cancelled"));
@@ -19745,7 +20299,10 @@ impl NamesWindow {
         let zone = jiff::tz::TimeZone::UTC;
         let look = Look::at(&self.batch.chosen, &vfs, &zone, &token);
         let (rules, known) = (self.batch.rules(), Known::default());
-        let found = plan(&rules, &self.batch.chosen, &look, &known, || false);
+        let found = match self.batch.given() {
+            Some(given) => plan_given(given, &self.batch.chosen, &look, || false).map(Ok),
+            None => plan(&rules, &self.batch.chosen, &look, &known, || false),
+        };
         self.batch.answer(Planned {
             id: self.batch.id,
             number: self.batch.number,
@@ -19944,6 +20501,441 @@ fn the_names_window_fits_the_smallest_window() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// The window over the files `old`, for which the names `new` came whole.
+fn given_window(window: MainWindow, old: &[&str], new: &[&str]) -> NamesWindow {
+    let mut names = NamesWindow::over(window, old, RuleKind::Name);
+    let given = Given {
+        names: new.iter().map(|name| Some((*name).to_owned())).collect(),
+    };
+    names.change(|batch| assert!(batch.give(given)));
+    names.calls.take();
+    names
+}
+
+/// The field in which the name of a row is written, while it is there.
+fn name_field(names: &NamesWindow) -> Option<ElementHandle> {
+    labelled(&names.window, "새 이름", AccessibleRole::TextInput).pop()
+}
+
+/// F2 opens the field of the row that the keys are on, with the part before the extension selected;
+/// Enter ends the row, and only the next one is 적용; Esc takes back what was typed.
+#[test]
+fn a_row_of_names_that_came_whole_is_written_by_hand() {
+    let mut names = given_window(window(), &["a.txt", "b.txt"], &["가.txt", "다.txt"]);
+    assert!(name_field(&names).is_none());
+    // The keys are on the table from the start.
+    press(&names.window, Key::DownArrow);
+    assert_eq!(names.calls.take(), ["row 1"]);
+    names.change(|batch| batch.go_to_row(1));
+    press(&names.window, Key::F2);
+    assert_eq!(names.calls.take(), ["edit 1"]);
+    names.change(|batch| batch.edit(1));
+    let field = name_field(&names).expect("the field");
+    assert_eq!(field.accessible_value().as_deref(), Some("다.txt"));
+    let row = labelled(&names.window, "b.txt", AccessibleRole::ListItem).remove(0);
+    let ((top, left, right, bottom), within) = (edges(&field), edges(&row));
+    assert!(
+        top >= within.0 - 0.5
+            && bottom <= within.3 + 0.5
+            && left > within.1
+            && right <= within.2 + 0.5,
+        "the field lies in its row: {top} {left} {right} {bottom}, {within:?}"
+    );
+    // What is typed takes the place of the part before the extension.
+    chord(&names.window, &["나"]);
+    assert_eq!(names.calls.take(), ["typed 나.txt"]);
+    names.change(|batch| batch.type_name("나.txt"));
+    // An answer that comes meanwhile leaves the field, its text and its keys.
+    chord(&names.window, &["비"]);
+    assert_eq!(names.calls.take(), ["typed 나비.txt"]);
+    names.change(|batch| batch.type_name("나비.txt"));
+    press(&names.window, Key::Return);
+    assert_eq!(names.calls.take(), ["done 0"]);
+    names.change(Batch::finish_edit);
+    assert!(name_field(&names).is_none());
+    press(&names.window, Key::UpArrow);
+    assert_eq!(
+        names.calls.take(),
+        ["row 0"],
+        "the keys are on the table again"
+    );
+    press(&names.window, Key::Return);
+    assert_eq!(names.calls.take(), ["accepted"]);
+
+    // Esc ends the row, and not the window.
+    names.change(|batch| batch.edit(1));
+    chord(&names.window, &["x"]);
+    press(&names.window, Key::Escape);
+    assert_eq!(names.calls.take(), ["typed x.txt", "back 0"]);
+    names.change(Batch::drop_edit);
+    assert!(name_field(&names).is_none());
+    // The same row once more: with its own name again, and not with what was typed before.
+    names.change(|batch| batch.edit(1));
+    let field = name_field(&names).expect("the field");
+    assert_eq!(field.accessible_value().as_deref(), Some("나비.txt"));
+    // Tab takes what is typed along, and the keys go on.
+    press(&names.window, Key::Tab);
+    assert_eq!(names.calls.take(), ["done 0"]);
+    names.change(Batch::finish_edit);
+    press(&names.window, Key::Return);
+    assert_eq!(names.calls.take(), ["cancelled"]);
+}
+
+/// 다음 문제 goes to the row, and F2 writes its name from there too.
+#[test]
+fn a_row_with_something_in_its_way_is_written_from_the_button_that_finds_it() {
+    let mut names = given_window(window(), &["a.txt", "b.txt"], &["가.txt", "가.txt"]);
+    press(&names.window, Key::Tab);
+    press(&names.window, Key::Return);
+    assert_eq!(names.calls.take(), ["next 0"]);
+    names.change(Batch::go_to_trouble);
+    press(&names.window, Key::F2);
+    assert_eq!(names.calls.take(), ["edit 1"]);
+    names.change(|batch| batch.edit(1));
+    chord(&names.window, &["나"]);
+    names.change(|batch| batch.type_name("나.txt"));
+    press(&names.window, Key::Return);
+    assert_eq!(names.calls.take(), ["typed 나.txt", "done 0"]);
+    names.change(Batch::finish_edit);
+    // The button is gone, and the keys are on the table.
+    assert!(labelled(&names.window, "다음 문제", AccessibleRole::Button).is_empty());
+    press(&names.window, Key::UpArrow);
+    assert_eq!(names.calls.take(), ["row 0"]);
+}
+
+/// Enter that is held down ends the row, and gives no names.
+#[test]
+fn enter_that_is_held_gives_no_names() {
+    let mut names = given_window(window(), &["a.txt", "b.txt"], &["가.txt", "다.txt"]);
+    names.change(|batch| batch.edit(0));
+    let text: SharedString = special(Key::Return).into();
+    let send = |names: &NamesWindow, event| names.window.window().dispatch_event(event);
+    send(&names, WindowEvent::KeyPressed { text: text.clone() });
+    assert_eq!(names.calls.take(), ["done 0"]);
+    names.change(Batch::finish_edit);
+    for _ in 0..2 {
+        send(&names, WindowEvent::KeyPressRepeated { text: text.clone() });
+    }
+    assert_eq!(names.calls.take(), Vec::<String>::new());
+}
+
+#[test]
+fn a_double_click_opens_the_field_of_its_row() {
+    let mut names = given_window(window(), &["a.txt", "b.txt"], &["가.txt", "다.txt"]);
+    let row = |names: &NamesWindow, name: &str| {
+        labelled(&names.window, name, AccessibleRole::ListItem).remove(0)
+    };
+    for _ in 0..2 {
+        click_on(&names.window, &row(&names, "b.txt"));
+    }
+    assert_eq!(names.calls.take(), ["row 1", "row 1", "edit 1"]);
+    names.change(|batch| batch.edit(1));
+    chord(&names.window, &["나"]);
+    names.change(|batch| batch.type_name("나.txt"));
+    assert_eq!(names.calls.take(), ["typed 나.txt"]);
+    // Straight to another row: the first click ends the row before, and the worker answers for it before
+    // the second.
+    run_for(600);
+    click_on(&names.window, &row(&names, "a.txt"));
+    names.change(|batch| batch.go_to_row(0));
+    assert!(name_field(&names).is_none());
+    click_on(&names.window, &row(&names, "a.txt"));
+    assert_eq!(names.calls.take(), ["row 0", "row 0", "edit 0"]);
+    names.change(|batch| batch.edit(0));
+    let field = name_field(&names).expect("the field");
+    assert_eq!(field.accessible_value().as_deref(), Some("가.txt"));
+    chord(&names.window, &["하"]);
+    assert_eq!(names.calls.take(), ["typed 하.txt"]);
+
+    // The names that rules make are not written by hand.
+    names.change(Batch::take_back);
+    run_for(600);
+    for _ in 0..2 {
+        click_on(&names.window, &row(&names, "b.txt"));
+    }
+    press(&names.window, Key::F2);
+    assert_eq!(names.calls.take(), ["row 1", "row 1"]);
+}
+
+/// The names window over sixty files, more than its table shows.
+fn long_given_window() -> NamesWindow {
+    let old: Vec<String> = (0..60).map(|at| format!("{at:02}.txt")).collect();
+    let old: Vec<&str> = old.iter().map(String::as_str).collect();
+    let new: Vec<String> = (0..60).map(|at| format!("여행 {at}.txt")).collect();
+    let new: Vec<&str> = new.iter().map(String::as_str).collect();
+    given_window(window(), &old, &new)
+}
+
+/// Turns the wheel over the table of names, by `by` pixels upwards, and lets the table come to rest.
+fn wheel_over_names(names: &NamesWindow, by: f32) {
+    let (top, left, ..) = edges(&names.one("바뀔 이름", AccessibleRole::List));
+    names
+        .window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(left + 20.0, top + 20.0),
+            delta_x: 0.0,
+            delta_y: by,
+        });
+    run_for(1_000);
+}
+
+/// A press brings the whole of a row in sight that an end of the table cuts off, and the pointer is still
+/// on that row for the second press.
+#[test]
+fn a_double_click_opens_the_field_of_a_row_that_is_cut_off() {
+    let mut names = long_given_window();
+    let button = slint::platform::PointerEventButton::Left;
+    for below in [true, false] {
+        wheel_over_names(&names, 10_000.0);
+        let table = edges(&names.one("바뀔 이름", AccessibleRole::List));
+        let row = edges(&names.one("00.txt", AccessibleRole::ListItem));
+        let line = row.3 - row.0;
+        // Half a row shows at that end.
+        let over = (table.3 - table.0) % line;
+        let by = if below {
+            line + (line / 2.0 - over).rem_euclid(line)
+        } else {
+            line * 1.5
+        };
+        wheel_over_names(&names, -by);
+        let end = if below { table.3 } else { table.0 };
+        let (at, strip) = (0..60)
+            .find_map(|at| {
+                let row = labelled(
+                    &names.window,
+                    &format!("{at:02}.txt"),
+                    AccessibleRole::ListItem,
+                );
+                let row = edges(row.first()?);
+                let cut = row.0 + 2.0 < end && end < row.3 - 2.0;
+                cut.then(|| (at, (row.0.max(table.0), row.3.min(table.3))))
+            })
+            .expect("a row that is cut off");
+        let position = LogicalPosition::new(table.1 + 20.0, strip.0.midpoint(strip.1));
+        for _ in 0..2 {
+            let send = |event| names.window.window().dispatch_event(event);
+            send(WindowEvent::PointerPressed { position, button });
+            names.change(|batch| batch.go_to_row(at));
+            let send = |event| names.window.window().dispatch_event(event);
+            send(WindowEvent::PointerReleased { position, button });
+        }
+        let row = format!("row {at}");
+        assert_eq!(
+            names.calls.take(),
+            [row.clone(), row, format!("edit {at}")],
+            "below: {below}"
+        );
+        names.change(|batch| batch.edit(at));
+        let field = edges(&name_field(&names).expect("the field"));
+        assert!(
+            field.0 >= table.0 && field.3 <= table.3,
+            "{field:?} {table:?}"
+        );
+        names.change(Batch::drop_edit);
+    }
+}
+
+/// The wheel takes a row out of sight while its name is being written: the field keeps the keys and the
+/// syllable that is being composed, and the row comes back with the next letter.
+#[test]
+fn a_row_scrolled_out_of_sight_is_still_written() {
+    let mut names = long_given_window();
+    for (at, away, first, last) in [(0, -10_000.0, "여", "러"), (59, 10_000.0, "바", "다")] {
+        names.change(|batch| {
+            batch.go_to_row(at);
+            batch.edit(at);
+        });
+        run_for(50);
+        let old = format!("{at:02}.txt");
+        let in_sight = |names: &NamesWindow| {
+            let (top, _, _, bottom) = edges(&names.one("바뀔 이름", AccessibleRole::List));
+            labelled(&names.window, &old, AccessibleRole::ListItem)
+                .iter()
+                .map(edges)
+                .any(|row| row.0 >= top - 0.5 && row.3 <= bottom + 0.5)
+        };
+        let scroll_away = |names: &NamesWindow| {
+            wheel_over_names(names, away);
+            assert!(!in_sight(names));
+            // A key and any event of the pointer look whether the field that has the keys can be seen.
+            let position = LogicalPosition::new(5.0, 5.0);
+            let window = names.window.window();
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            assert!(name_field(names).is_some());
+        };
+        assert!(in_sight(&names), "{at}");
+        commit_composition(&names.window, first);
+        names.change(|batch| batch.type_name(&format!("{first}.txt")));
+        compose(&names.window, last);
+        names.calls.take();
+        scroll_away(&names);
+        // Enter still ends the syllable alone.
+        press(&names.window, Key::Return);
+        assert_eq!(names.calls.take(), Vec::<String>::new());
+        commit_composition(&names.window, last);
+        let new = format!("{first}{last}.txt");
+        assert_eq!(names.calls.take(), [format!("typed {new}")]);
+        names.change(|batch| batch.type_name(&new));
+        run_for(50);
+        assert!(in_sight(&names), "{at}: what is written shows in its row");
+        scroll_away(&names);
+        compose(&names.window, last);
+        run_for(50);
+        assert!(in_sight(&names), "{at}: so does what is being composed");
+        compose(&names.window, "");
+        assert_eq!(names.calls.take(), Vec::<String>::new());
+
+        scroll_away(&names);
+        press(&names.window, Key::Return);
+        assert_eq!(names.calls.take(), ["done 0"]);
+        names.change(Batch::finish_edit);
+        press(&names.window, Key::Return);
+        assert_eq!(names.calls.take(), ["accepted"]);
+
+        names.change(|batch| batch.edit(at));
+        run_for(50);
+        scroll_away(&names);
+        press(&names.window, Key::Escape);
+        assert_eq!(names.calls.take(), ["back 0"]);
+        names.change(Batch::drop_edit);
+        press(&names.window, Key::Escape);
+        assert_eq!(names.calls.take(), ["cancelled"]);
+    }
+}
+
+/// Enter in the middle of a syllable ends the syllable alone, and a click on another row comes after it
+/// (`controller::composed` puts it into the field first).
+#[test]
+fn a_syllable_being_composed_in_a_row_stays() {
+    let mut names = given_window(window(), &["a.txt", "b.txt"], &["가.txt", "다.txt"]);
+    names.change(|batch| batch.edit(0));
+    commit_composition(&names.window, "여");
+    compose(&names.window, "러");
+    names.calls.take();
+    for key in [Key::Return, Key::Tab] {
+        press(&names.window, key);
+        assert_eq!(names.calls.take(), Vec::<String>::new());
+    }
+    // The answer of the worker comes meanwhile: the syllable is still there to be ended.
+    names.change(|batch| batch.type_name("여.txt"));
+    commit_composition(&names.window, "러");
+    assert_eq!(names.calls.take(), ["typed 여러.txt"]);
+    press(&names.window, Key::Return);
+    assert_eq!(names.calls.take(), ["done 0"]);
+}
+
+/// While the names are there the rules rest: nothing of them takes a click or a key, and what brings them
+/// back is a button that Tab reaches.
+#[test]
+fn the_rules_rest_while_the_names_came_whole() {
+    let mut names = given_window(window(), &["a.txt", "b.txt"], &["가.txt", "다.txt"]);
+    for button in ["규칙 추가", "규칙 지우기", "프리셋"] {
+        let button = names.one(button, AccessibleRole::Button);
+        assert_eq!(button.accessible_enabled(), Some(false));
+        click_on(&names.window, &button);
+    }
+    let rule = ElementHandle::find_by_element_type_name(&names.window, "RuleRow").next();
+    click_on(&names.window, &rule.expect("the rule still shows"));
+    assert_eq!(names.calls.take(), Vec::<String>::new());
+    assert!(
+        ElementHandle::find_by_element_type_name(&names.window, "FieldRow")
+            .next()
+            .is_none()
+    );
+
+    // The table, 취소, 적용, 제안 버리기, and round again.
+    let round = |names: &NamesWindow| {
+        press(&names.window, Key::Tab);
+        press(&names.window, Key::Return);
+        names.calls.take()
+    };
+    for does in ["cancelled", "accepted", "drop 0"] {
+        assert_eq!(round(&names), [does]);
+    }
+    press(&names.window, Key::Tab);
+    press(&names.window, Key::DownArrow);
+    assert_eq!(names.calls.take(), ["row 1"]);
+    for does in ["drop 0", "accepted", "cancelled"] {
+        press_shifted(&names.window, Key::Tab);
+        press(&names.window, Key::Return);
+        assert_eq!(names.calls.take(), [does]);
+    }
+    let drop = names.one("제안 버리기", AccessibleRole::Button);
+    click_on(&names.window, &drop);
+    assert_eq!(names.calls.take(), ["drop 0"]);
+    names.change(Batch::take_back);
+    assert!(labelled(&names.window, "제안 버리기", AccessibleRole::Button).is_empty());
+    // The keys are on the rules.
+    press(&names.window, Key::Delete);
+    assert_eq!(names.calls.take(), ["remove 0"]);
+}
+
+/// In the smallest window, at every look and in both languages, what is said of the names and the button
+/// under it show whole beside the table; the field of a row far down lies in its row.
+#[test]
+fn given_names_fit_the_smallest_window() {
+    let window = window();
+    window.window().set_size(LogicalSize::new(900.0, 560.0));
+    let old: Vec<String> = (1..=1_000).map(|at| format!("{at:04}.txt")).collect();
+    let old: Vec<&str> = old.iter().map(String::as_str).collect();
+    let new: Vec<String> = (1..=1_000).map(|at| format!("여행 {at}.txt")).collect();
+    let new: Vec<&str> = new.iter().map(String::as_str).collect();
+    let mut names = given_window(window, &old, &new);
+    for (density, font) in [
+        (Density::Compact, FontScale::Normal),
+        (Density::Roomy, FontScale::Largest),
+    ] {
+        ui_bridge::show_theme(&names.window, &scaled_light(density, font));
+        for lang in [Lang::Ko, Lang::En] {
+            ui_bridge::speak_in(&names.window, &Localizer::new(lang));
+            let words = Localizer::new(lang);
+            let say = |key: &str| words.text(key, &[]);
+            names.show();
+            run_for(50);
+            let what = format!("{lang:?} {font:?}");
+            let note = names
+                .batch
+                .given()
+                .map(|_| names.window.get_batch_view().note);
+            let note = note.expect("the names");
+            let note = names.one(&note, AccessibleRole::Text);
+            let drop = names.one(&say("batch-drop"), AccessibleRole::Button);
+            let foot = names.one(&say("batch-presets"), AccessibleRole::Button);
+            let table = names.one(&say("batch-names"), AccessibleRole::List);
+            let (note, drop) = (edges(&note), edges(&drop));
+            let (_, table_left, ..) = edges(&table);
+            assert!(note.2 <= table_left && drop.2 <= table_left, "{what}");
+            assert!(
+                note.3 <= drop.0 && drop.3 <= edges(&foot).0,
+                "{what}: {note:?} {drop:?}"
+            );
+
+            names.change(|batch| {
+                batch.go_to_row(700);
+                batch.edit(700);
+            });
+            run_for(50);
+            let label = say("batch-to");
+            let field = names.one(&label, AccessibleRole::TextInput);
+            let row = names.one("0701.txt", AccessibleRole::ListItem);
+            let (field, row, table) = (edges(&field), edges(&row), edges(&table));
+            assert!(
+                field.0 >= row.0 - 0.5 && field.3 <= row.3 + 0.5,
+                "{what}: {field:?} {row:?}"
+            );
+            assert!(
+                field.0 >= table.0 && field.3 <= table.3,
+                "{what}: {field:?} {table:?}"
+            );
+            names.change(|batch| {
+                batch.drop_edit();
+                batch.go_to_row(0);
+            });
         }
     }
 }
@@ -21059,6 +22051,197 @@ fn a_tile_keeps_its_ground_under_the_pointer() {
         let seen = color();
         let over = raised.over(panel, f32::from(raised.alpha) / 255.0);
         assert!(is_near(seen, over), "{theme:?}: {seen:?}, not {over:?}");
+    }
+}
+
+/// A window of `SentText` alone, which belongs to several screens.
+mod sent_text {
+    slint::slint! {
+        import { SentText, SentLine } from "../ui/ai-parts.slint";
+
+        export { SentLine }
+
+        export component SentWindow inherits Window {
+            in property <[string]> head;
+            in property <[SentLine]> lines;
+            out property <int> cells: sent.cells;
+            callback flipped(block: int);
+
+            forward-focus: keys;
+
+            keys := FocusScope {
+                key-pressed(event) => {
+                    return sent.take-key(event) ? accept : reject;
+                }
+
+                sent := SentText {
+                    width: 100%;
+                    height: 100%;
+                    head: root.head;
+                    lines: root.lines;
+                    focused: true;
+                    flipped(block) => {
+                        root.flipped(block);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A veil that says every long text twice: one errand has fewer letters than its list is to hold.
+#[derive(Debug)]
+struct Twice;
+
+impl rf_ai::Veil for Twice {
+    fn cover(&mut self, text: &str) -> rf_ai::Covered {
+        let times = if text.len() > 1_000 { 2 } else { 1 };
+        rf_ai::Covered {
+            text: text.repeat(times),
+            spots: Vec::new(),
+        }
+    }
+
+    fn spare(&mut self, _: u32) -> bool {
+        false
+    }
+
+    fn settle(&mut self, _: u32) {}
+
+    fn lift(&self, _: &str, _: bool) -> rf_ai::Lifted {
+        rf_ai::Lifted::default()
+    }
+
+    fn found(&self) -> rf_ai::Finds {
+        rf_ai::Finds::default()
+    }
+}
+
+/// A question about two files, whose second one shows `letters` letters to the company and ends with `끝!`.
+fn asks_about(letters: usize) -> rf_ai::Outgoing {
+    use rf_ai::question::{Language, Source, Task, Wish};
+    use rf_ai::{Errand, Grade, To, prepare};
+
+    let text = "오늘 3학년 2반 학생들과 한 과학 실험, 그리고 a few words. ".repeat(letters / 40);
+    let text: String = text
+        .chars()
+        .take(letters / 2 - 2)
+        .chain("끝!".chars())
+        .collect();
+    let file = |name: &str, text: &str| Source {
+        name: name.to_owned(),
+        about: "TXT".to_owned(),
+        text: text.to_owned(),
+        is_cut: false,
+    };
+    let wish = Wish {
+        task: Task::Free("무슨 실험이었나요?".to_owned()),
+        files: vec![file("첫째.txt", "짧은 글"), file("둘째.txt", &text)],
+        language: Language::Korean,
+    };
+    let to = To {
+        service: Service::Claude,
+        grade: Grade::Good,
+        spare: false,
+        is_free: false,
+    };
+    prepare(&Errand::Question(wish), to, &mut Twice).expect("it may go")
+}
+
+/// 150,000 letters, as many as the contents of 50 files to name have, in the list that shows what goes out:
+/// the keys go to its end and the last letter shows. The list asks only for the lines in sight, and so each
+/// step takes as long as with a short text. (How long is told, and not checked: a busy machine is slow.)
+#[test]
+fn what_goes_out_shows_to_its_last_letter() {
+    use std::time::{Duration, Instant};
+
+    use rf_ui::ai::lines::Sent;
+    use sent_text::{SentLine, SentWindow};
+
+    const SIZE: (u16, u16) = (700, 500);
+    let drawn = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    let platform = Box::new(InMemory(Rc::clone(&drawn)));
+    slint::platform::set_platform(platform).expect("a thread of its own");
+    let window = SentWindow::new().expect("a window");
+    let size = LogicalSize::new(SIZE.0.into(), SIZE.1.into());
+    window.window().set_size(size);
+    window.show().expect("the window shows");
+    settle();
+
+    let asked = Calls::default();
+    let (width, height) = (usize::from(SIZE.0), usize::from(SIZE.1));
+    let mut pixels = vec![slint::Rgb8Pixel::default(); width * height];
+    // What the list asks for with `key`, and how many colors the last line in sight has (one has no text);
+    // and how long the key and the drawing took.
+    let mut step = |key: Option<Key>, slowest: &mut (Duration, Duration)| {
+        asked.take();
+        let since = Instant::now();
+        if let Some(key) = key {
+            let text = SharedString::from(special(key));
+            let own = window.window();
+            own.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            own.dispatch_event(WindowEvent::KeyReleased { text });
+        }
+        settle();
+        slowest.0 = slowest.0.max(since.elapsed());
+        let since = Instant::now();
+        drawn.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, width);
+        });
+        slowest.1 = slowest.1.max(since.elapsed());
+        let lines = asked.take();
+        assert!(lines.len() < 400, "{key:?}: {} lines", lines.len());
+        let last = pixels[(height - 16) * width..(height - 6) * width].chunks(width);
+        let colors: std::collections::HashSet<_> = last
+            .flat_map(|row| &row[10..width - 30])
+            .map(|at| (at.r, at.g, at.b))
+            .collect();
+        (lines, colors.len())
+    };
+
+    // (The short one is long enough to scroll.)
+    for (letters, least) in [(6_000, 40), (150_000, 1_000)] {
+        let out = asks_about(letters);
+        let cells = usize::try_from(window.get_cells()).expect("some cells");
+        let lines = Rc::new(ui_bridge::SentLines::new(Sent::new(&out, cells)));
+        let record = asked.clone();
+        let shown = slint::MapModel::new(Rc::clone(&lines), move |line: rf_ui::SentLine| {
+            record.note(line.text.as_str());
+            SentLine {
+                file: line.file,
+                text: line.text,
+                letters: line.letters,
+                open: line.open,
+                block: line.block,
+            }
+        });
+        window.set_head(ui_bridge::ai_send_head(&out));
+        window.set_lines(ModelRc::new(shown));
+        window.on_flipped(move |block| lines.flip(block));
+
+        let mut opening = (Duration::ZERO, Duration::ZERO);
+        step(None, &mut opening);
+        // Two files: each is folded at first. The sentence comes before them.
+        let count = window.get_lines().row_count();
+        assert!(count < 20, "{count}");
+        step(Some(Key::End), &mut opening);
+        step(Some(Key::Return), &mut opening);
+        let count = window.get_lines().row_count();
+        assert!(count > least, "{count} lines");
+        let last = window.get_lines().row_data(count - 1).expect("a line").text;
+        assert!(last.ends_with("끝!"), "{last}");
+        let mut moving = (Duration::ZERO, Duration::ZERO);
+        let (lines, _) = step(Some(Key::PageDown), &mut moving);
+        assert!(!lines.iter().any(|line| last == line.as_str()));
+        for _ in 0..40 {
+            step(Some(Key::PageDown), &mut moving);
+        }
+        let (lines, colors) = step(Some(Key::End), &mut moving);
+        assert!(lines.iter().any(|line| last == line.as_str()) || letters < 10_000);
+        assert!(colors > 2, "the last line has its letters");
+        step(Some(Key::UpArrow), &mut moving);
+        step(Some(Key::Home), &mut moving);
+        println!("{letters} letters, {count} lines: opening {opening:?}, moving {moving:?}");
     }
 }
 

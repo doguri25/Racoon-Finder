@@ -1,0 +1,274 @@
+// The parts that every screen of AI has (AI-04 to AI-07): what goes out, shown before it does
+// (`SentText`), the line where a wish is written in one's own words (`SentenceLine`), and the line that
+// says why there is no answer, with the buttons that help (`TroubleRow`).
+
+import { ListView } from "std-widgets.slint";
+import { Theme, SelectedMark } from "theme.slint";
+import { Icon } from "icons.slint";
+import { OutlineButton, Field } from "widgets.slint";
+import { PreviewFont } from "preview.slint";
+import { Tr } from "tr.slint";
+
+// A line of what goes out: of the text, or the one above a file (`file`), which unfolds it. Rust's
+// `ai::lines::Sent` makes them, each no wider than `SentText.cells`.
+export struct SentLine {
+    file: bool,
+    // The name of the file, or the line of the text.
+    text: string,
+    // How many letters of the file go.
+    letters: string,
+    open: bool,
+    // Which of the files it is.
+    block: int,
+}
+
+// What goes out, to whom and what it costs, and below that every letter of it. The lines are of one height,
+// and only those in sight are made, as a text can have thousands. One that is wider than the room all the
+// same (its letters are wider than most) is reached by scrolling sideways: nothing is cut off unsaid.
+//
+// The owner gives it the keys with `focused` and `take-key`: ↑↓, PageUp, PageDown, Home and End move along
+// the lines, and Space or Enter unfolds the file they are on.
+export component SentText inherits Rectangle {
+    // To whom, what, and what it costs: a line for each.
+    in property <[string]> head;
+    in property <[SentLine]> lines;
+    in property <bool> focused;
+    callback flipped(block: int);
+
+    // How many cells a line has room for: one for a letter of this font, two for one of Hangul.
+    out property <int> cells: max(20, floor((list.width - 3 * Theme.gap-s) / root.cell));
+    property <length> cell: max(1px, probe.preferred-width / 10 * (Theme.font-note / Theme.font-probe));
+    property <length> line-height: round(Theme.font-note * 1.6 / 1px) * 1px;
+    // The line the keys are on.
+    property <int> at: 0;
+    property <int> page: max(1, floor(list.visible-height / root.line-height) - 1);
+
+    // A key that the lines take; false for any other.
+    public function take-key(event: KeyEvent) -> bool {
+        if (event.text == Key.UpArrow) {
+            root.go(root.at - 1);
+        } else if (event.text == Key.DownArrow) {
+            root.go(root.at + 1);
+        } else if (event.text == Key.PageUp) {
+            root.go(root.at - root.page);
+        } else if (event.text == Key.PageDown) {
+            root.go(root.at + root.page);
+        } else if (event.text == Key.Home) {
+            root.go(0);
+        } else if (event.text == Key.End) {
+            root.go(root.lines.length - 1);
+        } else if ((event.text == " " || event.text == Key.Return) && root.lines[root.at].file) {
+            root.flipped(root.lines[root.at].block);
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    function go(to: int) {
+        root.at = clamp(to, 0, max(0, root.lines.length - 1));
+        list.content-y = min(0px, max(-root.at * root.line-height, min(list.content-y, list.visible-height - (root.at + 1) * root.line-height)));
+    }
+
+    probe := Text {
+        visible: false;
+        text: "0000000000";
+        font-family: PreviewFont.mono;
+        font-size: Theme.font-probe;
+        accessible-role: none;
+    }
+
+    VerticalLayout {
+        spacing: Theme.gap-xs;
+
+        for said in root.head: Text {
+            text: said;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        Text {
+            text: Tr.ai-send-shown;
+            color: Theme.muted;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 4 * root.line-height;
+            border-width: root.focused ? 2px : 1px;
+            border-color: root.focused ? Theme.accent : Theme.border;
+            border-radius: Theme.radius;
+            background: Theme.bg;
+            clip: true;
+
+            list := ListView {
+                x: 2px;
+                y: 2px;
+                width: parent.width - 4px;
+                height: parent.height - 4px;
+                accessible-label: Tr.ai-send-shown;
+
+                for line[index] in root.lines: Rectangle {
+                    height: root.line-height;
+                    min-width: words.preferred-width + 2 * Theme.gap-s;
+                    background: root.focused && index == root.at ? Theme.selection : transparent;
+
+                    if root.focused && index == root.at: SelectedMark { }
+
+                    words := Text {
+                        x: Theme.gap-s;
+                        height: 100%;
+                        text: line.text;
+                        color: Theme.text;
+                        font-family: line.file ? Theme.font-ui : PreviewFont.mono;
+                        font-size: Theme.font-note;
+                        font-weight: line.file ? 600 : 400;
+                        vertical-alignment: center;
+                    }
+                    if line.file: HorizontalLayout {
+                        x: words.x + words.preferred-width + Theme.gap-m;
+                        spacing: Theme.gap-m;
+
+                        Text {
+                            text: line.letters;
+                            color: Theme.muted;
+                            font-size: Theme.font-note;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: line.open ? Tr.ai-send-fold : Tr.ai-send-open;
+                            color: Theme.accent;
+                            font-size: Theme.font-note;
+                            vertical-alignment: center;
+                            accessible-role: button;
+                            accessible-description: line.text;
+                            accessible-expanded: line.open;
+                            accessible-action-default => {
+                                root.flipped(line.block);
+                            }
+                        }
+                    }
+                    if line.file: TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.at = index;
+                            root.flipped(line.block);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A wish in one's own words, and the button that sends it. Enter in the field presses the button, but not
+// while an input method is composing in it.
+export component SentenceLine inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in property <string> button;
+    // The button can be pressed once there is a text.
+    in property <bool> enabled: true;
+    // The keys are on the button.
+    in property <bool> focused;
+    in-out property <string> text <=> field.text;
+    out property <bool> composing: field.composing;
+    out property <bool> has-focus: field.has-focus;
+    out property <bool> can-send: root.enabled && !field.composing && field.text != "";
+    callback key(event: KeyEvent) -> EventResult;
+    callback edited(text: string);
+    callback sent(text: string);
+
+    spacing: Theme.gap-s;
+
+    public function take-focus() {
+        field.take-focus();
+    }
+
+    public function send() {
+        if (root.can-send) {
+            root.sent(field.text);
+        }
+    }
+
+    field := Field {
+        label: root.label;
+        hint: root.hint;
+        key(event) => {
+            return root.key(event);
+        }
+        edited(text) => {
+            root.edited(text);
+        }
+        accepted => {
+            root.send();
+        }
+    }
+    OutlineButton {
+        text: root.button;
+        enabled: root.can-send;
+        focused: root.focused;
+        clicked => {
+            root.send();
+        }
+    }
+}
+
+// Why something did not work, or (`good`) that it did, and below it the buttons that help. It has no room
+// while there is nothing to say.
+export component TroubleRow inherits Rectangle {
+    in property <string> text;
+    in property <[string]> buttons;
+    in property <bool> good;
+    in property <bool> enabled: true;
+    // The button that has the keys; -1 for none.
+    in property <int> focused: -1;
+    callback pressed(at: int);
+
+    visible: root.text != "";
+    height: root.text != "" ? rows.preferred-height : 0px;
+    clip: true;
+
+    rows := VerticalLayout {
+        width: 100%;
+        spacing: Theme.gap-xs;
+
+        HorizontalLayout {
+            spacing: Theme.gap-s;
+
+            VerticalLayout {
+                alignment: start;
+                padding-top: 2px;
+
+                Icon {
+                    width: 16px;
+                    height: 16px;
+                    name: root.good ? "check" : "warning";
+                    color: root.good ? Theme.accent : Theme.warning;
+                }
+            }
+            Text {
+                text: root.text;
+                color: Theme.text;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+                accessible-live-region: polite;
+            }
+        }
+        if root.buttons.length > 0: HorizontalLayout {
+            spacing: Theme.gap-s;
+            padding-left: 16px + Theme.gap-s;
+
+            for button[at] in root.buttons: OutlineButton {
+                text: button;
+                enabled: root.enabled;
+                focused: root.focused == at;
+                clicked => {
+                    root.pressed(at);
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+        }
+    }
+}

@@ -420,10 +420,10 @@ fn a_menu_taller_than_the_window_scrolls_to_every_item() {
 /// 설정 at 보통 and 100 % in the smallest window, 900 × 560: its rows and separators are the
 /// tokens' (rows of `row-height`, separators of `2 × gap-xs + 1`), and its panel may reach the
 /// window's edges, its own padding the only gap. No text is measured. It shows whole on macOS (the
-/// app's own removal at its bottom) with 15 rows and 3 separators, and on an installed Windows
-/// build with 16 rows.
+/// app's own removal at its bottom) with 16 rows and 3 separators. An installed Windows build has one
+/// row more than there is room for, and scrolls by it.
 #[test]
-fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
+fn settings_stays_inside_the_smallest_window_at_normal_density() {
     let metrics = normal(560.0);
     let ko = Localizer::new(Lang::Ko);
     let title = ko.text("view-settings", &[]);
@@ -440,13 +440,16 @@ fn settings_shows_whole_in_the_smallest_window_at_normal_density() {
         removal_offer: 2,
         ..ViewMenuFacts::default()
     };
-    for (facts, rows_and_separators, px) in [(&mac, (15, 3), 507.0), (&windows, (16, 3), 539.0)] {
+    for (facts, rows_and_separators, px, scrolls) in [
+        (&mac, (16, 3), 539.0, false),
+        (&windows, (17, 3), metrics.max_rows(), true),
+    ] {
         let items = korean(facts);
         let rows = sub(&items, &title);
         let separators = rows.iter().filter(|item| item.is_separator()).count();
         assert_eq!((rows.len() - separators, separators), rows_and_separators);
         let whole = menu_height(rows, metrics.row, metrics.separator, metrics.max_rows());
-        assert_eq!(whole, (px, false), "{metrics:?}");
+        assert_eq!(whole, (px, scrolls), "{metrics:?}");
         assert!(px + 2.0 * metrics.pad <= 560.0);
         // The keys reach its last item.
         let mut menu = MenuModel::new(items.clone(), metrics);

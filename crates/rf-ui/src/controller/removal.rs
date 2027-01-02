@@ -16,6 +16,7 @@
 //! Nothing here borrows the `AppState` across a wait: every answer comes back by [`post`].
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rf_core::AppPaths;
 use rf_platform::KnownFolder;
@@ -193,6 +194,7 @@ impl Controller {
             self.collections.saver(),
             self.stickers.saver(),
         ];
+        let keys = Arc::clone(&self.ai);
         let copied = copies.iter().map(|copy| words::removal_backup_done(copy));
         let backed_up: Vec<String> = copied.collect();
         let started = std::thread::Builder::new()
@@ -212,6 +214,8 @@ impl Controller {
                 let outcome = removal::remove(
                     &context.paths,
                     rf_ledger::os_backend(),
+                    // Over the desk: a window may be storing a key right now.
+                    || keys.forget_all(rf_platform::secrets::forget_all),
                     rf_platform::move_app_bundle_to_trash,
                 );
                 match outcome {

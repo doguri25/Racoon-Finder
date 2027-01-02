@@ -386,6 +386,65 @@ fn switching_the_language_rewords_an_open_dialog() {
     bench.finish();
 }
 
+/// The settings of AI in the other language while they show: every text of them, what was said of a key as
+/// well, and what is typed into the field stays there.
+#[test]
+fn the_settings_of_ai_take_the_new_words() {
+    let _turn = turn();
+    let (bench, _dir) = bench();
+    let window = &bench.window;
+    let (korean, english) = (Localizer::new(Lang::Ko), Localizer::new(Lang::En));
+    window.invoke_command("ai-settings".into());
+    window.invoke_ai_chosen("switch".into(), 0);
+    window.invoke_ai_chosen("add".into(), 0);
+    let press = |key: Key, times: usize| {
+        for _ in 0..times {
+            type_in(window, &char::from(key).to_string());
+        }
+        slint::platform::update_timers_and_animations();
+    };
+    press(Key::Tab, 5);
+    // No key has a letter of Korean.
+    window.invoke_ai_key_given("키".into());
+    type_in(window, "abc");
+    slint::platform::update_timers_and_animations();
+    // The keys are in the field of the key, and there again in the end. What is scrolled out of sight is not
+    // found: the switch shows the top, and the button behind it the end.
+    let walk = |words: &Localizer, other: &Localizer| {
+        let field = ElementHandle::find_by_accessible_label(window, &said(words, "ai-key", &[]))
+            .find(|element| element.accessible_role() == Some(AccessibleRole::TextInput));
+        let typed = field.and_then(|field| field.accessible_value());
+        assert!(typed.is_some_and(|dots| !dots.is_empty()));
+        for (back, says) in [
+            (0, ["ai-key-odd", "ai-limit-tip"]),
+            (5, ["ai-intro-send", "ai-what-is-key"]),
+            (1, ["ai-never", "ai-network"]),
+        ] {
+            press(Key::Backtab, back);
+            for key in says {
+                assert_eq!(shown(window, &said(words, key, &[])), 1, "{key}");
+                assert_eq!(shown(window, &said(other, key, &[])), 0, "{key}");
+            }
+            if matches!(words.lang(), Lang::En) {
+                no_korean(window, "the settings of AI");
+            }
+        }
+        press(Key::Tab, 6);
+    };
+    walk(&korean, &english);
+    let before = texts(window);
+
+    window.invoke_language_chosen(ENGLISH);
+    slint::platform::update_timers_and_animations();
+    walk(&english, &korean);
+
+    window.invoke_language_chosen(KOREAN);
+    slint::platform::update_timers_and_animations();
+    no_english(window, &before, "the settings of AI");
+    walk(&korean, &english);
+    bench.finish();
+}
+
 /// The labels of the items of the menu the app draws (THEME-07) that show, panel by panel.
 fn menu_items(window: &MainWindow) -> Vec<String> {
     ElementHandle::find_by_element_type_name(window, "MenuFrame")

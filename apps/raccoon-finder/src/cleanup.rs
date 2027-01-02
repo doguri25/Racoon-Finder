@@ -7,8 +7,9 @@
 //! - `--cleanup` asks a running app to end (a `quit.request` file beside its instance lock,
 //!   [`rf_ui::instance::ask_to_quit`]) and waits up to [`QUIT_WAIT`] for the lock to be free;
 //!   copies `settings.toml` to the `--backup-settings` file if asked to, and the collections and the
-//!   labels and tags to files beside it ([`removal::backups`]); then [`rf_ledger::run_cleanup`] puts
-//!   every recorded system change back and deletes what [`rf_core::AppPaths::owned_paths`] names, and
+//!   labels and tags to files beside it ([`removal::backups`]); then the keys that the system's store
+//!   has for the app are forgotten, whatever becomes of the rest ([`removal::forget_private`]), and
+//!   [`rf_ledger::run_cleanup`] puts every recorded system change back and deletes what [`rf_core::AppPaths::owned_paths`] names, and
 //!   nothing else.
 //! - A portable install has no uninstaller and is not touched: deleting its folder is the
 //!   removal.
@@ -23,6 +24,8 @@ use std::time::Duration;
 
 use rf_core::{AppPaths, InstallMode};
 use rf_ledger::{CleanupAction, CleanupReport, LedgerError, SystemBackend};
+use rf_platform::secrets::{self, NoSecret};
+use rf_ui::removal::Forgotten;
 use rf_ui::{instance, registration, removal, words};
 
 /// How long `--cleanup` waits for a running app to end: the app takes the request within a
@@ -36,7 +39,7 @@ pub enum Exit {
     /// Everything is done, or nothing was asked of a portable install, or the plan was printed.
     Done = 0,
     /// The folders could not be located, the lock could not be taken, or the ledger file is
-    /// refused: nothing was deleted.
+    /// refused: nothing was deleted, except for the saved keys in the last case.
     Failed = 1,
     /// The arguments are not understood.
     Usage = 2,
@@ -106,12 +109,14 @@ pub enum Step {
     /// Copy the settings file `from`, or that of the collections or of the labels and tags, to `to` (a
     /// name taken gets `-2`, `-3`, … before its extension).
     BackupSettings { from: PathBuf, to: PathBuf },
+    /// Forget the keys that the system's store has for the app.
+    ForgetSecrets,
     /// A step of [`rf_ledger::plan_cleanup`].
     Ledger(CleanupAction),
 }
 
 /// What `--cleanup` does, in order: the copy of the settings first, when `backup` asks for one,
-/// then the steps of [`rf_ledger::plan_cleanup`] (put the recorded changes back, delete what the
+/// then the saved keys go, then come the steps of [`rf_ledger::plan_cleanup`] (put the recorded changes back, delete what the
 /// app owns). Nothing for a portable install, which has no uninstaller. Reads the ledger file
 /// and folder listings only.
 pub fn plan_with_backup(
@@ -126,6 +131,7 @@ pub fn plan_with_backup(
         let copies = removal::backups(paths, &to).into_iter();
         steps.extend(copies.map(|(from, to)| Step::BackupSettings { from, to }));
     }
+    steps.extend(removal::forgets_secrets(paths).then_some(Step::ForgetSecrets));
     steps.extend(
         rf_ledger::plan_cleanup(paths)?
             .into_iter()
@@ -145,9 +151,14 @@ pub fn run(command: Command, out: &mut dyn Write) -> Exit {
     };
     match command {
         Command::Plan { backup } => print_plan(&paths, backup, out),
-        Command::Cleanup { backup } => {
-            cleanup(&paths, backup, rf_ledger::os_backend(), QUIT_WAIT, out)
-        }
+        Command::Cleanup { backup } => cleanup(
+            &paths,
+            backup,
+            rf_ledger::os_backend(),
+            secrets::forget_all,
+            QUIT_WAIT,
+            out,
+        ),
     }
 }
 
@@ -172,12 +183,13 @@ pub fn print_plan(paths: &AppPaths, backup: Option<PathBuf>, out: &mut dyn Write
     Exit::Done
 }
 
-/// `--cleanup`: ends a running app, backs the settings up if asked to, then cleans up with
-/// `backend`, which the tests make a fake one. Waits up to `wait` for a running app to end.
+/// `--cleanup`: ends a running app, backs the settings up if asked to, forgets the saved keys with
+/// `secrets`, then cleans up with `backend`; the tests make both of them fake ones. Waits up to `wait` for a running app to end.
 pub fn cleanup(
     paths: &AppPaths,
     backup: Option<PathBuf>,
     backend: Box<dyn SystemBackend>,
+    secrets: impl FnOnce() -> Result<(), NoSecret>,
     wait: Duration,
     out: &mut dyn Write,
 ) -> Exit {
@@ -222,10 +234,11 @@ pub fn cleanup(
     }
     // The lock file is in a folder that is about to go, and Windows cannot delete an open file.
     drop(lock);
+    let forgotten = removal::forget_private(paths, secrets);
     match rf_ledger::run_cleanup(paths, backend, registration::adopt_all) {
-        Ok(report) => finish(&report, out),
+        Ok(report) => finish(&forgotten, &report, out),
         Err(error) => {
-            say(out, &words::cleanup_failed(&error.to_string()));
+            write_lines(&removal::failure_lines(&forgotten, &error), out);
             Exit::Failed
         }
     }
@@ -259,9 +272,9 @@ fn owned_folder_running(owned: &[PathBuf], exe: &Path) -> Option<PathBuf> {
 }
 
 /// Says how the cleanup went; `Done` when it is complete, `Partial` when something remains.
-fn finish(report: &CleanupReport, out: &mut dyn Write) -> Exit {
-    write_report(report, out);
-    if report.is_complete() {
+fn finish(forgotten: &Forgotten, report: &CleanupReport, out: &mut dyn Write) -> Exit {
+    write_lines(&removal::report_lines(forgotten, report), out);
+    if forgotten.is_complete() && report.is_complete() {
         Exit::Done
     } else {
         Exit::Partial
@@ -271,17 +284,14 @@ fn finish(report: &CleanupReport, out: &mut dyn Write) -> Exit {
 fn step_line(step: &Step) -> String {
     match step {
         Step::BackupSettings { from, to } => words::cleanup_step_backup(from, to),
-        Step::Ledger(action) => action_line(action),
+        Step::ForgetSecrets => words::cleanup_step_forget_secrets().to_owned(),
+        Step::Ledger(action) => removal::action_line(action),
     }
 }
 
-fn action_line(action: &CleanupAction) -> String {
-    removal::action_line(action)
-}
-
-fn write_report(report: &CleanupReport, out: &mut dyn Write) {
-    for line in removal::report_lines(report) {
-        say(out, &line);
+fn write_lines(lines: &[String], out: &mut dyn Write) {
+    for line in lines {
+        say(out, line);
     }
 }
 
@@ -292,11 +302,12 @@ fn say(out: &mut dyn Write, line: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::io;
     use std::sync::mpsc;
 
     use rf_core::{BaseDirs, Os};
-    use rf_ledger::FakeBackend;
+    use rf_ledger::{FakeBackend, FakeOp};
     use rf_ui::config_file::ConfigFile;
     use rf_ui::removal::back_up;
     use rf_ui::{settings, stickers};
@@ -418,8 +429,10 @@ mod tests {
                 to,
             })
         );
+        // Then the keys, before what can fail.
+        assert_eq!(steps[1], Step::ForgetSecrets);
         assert!(
-            steps[1..]
+            steps[2..]
                 .iter()
                 .all(|step| matches!(step, Step::Ledger(_))),
             "{steps:?}"
@@ -440,7 +453,7 @@ mod tests {
                 .any(|owned| path.starts_with(owned))),
             "{deleted:?}"
         );
-        // Without a backup the plan is the ledger's own.
+        // Without a backup the rest is the same.
         let plain = plan_with_backup(&paths, None).expect("a plan");
         assert_eq!(plain, steps[1..]);
     }
@@ -571,6 +584,7 @@ mod tests {
             &paths,
             Some(to.clone()),
             Box::new(FakeBackend::new()),
+            || Ok(()),
             Duration::from_secs(5),
             &mut out,
         );
@@ -630,6 +644,8 @@ mod tests {
         let root = tempfile::tempdir().expect("a temp dir");
         let paths = installed_under(root.path());
         let kept = fill(&paths, root.path());
+        // The keys stay too.
+        let never_asked = || panic!("nothing is deleted without the backup");
         // The folder for the backup is not there, and a cleanup does not make folders.
         let to = root.path().join("no such folder").join("backup.toml");
         let mut out = Vec::new();
@@ -638,6 +654,7 @@ mod tests {
             &paths,
             Some(to),
             Box::new(FakeBackend::new()),
+            never_asked,
             Duration::from_secs(5),
             &mut out,
         );
@@ -656,6 +673,7 @@ mod tests {
             &paths,
             Some(inside.clone()),
             Box::new(FakeBackend::new()),
+            never_asked,
             Duration::from_secs(5),
             &mut Vec::new(),
         );
@@ -745,6 +763,7 @@ mod tests {
             &paths,
             Some(root.path().join("backup.toml")),
             Box::new(FakeBackend::new()),
+            || panic!("the keys stay with the app"),
             Duration::from_secs(1),
             &mut out,
         );
@@ -786,6 +805,7 @@ mod tests {
             &paths,
             None,
             Box::new(FakeBackend::new()),
+            || Ok(()),
             Duration::from_secs(20),
             &mut out,
         );
@@ -841,7 +861,14 @@ mod tests {
             assert!(fake.get(target).is_some(), "{target:?}");
         }
 
-        let exit = cleanup(&paths, None, backend(), Duration::from_secs(5), &mut out);
+        let exit = cleanup(
+            &paths,
+            None,
+            backend(),
+            || Ok(()),
+            Duration::from_secs(5),
+            &mut out,
+        );
 
         assert_eq!(exit, Exit::Done, "{}", text(&out));
         for target in &targets {
@@ -874,6 +901,7 @@ mod tests {
             &paths,
             Some(root.path().join("backup.toml")),
             Box::new(FakeBackend::new()),
+            || panic!("the keys stay with the app"),
             Duration::from_secs(1),
             &mut out,
         );
@@ -892,11 +920,113 @@ mod tests {
         drop(running);
     }
 
+    /// What a cleanup says once the keys are gone.
+    const KEYS_DONE: &str = "완료 · 저장한 AI 키 지우기\n";
+
+    #[test]
+    fn the_plan_names_the_keys_step_in_words() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let paths = installed_under(root.path());
+        let mut out = Vec::new();
+        assert_eq!(print_plan(&paths, None, &mut out), Exit::Done);
+        let printed = text(&out);
+        assert!(printed.starts_with("저장한 AI 키 지우기\n"), "{printed}");
+    }
+
+    /// The installer goes on with the removal then, and the keys would stay without the app.
+    #[test]
+    fn a_failed_revert_still_forgets_the_secrets() {
+        use crate::switch::{Exit as Turned, Switch};
+
+        let root = tempfile::tempdir().expect("a temp dir");
+        // The Windows layout, on every host.
+        let paths = crate::switch::tests::layout(root.path(), false);
+        paths.ensure_dirs().expect("folders");
+        let exe = root.path().join("bin").join("app.exe");
+        let fake = FakeBackend::new();
+        let mut out = Vec::new();
+        let turned = crate::resident::switch_with(
+            &paths,
+            Switch::On,
+            &exe,
+            Box::new(fake.clone()),
+            &mut out,
+        );
+        assert_eq!(turned, Turned::Done);
+        let change = rf_ui::resident::change(&exe).expect("a change");
+        fake.fail_next(FakeOp::Restore, &change.target);
+        let asked = Cell::new(0);
+        let secrets = || {
+            asked.set(asked.get() + 1);
+            Ok(())
+        };
+        let mut out = Vec::new();
+
+        let wait = Duration::from_secs(5);
+        let exit = cleanup(&paths, None, Box::new(fake), secrets, wait, &mut out);
+
+        assert_eq!(exit, Exit::Partial, "{}", text(&out));
+        assert_eq!(asked.get(), 1);
+        assert!(text(&out).starts_with(KEYS_DONE), "{}", text(&out));
+        assert!(paths.data_dir().exists(), "the rest stays");
+    }
+
+    #[test]
+    fn a_ledger_that_cannot_be_opened_still_forgets_the_secrets() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let paths = installed_under(root.path());
+        fill(&paths, root.path());
+        let ledger = paths.data_dir().join(rf_ledger::Ledger::FILE_NAME);
+        std::fs::write(ledger, "this is no ledger file and is refused").expect("a ledger file");
+        let asked = Cell::new(0);
+        let secrets = || {
+            asked.set(asked.get() + 1);
+            Ok(())
+        };
+        let mut out = Vec::new();
+
+        let backend = Box::new(FakeBackend::new());
+        let wait = Duration::from_secs(5);
+        let exit = cleanup(&paths, None, backend, secrets, wait, &mut out);
+
+        assert_eq!(exit, Exit::Failed, "{}", text(&out));
+        assert_eq!(asked.get(), 1);
+        assert!(text(&out).starts_with(KEYS_DONE), "{}", text(&out));
+        assert!(paths.config_dir().join(settings::FILE_NAME).is_file());
+    }
+
+    #[test]
+    fn a_secret_that_stays_is_told_and_the_rest_goes_on() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let paths = installed_under(root.path());
+        fill(&paths, root.path());
+        let mut out = Vec::new();
+
+        let backend = Box::new(FakeBackend::new());
+        let secrets = || Err(NoSecret::Failed(5));
+        let wait = Duration::from_secs(5);
+        let exit = cleanup(&paths, None, backend, secrets, wait, &mut out);
+
+        let printed = text(&out);
+        assert_eq!(exit, Exit::Partial, "{printed}");
+        assert!(
+            printed.starts_with("저장한 AI 키를 지우지 못했습니다."),
+            "{printed}"
+        );
+        assert!(
+            printed.ends_with("일부를 정리하지 못했습니다.\n"),
+            "{printed}"
+        );
+        for owned in paths.owned_paths() {
+            assert!(!owned.exists(), "{owned:?} is deleted");
+        }
+    }
+
     #[test]
     fn what_remains_is_reported_and_exits_partial() {
         let mut report = CleanupReport::default();
         let mut out = Vec::new();
-        assert_eq!(finish(&report, &mut out), Exit::Done);
+        assert_eq!(finish(&Forgotten::default(), &report, &mut out), Exit::Done);
         assert_eq!(text(&out), "정리를 마쳤습니다.\n");
 
         report
@@ -907,7 +1037,10 @@ mod tests {
             "in use".to_owned(),
         ));
         let mut out = Vec::new();
-        assert_eq!(finish(&report, &mut out), Exit::Partial);
+        assert_eq!(
+            finish(&Forgotten::default(), &report, &mut out),
+            Exit::Partial
+        );
         let printed = text(&out);
         assert!(printed.contains("done-folder"), "{printed}");
         assert!(
@@ -923,9 +1056,12 @@ mod tests {
         let mut report = CleanupReport::default();
         report.deletes_skipped = true;
         let mut out = Vec::new();
-        assert_eq!(finish(&report, &mut out), Exit::Partial);
+        assert_eq!(
+            finish(&Forgotten::default(), &report, &mut out),
+            Exit::Partial
+        );
         assert!(
-            text(&out).contains("아무것도 지우지 않았습니다"),
+            text(&out).contains("나머지는 지우지 않았습니다"),
             "{}",
             text(&out)
         );

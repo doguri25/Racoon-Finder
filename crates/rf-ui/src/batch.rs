@@ -1,9 +1,11 @@
 //! The window that gives many items new names (REN-01 to REN-06): the rules it holds and how they are
 //! changed, and what is known of what they make of the names. A worker works that out
 //! ([`plan`], `controller::batch`) each time the rules change; what it finds shows only while it is of
-//! the rules as they are, and one job gives the names (`JobSpec::RenameMany`).
+//! the rules as they are, and one job gives the names (`JobSpec::RenameMany`). Names that were worked out
+//! elsewhere ([`Given`]) can take the place of the rules, and are changed by hand.
 
 mod form;
+mod given;
 mod plan;
 mod view;
 
@@ -12,7 +14,10 @@ use std::sync::Arc;
 use rf_rename::{MAX_RULES, Problem, Rule, Variable};
 
 pub use form::{Draft, Field, FieldKind, RuleKind};
-pub use plan::{Chosen, Counts, Look, Planned, Preview, RowPlan, Trouble, own_name, plan};
+pub use given::{Editing, Given, Source};
+pub use plan::{
+    Chosen, Counts, Look, Planned, Preview, RowPlan, Trouble, own_name, plan, plan_given,
+};
 pub use view::BatchModels;
 
 /// The most lists of rules that are kept by name.
@@ -26,6 +31,8 @@ pub struct Batch {
     /// The pane it was opened in, which selects the items once they have their names.
     pub side: usize,
     pub chosen: Arc<Chosen>,
+    /// The rules, or names that came whole: then nothing changes the rules.
+    pub source: Source,
     /// The rules, in the order they are followed.
     pub drafts: Vec<Draft>,
     /// The rule whose fields show.
@@ -37,7 +44,8 @@ pub struct Batch {
     pub cursor: Option<(Field, usize)>,
     /// The rules that cannot be followed, by their places.
     pub problems: Vec<(usize, Problem)>,
-    /// The number of the rules as they are, and of those that the worker answered for last.
+    /// The number of the rules (or of the names that came whole) as they are, and of those that the
+    /// worker answered for last.
     pub number: u64,
     pub answered: u64,
     /// What it found last, of these rules or of earlier ones.
@@ -50,6 +58,10 @@ pub struct Batch {
     pub preset: Option<String>,
     /// The row of the table that the keys are on.
     pub row: usize,
+    /// The row whose name is written by hand now.
+    pub editing: Option<Editing>,
+    /// Another number for each time the field of a row opens.
+    pub opened: i32,
 }
 
 impl Batch {
@@ -59,6 +71,7 @@ impl Batch {
             id,
             side,
             chosen: Arc::new(chosen),
+            source: Source::Rules,
             drafts: vec![Draft::new(Rule::new(RuleKind::Replace.fresh()))],
             at: 0,
             serial: 1,
@@ -71,6 +84,8 @@ impl Batch {
             failed: false,
             preset: None,
             row: 0,
+            editing: None,
+            opened: 0,
         }
     }
 
@@ -96,6 +111,9 @@ impl Batch {
     /// The first number field of a rule that is on whose text is no number of its own, with the least
     /// and the most it takes, and the place of the rule.
     pub fn odd(&self) -> Option<(usize, Field, u32, u32)> {
+        if self.given().is_some() {
+            return None;
+        }
         self.drafts.iter().enumerate().find_map(|(at, draft)| {
             let (field, least, most) = draft.odd().filter(|_| draft.rule.on)?;
             Some((at, field, least, most))
@@ -123,13 +141,14 @@ impl Batch {
             })
     }
 
-    /// Whether 적용 can be chosen: it can be applied, or may be once the worker has answered.
+    /// Whether 적용 can be chosen: it can be applied, or may be once the worker has answered, also for the
+    /// name that is being written.
     pub fn takes_apply(&self) -> bool {
-        let waits = !self.is_current() || self.only_looks();
+        let waits = !self.is_current() || self.is_written() || self.only_looks();
         self.can_apply() || (waits && !self.confirming && self.odd().is_none())
     }
 
-    /// The rules changed: the worker is to answer again.
+    /// The rules changed, or the names: the worker is to answer again.
     pub fn asks_again(&mut self) {
         self.number += 1;
         self.confirming = false;
@@ -144,6 +163,9 @@ impl Batch {
 
     /// Shows the fields of rule `at`.
     pub fn choose(&mut self, at: usize) {
+        if self.given().is_some() {
+            return;
+        }
         let at = at.min(self.drafts.len().saturating_sub(1));
         if at != self.at {
             self.at = at;
@@ -154,7 +176,7 @@ impl Batch {
     /// A new rule of the kind `kind` after the one whose fields show; in the place of the one the window
     /// opens with, while nothing was done with that.
     pub fn add(&mut self, kind: RuleKind) {
-        if self.drafts.len() >= MAX_RULES {
+        if self.given().is_some() || self.drafts.len() >= MAX_RULES {
             return;
         }
         let first = Draft::new(Rule::new(RuleKind::Replace.fresh()));
@@ -171,7 +193,7 @@ impl Batch {
 
     /// Takes out the rule whose fields show; those of the one after it show then.
     pub fn remove(&mut self) {
-        if self.at < self.drafts.len() {
+        if self.given().is_none() && self.at < self.drafts.len() {
             self.drafts.remove(self.at);
             self.at = self.at.min(self.drafts.len().saturating_sub(1));
             self.refill(None);
@@ -181,6 +203,9 @@ impl Batch {
 
     /// Moves the rule whose fields show before the one above it (`up`), or after the one below.
     pub fn shift(&mut self, up: bool) {
+        if self.given().is_some() {
+            return;
+        }
         let to = if up {
             self.at.checked_sub(1)
         } else {
@@ -195,6 +220,9 @@ impl Batch {
 
     /// Turns rule `at` on or off.
     pub fn flip(&mut self, at: usize) {
+        if self.given().is_some() {
+            return;
+        }
         if let Some(draft) = self.drafts.get_mut(at) {
             draft.rule.on = !draft.rule.on;
             self.asks_again();
@@ -203,6 +231,9 @@ impl Batch {
 
     /// Changes the rule whose fields show; whether it has the fields it had.
     fn change(&mut self, change: impl FnOnce(&mut Draft)) {
+        if self.given().is_some() {
+            return;
+        }
         let Some(draft) = self.drafts.get_mut(self.at) else {
             return;
         };
@@ -233,6 +264,9 @@ impl Batch {
     /// Puts `variable` into the text field above the one that offers them, at byte `offset` of its
     /// text, and the cursor after it.
     pub fn insert(&mut self, variable: Variable, offset: usize) {
+        if self.given().is_some() {
+            return;
+        }
         let Some(draft) = self.drafts.get(self.at) else {
             return;
         };
@@ -254,6 +288,9 @@ impl Batch {
 
     /// The rules are those of the list `preset` now, or of the last window (`None`).
     pub fn take(&mut self, rules: &[Rule], preset: Option<&str>) {
+        if self.given().is_some() {
+            return;
+        }
         self.drafts = rules.iter().cloned().map(Draft::new).collect();
         self.at = 0;
         self.preset = preset.map(str::to_owned);
@@ -284,13 +321,15 @@ impl Batch {
         std::mem::take(&mut self.confirming) && self.can_apply()
     }
 
-    /// The keys go to row `at` of the table.
+    /// The keys go to row `at` of the table. What was written in a row is taken.
     pub fn go_to_row(&mut self, at: usize) {
+        self.finish_edit();
         self.row = at.min(self.chosen.rows.len().saturating_sub(1));
     }
 
     /// The keys go to the next row of the table that has something in its way.
     pub fn go_to_trouble(&mut self) {
+        self.finish_edit();
         let Some(preview) = &self.preview else {
             return;
         };

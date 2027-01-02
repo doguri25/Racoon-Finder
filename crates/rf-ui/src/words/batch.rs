@@ -191,9 +191,16 @@ fn rule_problem(problem: &Problem) -> String {
     }
 }
 
-/// Why no rule is followed, if that is so: the first rule that is wrong, or that nobody worked the names
-/// out. With one rule alone it is clear which.
+/// Why no rule is followed, if that is so: the first rule that is wrong, while the rules make the names,
+/// or that nobody worked the names out.
 pub fn batch_problem(batch: &Batch) -> Option<String> {
+    let of_rules = batch.given().is_none().then(|| rules_problem(batch));
+    let failed = || t_static("batch-sum-failed").to_owned();
+    of_rules.flatten().or_else(|| batch.failed.then(failed))
+}
+
+/// The first rule of `batch` that is wrong. With one rule alone it is clear which.
+fn rules_problem(batch: &Batch) -> Option<String> {
     let of_rule = |at: usize, why: String| {
         if batch.drafts.len() < 2 {
             return why;
@@ -218,12 +225,14 @@ pub fn batch_problem(batch: &Batch) -> Option<String> {
         );
         return Some(of_rule(at, why));
     }
-    if let Some((at, problem)) = batch.problems.first() {
-        return Some(of_rule(*at, rule_problem(problem)));
-    }
-    batch
-        .failed
-        .then(|| t_static("batch-sum-failed").to_owned())
+    let (at, problem) = batch.problems.first()?;
+    Some(of_rule(*at, rule_problem(problem)))
+}
+
+/// Why the rules rest while the names came whole, and how one of them is changed: with `key`, as the
+/// system writes it.
+pub fn batch_given(key: &str) -> String {
+    t("batch-given", &[("key", key.into())])
 }
 
 /// What becomes of the items, below the table.

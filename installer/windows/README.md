@@ -215,13 +215,14 @@ The desktop shortcut comes back under the new name when the earlier install had 
 1. Asks "삭제하기 전에 설정을 백업할까요?" ("Back up the settings before uninstalling?", default: No). Yes copies `settings.toml` to
    `Documents\RaccoonFinder-settings-backup.toml`. A silent uninstall does not ask: no backup.
 2. Runs `raccoon-finder.exe --cleanup [--backup-settings <file>]` (from `[Code]`, at `usUninstall`,
-   before the files are deleted): it asks a running app to quit (waits up to 30 s), puts back what the
-   app changed (the File Explorer replacement too), and deletes the settings, cache (thumbnails too),
-   logs and temporary files. Exit codes: 0 done (the log says `--cleanup done`), 1 failed, 3 app still
-   running, 4 backup failed, 5 partly done; anything else is logged as `--cleanup exit code <n>`.
-3. **Stops, removing nothing,** when going on would leave something the user can't put right
+   before the files are deleted): it asks a running app to quit (waits up to 30 s), deletes the AI keys
+   that Windows Credential Manager has for the app, puts back what the app changed (the File Explorer
+   replacement too), and deletes the settings, cache (thumbnails too), logs and temporary files. Exit
+   codes: 0 done (the log says `--cleanup done`), 1 failed, 3 app still running, 4 backup failed, 5
+   partly done; anything else is logged as `--cleanup exit code <n>`.
+3. **Stops, removing no file,** when going on would leave something the user can't put right
    afterwards, with a message (none in a silent uninstall, which then ends with exit code 1; the log
-   says `stopping the uninstall, nothing removed: …`):
+   says `stopping the uninstall, no file removed: …`):
    - 3, the app still runs: "Raccoon Finder is still running, so nothing was removed. Quit it and run
      the uninstaller again." (`RfCleanupRunning`);
    - 4, the backup failed: "…so nothing was removed (exit code 4). Run the uninstaller again and
@@ -238,16 +239,21 @@ The desktop shortcut comes back under the new name when the earlier install had 
      `CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command` (Win+E). The
      message says to turn the replacement off in the app (View ▸ Settings ▸ Replace File Explorer
      (Experimental) ▸ On, unticked), or to install again first if the app doesn't start, and to run
-     the uninstaller again (`RfWinxStillOn`). When `--cleanup` had finished (0) and the keys still run
-     the launcher, the app had no record of them: its data is already deleted, so the stop keeps only
-     the program, and the message says so and points to the last resort below (`RfWinxNoRecord`; the
-     log says `stopping the uninstall, the program kept (the app's data was already removed): …`).
+     the uninstaller again (`RfWinxStillOn`). It also says that saved AI keys may be gone: `--cleanup`
+     deletes them before it puts anything back. When `--cleanup` had finished (0) and the registry keys
+     still run the launcher, the app had no record of them: its data is already deleted, so the stop
+     keeps only the program, and the message says so and points to the last resort below
+     (`RfWinxNoRecord`; the log says `stopping the uninstall, the program kept (the app's data was
+     already removed): …`).
 
    Both 3 and 4 end `--cleanup` before it puts anything back, so the replacement is still in place
    then too. The step runs in `CurUninstallStepChanged(usUninstall)`, where `Abort` ends the uninstall
    before the uninstall log is processed (Inno's `Setup.Uninstall.pas`: an exception there is fatal).
    Any other failure (1, 5, or `--cleanup` not started) is said in a message naming the code and the
-   uninstall goes on.
+   uninstall goes on. `--cleanup` runs without a window, so the message also says where AI keys can be
+   left: in Windows Credential Manager, under names that begin with `io.github.doguri25.RaccoonFinder.`
+   (`SECRET_PREFIX` in `crates/rf-core/src/identity.rs`; a test in `apps/raccoon-finder` holds the
+   messages to it).
 4. Removes what Inno installed: the exe, `rf-open.exe`, the Start menu and desktop shortcuts, the
    install folder, the Apps list entry.
 

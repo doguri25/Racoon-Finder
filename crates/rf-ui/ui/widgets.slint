@@ -700,6 +700,8 @@ export component Field inherits Rectangle {
     in property <bool> wrong;
     // The text shows as dots, to a screen reader too: a password.
     in property <bool> secret;
+    // Off: it takes neither keys nor the pointer.
+    in property <bool> enabled: true;
     // Room kept at the end of the field for what its owner lays over it (a button).
     in property <length> trailing;
     // In a theme of light the field is a pill of glass that floats over the light: that of the
@@ -727,6 +729,12 @@ export component Field inherits Rectangle {
     public function take-focus-all() {
         input.focus();
         input.select-all();
+    }
+
+    // Takes the keys with the text before `end`, in bytes, selected.
+    public function take-focus-before(end: int) {
+        input.focus();
+        input.set-selection-offsets(0, end);
     }
 
     // Puts the cursor at `at` of the text, in bytes, or after it.
@@ -783,7 +791,8 @@ export component Field inherits Rectangle {
                 x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.computed-x));
                 width: max(parent.width - self.text-cursor-width, self.preferred-width);
                 height: 100%;
-                color: Theme.text;
+                enabled: root.enabled;
+                color: root.enabled ? Theme.text : Theme.disabled;
                 selection-background-color: Theme.text-selection;
                 selection-foreground-color: Theme.on-text-selection;
                 vertical-alignment: center;
@@ -791,6 +800,7 @@ export component Field inherits Rectangle {
                 input-type: root.secret ? InputType.password : InputType.text;
                 accessible-role: text-input;
                 accessible-label: root.label;
+                accessible-enabled: root.enabled;
                 accessible-value: root.secret && self.text != "" ? "●●●●●●" : self.text;
                 cursor-position-changed(cursor-position) => {
                     if (cursor-position.x + self.computed-x < 0px) {

@@ -296,6 +296,7 @@ export global Tr {
     in property <string> view-order-auto;
     in property <string> view-order-together;
     in property <string> view-order-in-order;
+    in property <string> view-ai;
     in property <string> view-format;
     in property <string> view-dates-system;
     in property <string> view-dates-iso;
@@ -670,6 +671,7 @@ export global Tr {
     in property <string> batch-next;
     in property <string> batch-presets;
     in property <string> batch-apply;
+    in property <string> batch-drop;
 
     // The window that compares two folders (SYNC-01 to 04).
     in property <string> compare-swap;
@@ -723,4 +725,38 @@ export global Tr {
     in property <string> recovery-discard;
     in property <string> recovery-run-again;
     in property <string> preflight-skip-blocked;
+
+    // The AI settings window, and what goes out before it does.
+    in property <string> ai-window;
+    in property <string> ai-on;
+    in property <string> ai-intro-cost;
+    in property <string> ai-intro-send;
+    in property <string> ai-what-is-key;
+    in property <string> ai-company;
+    in property <string> ai-step-join;
+    in property <string> ai-step-key;
+    in property <string> ai-open-page;
+    in property <string> ai-limit-tip;
+    in property <string> ai-key;
+    in property <string> ai-key-stays;
+    in property <string> ai-key-again;
+    in property <string> ai-key-save;
+    in property <string> ai-key-check;
+    in property <string> ai-key-checking;
+    in property <string> ai-key-check-note;
+    in property <string> ai-key-forget;
+    in property <string> ai-gemini-paid;
+    in property <string> ai-gemini-adults;
+    in property <string> ai-stop;
+    in property <string> ai-grade;
+    in property <string> ai-never;
+    in property <string> ai-never-note;
+    in property <string> ai-never-add;
+    in property <string> ai-never-remove;
+    in property <string> ai-network;
+    in property <string> ai-network-update;
+    in property <string> ai-network-ai;
+    in property <string> ai-send-shown;
+    in property <string> ai-send-open;
+    in property <string> ai-send-fold;
 }

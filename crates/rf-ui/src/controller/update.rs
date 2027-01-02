@@ -35,8 +35,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, SystemTime};
 
 use rf_core::AppPaths;
 use rf_core::identity::VERSION;
@@ -45,6 +45,7 @@ use rf_update::{Curl, Fetch, Found, Target, UpdateError, Version};
 use super::{Controller, resident};
 use crate::state::view_menu::UpdateFacts;
 use crate::state::{AppState, UpdateWork};
+use crate::stopping::{Stopping, is_running};
 use crate::update::{self, Asked, Told, UpdateWay};
 use crate::windows::{self, WindowId};
 use crate::words;
@@ -75,8 +76,7 @@ impl Run {
     /// A worker that uses the network has started, and ends `done` as it ends; those that ended
     /// are forgotten.
     fn started(&mut self, done: Receiver<()>) {
-        self.workers
-            .retain(|done| matches!(done.try_recv(), Err(TryRecvError::Empty)));
+        self.workers.retain(is_running);
         self.workers.push(done);
     }
 }
@@ -85,29 +85,6 @@ impl Run {
 /// to stop ([`Stopping::wait`]): curl looks at the flag every 100 ms, then it is killed and what
 /// it wrote is removed.
 pub(super) const STOP_WAIT: Duration = Duration::from_secs(1);
-
-/// The workers that use the network as the app ends ([`stop`]), told to stop.
-#[derive(Debug, Default)]
-pub(super) struct Stopping(Vec<Receiver<()>>);
-
-impl Stopping {
-    /// Waits for the workers to end, `bound` at most in all, and says whether they all did; one
-    /// that did not is noted in the log. Blocks: the end's worker.
-    pub(super) fn wait(self, bound: Duration) -> bool {
-        let until = Instant::now() + bound;
-        let ended = self.0.into_iter().all(|done| {
-            let left = until.saturating_duration_since(Instant::now());
-            matches!(
-                done.recv_timeout(left),
-                Ok(()) | Err(RecvTimeoutError::Disconnected)
-            )
-        });
-        if !ended {
-            log("a check or a download had not stopped as the app ended");
-        }
-        ended
-    }
-}
 
 /// What a check and a download need, for every window.
 #[derive(Clone, Debug)]
@@ -223,7 +200,7 @@ pub(super) fn stop() -> Stopping {
         if let Some(app) = &run.app {
             app.stop.store(true, Ordering::SeqCst);
         }
-        Stopping(std::mem::take(&mut run.workers))
+        Stopping::new(std::mem::take(&mut run.workers))
     })
 }
 
@@ -502,6 +479,24 @@ impl Controller {
         }
     }
 
+    /// Opens `page`, an address that the app itself knows, in the browser on a worker; a failure shows as a
+    /// notice. Nothing in a window of the tests, which has no browser.
+    pub(super) fn browse(&self, page: &'static str) {
+        let Some(app) = app() else {
+            return;
+        };
+        let id = self.id;
+        let browse = Arc::clone(&app.system.browse);
+        let started = on_worker(&app.system.spawn, "rf-ui-page", move || {
+            if let Err(reason) = browse(page) {
+                windows::post_or_active(id, move |c| c.notice(&words::ai_page_failed(&reason)));
+            }
+        });
+        if !started {
+            self.notice(words::background_failed());
+        }
+    }
+
     /// Opens `page` in the browser on a worker; a failure, and a page that is not a release's on
     /// GitHub ([`is_release_page`]), show as a notice.
     fn open_page(&self, app: &App, page: String) {
@@ -592,6 +587,7 @@ mod tests {
     use std::rc::Rc;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
 
     use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementRoot};
     use rf_update::{Asset, Entry, Release};
@@ -1256,20 +1252,6 @@ mod tests {
         assert!(!folder.exists(), "its folder is gone");
         reset();
         bench.finish();
-    }
-
-    /// A worker that does not end holds the end no longer than the bound; one that ended, or
-    /// was never there, not at all.
-    #[test]
-    fn the_end_waits_for_a_worker_that_does_not_stop_no_longer_than_the_bound() {
-        let (_running, done) = mpsc::channel::<()>();
-        let (ended, done_too) = mpsc::channel::<()>();
-        drop(ended);
-        let started = Instant::now();
-        assert!(!Stopping(vec![done_too, done]).wait(Duration::from_millis(50)));
-        assert!(started.elapsed() >= Duration::from_millis(50));
-        assert!(started.elapsed() < STOP_WAIT);
-        assert!(Stopping::default().wait(STOP_WAIT));
     }
 
     /// The installer started for a window that has closed meanwhile: the active window ends the

@@ -4,15 +4,20 @@
 // the table, while something is in the way of a name. Enter applies from anywhere but the buttons and
 // the fields that take it, and Esc closes.
 //
+// Names that came whole take the place of the rules, which are dim then and take nothing. The name of a
+// row is written by hand there: F2 or a double click opens its field, Enter ends it, Esc takes it back.
+//
 // Tab and Shift+Tab move the keys round its stops (KEY-02): the list of rules (↑ and ↓ choose, Alt with
 // them moves the rule, Space turns it on or off, Delete takes it out), 규칙 추가, the fields of the rule
-// (← and → choose among parts, Space flips a box), the table, 다음 문제, 프리셋, 취소 and 적용. The kinds of
-// rules, the variables and the presets are menus of the app's.
+// (← and → choose among parts, Space flips a box), the table, 다음 문제, 프리셋, 취소 and 적용. While the rules
+// rest, 제안 버리기 has the place of all that is theirs. The kinds of rules, the variables and the presets
+// are menus of the app's.
 
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme, SelectedMark } from "theme.slint";
 import { Icon } from "icons.slint";
 import { PrimaryButton, OutlineButton, ToolButton, DialogFrame, Field, Segment, SegmentTrack, CheckBox, SelectBox } from "widgets.slint";
+import { ListScroll, ListSettle } from "list-parts.slint";
 import { DialogKeys } from "shortcuts.slint";
 import { Tr } from "tr.slint";
 
@@ -91,6 +96,15 @@ export struct BatchView {
     warns: bool,
     has-trouble: bool,
     ok-enabled: bool,
+    // The names came whole: the rules rest, and `note` says so.
+    given: bool,
+    note: string,
+    // The row whose name is written by hand (-1: none), with what its field holds as it opens, where the
+    // part before the extension ends in it, and another number for each time it opens.
+    editing: int,
+    opened: int,
+    edit-text: string,
+    edit-end: int,
 }
 
 // A rule in the list.
@@ -98,11 +112,12 @@ component RuleRow inherits Rectangle {
     in property <BatchRule> rule;
     in property <int> number;
     in property <bool> chosen;
+    in property <bool> enabled: true;
     callback clicked();
     callback toggled();
 
     border-radius: Theme.radius - 2px;
-    background: root.chosen ? Theme.selection : touch.has-hover ? Theme.raised : transparent;
+    background: root.chosen ? Theme.selection : touch.has-hover && root.enabled ? Theme.raised : transparent;
     accessible-role: list-item;
     accessible-label: "\{root.number}. \{root.rule.title}";
     accessible-description: root.rule.summary;
@@ -110,13 +125,17 @@ component RuleRow inherits Rectangle {
     accessible-checked: root.rule.on;
     accessible-item-selectable: true;
     accessible-item-selected: root.chosen;
+    accessible-enabled: root.enabled;
     accessible-action-default => {
-        root.clicked();
+        if (root.enabled) {
+            root.clicked();
+        }
     }
 
     if Theme.marks && root.chosen: SelectedMark { }
 
     touch := TouchArea {
+        enabled: root.enabled;
         clicked => {
             root.clicked();
         }
@@ -131,7 +150,9 @@ component RuleRow inherits Rectangle {
             state: root.rule.on ? 1 : 0;
             label: root.rule.title;
             toggled => {
-                root.toggled();
+                if (root.enabled) {
+                    root.toggled();
+                }
             }
         }
         Text {
@@ -312,6 +333,7 @@ component NameRow inherits Rectangle {
     in property <bool> even;
     in property <length> split;
     callback clicked();
+    callback double-clicked();
 
     private property <string> becomes: root.name.before + root.name.part + root.name.after;
     private property <string> says: root.becomes == "" || root.becomes == root.name.from ? "" : "\{Tr.batch-to}: \{root.becomes}";
@@ -334,6 +356,9 @@ component NameRow inherits Rectangle {
             if (event.kind == PointerEventKind.down) {
                 root.clicked();
             }
+        }
+        double-clicked => {
+            root.double-clicked();
         }
     }
 
@@ -424,28 +449,57 @@ component NameRow inherits Rectangle {
     }
 }
 
+// The field in which the name of a row is written. It lies over the row, and not in it: a row that is
+// scrolled out of sight is gone, and would take the keys and a syllable that is being composed with it.
+// A field of which nothing can be seen loses them as well, so it stays at the end of the table behind
+// which its row is.
+component NameField inherits Field {
+    in property <BatchView> view;
+    // It opened once more, for this row or for another.
+    private property <int> opened: root.view.opened;
+
+    function start() {
+        self.text = root.view.edit-text;
+        self.take-focus-before(root.view.edit-end);
+    }
+
+    label: Tr.batch-to;
+    init => {
+        root.start();
+    }
+    changed opened => {
+        root.start();
+    }
+}
+
 export component BatchDialog inherits DialogFrame {
     in property <BatchView> view;
     callback edited(field: int, text: string);
     // What was done, by its name: "choose", "toggle" and "row" with the place of the rule or the row,
     // "remove", "up" and "down" of the chosen rule, "part" with 100 for each field before it and the
-    // place of the part, "flip" with the place of the box and "next".
+    // place of the part, "flip" with the place of the box and "next"; of names that came whole "edit" with
+    // the place of the row whose field opens, "done" and "back" of that field, and "drop".
     callback acted(name: string, value: int);
     // A menu of the app's, under (`x`, `y`) of the window: "batch-kinds", "batch-variables:" with the
     // place in the text where the variable goes, and "batch-presets".
     callback menu-wanted(name: string, x: length, y: length);
+    // The field of the row `view.editing` holds `text`.
+    callback name-typed(text: string);
+    // Whether this key opens the field of the row that the keys are on.
+    callback opens-row(text: string, ctrl: bool, shift: bool, alt: bool, meta: bool) -> bool;
     callback accepted();
     callback cancelled();
 
-    // Where the keys are: 0 the rules, 1 규칙 추가, 2 the table, 3 다음 문제, 4 프리셋, 5 취소, 6 적용, and
-    // from 10 on the fields, which Tab reaches after 규칙 추가.
+    // Where the keys are: 0 the rules, 1 규칙 추가, 2 제안 버리기, 3 the table, 4 다음 문제, 5 프리셋, 6 취소,
+    // 7 적용, and from 10 on the fields, which Tab reaches before the table.
     property <int> stop: 0;
     property <int> add-stop: 1;
-    property <int> table: 2;
-    property <int> next: 3;
-    property <int> presets: 4;
-    property <int> cancel: 5;
-    property <int> apply: 6;
+    property <int> drop: 2;
+    property <int> table: 3;
+    property <int> next: 4;
+    property <int> presets: 5;
+    property <int> cancel: 6;
+    property <int> apply: 7;
     property <int> first-field: 10;
     property <int> stops: root.apply + 1 + root.view.fields.length;
     property <bool> composing;
@@ -453,11 +507,30 @@ export component BatchDialog inherits DialogFrame {
     property <length> line-height: max(30px, Theme.line(Theme.font-body) + 8px);
     property <bool> can-apply: root.view.ok-enabled && !root.composing;
     property <int> serial: root.view.serial;
+    property <bool> given: root.view.given;
+    property <int> editing: root.view.editing;
+    property <int> opened: root.view.opened;
 
     accessible-label: Tr.batch-window;
 
+    settle := ListSettle { }
+
     init => {
-        root.go-to(root.view.keyed >= 0 ? root.first-field + root.view.keyed : 0);
+        root.go-to(root.given ? root.table : root.view.keyed >= 0 ? root.first-field + root.view.keyed : 0);
+    }
+    // The names came whole, or the rules are back.
+    changed given => {
+        root.composing = false;
+        root.go-to(root.given ? root.table : 0);
+    }
+    // The field of a row is gone, with the syllable that was being composed in it.
+    changed editing => {
+        root.composing = false;
+    }
+    // The row may have been scrolled out of sight. Its field has the keys, whatever had them.
+    changed opened => {
+        root.stop = root.table;
+        root.show-row(root.editing);
     }
     // The fields are others: one that takes the keys and a text has them already.
     changed serial => {
@@ -478,17 +551,19 @@ export component BatchDialog inherits DialogFrame {
     }
     // The place of stop `at` in Tab's round, and the stop at a place.
     pure function place-of(at: int) -> int {
-        return at <= root.add-stop ? at : root.is-field(at) ? at - root.first-field + root.table : min(at, root.apply) + root.view.fields.length;
+        return at <= root.drop ? at : root.is-field(at) ? at - root.first-field + root.table : min(at, root.apply) + root.view.fields.length;
     }
     pure function stop-at(place: int) -> int {
-        return place <= root.add-stop ? place : place < root.table + root.view.fields.length ? place - root.table + root.first-field : place - root.view.fields.length;
+        return place <= root.drop ? place : place < root.table + root.view.fields.length ? place - root.table + root.first-field : place - root.view.fields.length;
     }
     // Whether a text is written at stop `at`: it has the keys itself.
     pure function writes(at: int) -> bool {
         return root.is-field(at) && (root.field-at(at) == BatchFieldKind.text || root.field-at(at) == BatchFieldKind.number);
     }
     pure function is-there(at: int) -> bool {
-        return !(at == root.add-stop && !root.view.can-add) && !(at == root.next && !root.view.has-trouble) && !(at == root.apply && !root.can-apply);
+        // Of what is the rules' nothing is on while they rest, and 제안 버리기 then alone.
+        let rests = root.given ? at == 0 || at == root.add-stop || at == root.presets : at == root.drop;
+        return !rests && !(at == root.add-stop && !root.view.can-add) && !(at == root.next && !root.view.has-trouble) && !(at == root.apply && !root.can-apply);
     }
     pure function after(at: int, step: int) -> int {
         return root.stop-at(DialogKeys.cycle(root.place-of(at), step, root.stops));
@@ -502,9 +577,11 @@ export component BatchDialog inherits DialogFrame {
     }
     // The keys go `step` stops on, past what is off.
     function go(step: int) {
+        // At most three that are next to each other are off: 적용, and the rules with 규칙 추가.
         let one = root.after(root.stop, step);
         let two = root.is-there(one) ? one : root.after(one, step);
-        root.go-to(root.is-there(two) ? two : root.after(two, step));
+        let three = root.is-there(two) ? two : root.after(two, step);
+        root.go-to(root.is-there(three) ? three : root.after(three, step));
     }
     function apply-them() {
         if (root.can-apply) {
@@ -516,6 +593,22 @@ export component BatchDialog inherits DialogFrame {
     }
     function choose-row(at: int) {
         root.acted("row", clamp(at, 0, root.view.rows.length - 1));
+    }
+    // Scrolls as little as needed to show row `at` whole: a row that is pressed where the table cuts it
+    // off stays under the pointer, for the second press.
+    function show-row(at: int) {
+        let y = ListScroll.into-view(at * root.line-height, root.line-height, names.content-y, names.visible-height);
+        if (y > 0) {
+            return;
+        }
+        settle.start(y);
+        names.content-y = y;
+    }
+    // The field of a row is done with ("done"), or what was typed is taken back ("back"): the keys are on
+    // the table again.
+    function end-row(how: string) {
+        root.acted(how, 0);
+        root.go-to(root.table);
     }
     function choose-part(field: int, at: int) {
         if (at >= 0 && at < root.view.fields[field].choices.length) {
@@ -540,6 +633,23 @@ export component BatchDialog inherits DialogFrame {
         let step = DialogKeys.tab-step(event);
         if (step != 0) {
             if (!root.composing) {
+                root.go(step);
+            }
+            return EventResult.accept;
+        }
+        return EventResult.reject;
+    }
+
+    // A key in the field of a row.
+    function name-key(event: KeyEvent) -> EventResult {
+        if (event.text == Key.Escape) {
+            root.end-row("back");
+            return EventResult.accept;
+        }
+        let step = DialogKeys.tab-step(event);
+        if (step != 0) {
+            if (!root.composing) {
+                root.end-row("done");
                 root.go(step);
             }
             return EventResult.accept;
@@ -591,6 +701,15 @@ export component BatchDialog inherits DialogFrame {
         return false;
     }
 
+    // A key that writes the name of the chosen row by hand: also on 다음 문제, which chooses it.
+    function edit-key(event: KeyEvent) -> bool {
+        if (!root.given || (root.stop != root.table && root.stop != root.next) || !root.opens-row(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta)) {
+            return false;
+        }
+        root.acted("edit", root.view.row);
+        return true;
+    }
+
     // A key on a field that is no text.
     function part-key(event: KeyEvent) -> bool {
         let field = root.stop - root.first-field;
@@ -617,6 +736,8 @@ export component BatchDialog inherits DialogFrame {
         }
         if (root.stop == root.add-stop) {
             root.open-kinds();
+        } else if (root.stop == root.drop) {
+            root.acted("drop", 0);
         } else if (root.stop == root.next) {
             root.acted("next", 0);
         } else if (root.stop == root.presets) {
@@ -634,14 +755,21 @@ export component BatchDialog inherits DialogFrame {
     keys := FocusScope {
         focus-on-click: false;
         key-pressed(event) => {
+            // What the field of a row leaves is for nothing else.
+            if (root.editing >= 0 && !self.has-focus) {
+                return accept;
+            }
             if (root.field-key(event) == EventResult.accept) {
                 return accept;
             }
-            if ((root.stop == 0 && root.rules-key(event)) || (root.stop == root.table && root.table-key(event)) || (root.is-field(root.stop) && root.part-key(event)) || root.button-key(event)) {
+            if ((root.stop == 0 && root.rules-key(event)) || (root.stop == root.table && root.table-key(event)) || root.edit-key(event) || (root.is-field(root.stop) && root.part-key(event)) || root.button-key(event)) {
                 return accept;
             }
             if (event.text == Key.Return) {
-                root.apply-them();
+                // Enter that is held since it ended a row gives no names.
+                if (!event.repeat) {
+                    root.apply-them();
+                }
                 return accept;
             }
             reject
@@ -687,6 +815,7 @@ export component BatchDialog inherits DialogFrame {
                         border-width: root.stop == 0 ? 2px : 1px;
                         border-color: root.stop == 0 ? Theme.accent : Theme.border;
                         border-radius: Theme.radius;
+                        opacity: root.given ? Theme.dim-hidden : 1;
 
                         rules := ListView {
                             private property <int> at: root.view.at;
@@ -706,6 +835,7 @@ export component BatchDialog inherits DialogFrame {
                                 rule: rule;
                                 number: index + 1;
                                 chosen: index == root.view.at;
+                                enabled: !root.given;
                                 clicked => {
                                     root.go-to(0);
                                     root.choose-rule(index);
@@ -736,7 +866,7 @@ export component BatchDialog inherits DialogFrame {
                         ToolButton {
                             icon: "sort-up";
                             label: Tr.batch-up;
-                            enabled: root.view.at > 0;
+                            enabled: !root.given && root.view.at > 0;
                             clicked => {
                                 root.go-to(0);
                                 root.acted("up", 0);
@@ -745,7 +875,7 @@ export component BatchDialog inherits DialogFrame {
                         ToolButton {
                             icon: "sort-down";
                             label: Tr.batch-down;
-                            enabled: root.view.at + 1 < root.view.rules.length;
+                            enabled: !root.given && root.view.at + 1 < root.view.rules.length;
                             clicked => {
                                 root.go-to(0);
                                 root.acted("down", 0);
@@ -754,7 +884,7 @@ export component BatchDialog inherits DialogFrame {
                         ToolButton {
                             icon: "delete";
                             label: Tr.batch-remove;
-                            enabled: root.view.rules.length > 0;
+                            enabled: !root.given && root.view.rules.length > 0;
                             clicked => {
                                 root.go-to(0);
                                 root.acted("remove", 0);
@@ -766,6 +896,30 @@ export component BatchDialog inherits DialogFrame {
                         min-height: 0px;
                         preferred-height: 0px;
 
+                        // In the place of the fields, why there are none, and the way back to them.
+                        if root.given: VerticalLayout {
+                            padding-top: Theme.gap-s;
+                            spacing: Theme.gap-m;
+                            alignment: start;
+
+                            Text {
+                                text: root.view.note;
+                                color: Theme.text;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+
+                                OutlineButton {
+                                    button-height: 32px;
+                                    text: Tr.batch-drop;
+                                    focused: root.stop == root.drop;
+                                    clicked => {
+                                        root.acted("drop", 0);
+                                    }
+                                }
+                            }
+                        }
                         fields := ScrollView {
                             // The bar lies beside the column, in the gap before the table.
                             width: parent.width + Theme.gap-m;
@@ -833,11 +987,13 @@ export component BatchDialog inherits DialogFrame {
 
                     frame := Rectangle {
                         property <length> split: self.width * 0.44;
+                        // The field of a row shows itself that it has the keys.
+                        property <bool> keyed: root.stop == root.table && root.editing < 0;
 
                         vertical-stretch: 1;
                         min-height: 0px;
-                        border-width: root.stop == root.table ? 2px : 1px;
-                        border-color: root.stop == root.table ? Theme.accent : Theme.border;
+                        border-width: self.keyed ? 2px : 1px;
+                        border-color: self.keyed ? Theme.accent : Theme.border;
                         border-radius: Theme.radius;
                         clip: true;
 
@@ -873,26 +1029,75 @@ export component BatchDialog inherits DialogFrame {
                                     background: Theme.border;
                                 }
                             }
-                            names := ListView {
-                                private property <int> at: root.view.row;
-
+                            Rectangle {
                                 vertical-stretch: 1;
                                 min-height: 0px;
-                                accessible-role: list;
-                                accessible-label: Tr.batch-names;
-                                changed at => {
-                                    self.content-y = min(0px, max(-self.at * root.line-height, min(self.content-y, self.visible-height - (self.at + 1) * root.line-height)));
-                                }
 
-                                for row[index] in root.view.rows: NameRow {
-                                    height: root.line-height;
-                                    name: row;
-                                    even: Math.mod(index, 2) == 0;
-                                    chosen: index == root.view.row && (root.stop == root.table || root.stop == root.next);
-                                    split: frame.split - 2px;
-                                    clicked => {
-                                        root.go-to(root.table);
-                                        root.choose-row(index);
+                                names := ListView {
+                                    private property <int> at: root.view.row;
+
+                                    width: 100%;
+                                    height: 100%;
+                                    accessible-role: list;
+                                    accessible-label: Tr.batch-names;
+                                    changed at => {
+                                        root.show-row(self.at);
+                                    }
+                                    changed content-y => {
+                                        let y = settle.corrected(self.content-y);
+                                        if (y != self.content-y) {
+                                            self.content-y = y;
+                                        }
+                                    }
+                                    scrolled => {
+                                        settle.stop();
+                                    }
+
+                                    for row[index] in root.view.rows: NameRow {
+                                        height: root.line-height;
+                                        name: row;
+                                        even: Math.mod(index, 2) == 0;
+                                        chosen: index == root.view.row && (root.stop == root.table || root.stop == root.next);
+                                        split: frame.split - 2px;
+                                        clicked => {
+                                            root.go-to(root.table);
+                                            root.choose-row(index);
+                                        }
+                                        double-clicked => {
+                                            if (root.given) {
+                                                root.acted("edit", index);
+                                            }
+                                        }
+                                    }
+                                }
+                                // Cut off where the rows are.
+                                if root.editing >= 0: Rectangle {
+                                    clip: true;
+
+                                    NameField {
+                                        x: frame.split - 2px;
+                                        y: clamp(names.content-y + root.editing * root.line-height, 0px, parent.height - self.height);
+                                        // The bar that scrolls the list lies beside it.
+                                        width: parent.width - self.x - Theme.gap-l;
+                                        height: root.line-height;
+                                        view: root.view;
+                                        // What is written shows beside the name that the row has now.
+                                        changed composing => {
+                                            root.composing = self.composing;
+                                            if (self.composing) {
+                                                root.show-row(root.editing);
+                                            }
+                                        }
+                                        key(event) => {
+                                            return root.name-key(event);
+                                        }
+                                        edited(text) => {
+                                            root.name-typed(text);
+                                            root.show-row(root.editing);
+                                        }
+                                        accepted => {
+                                            root.end-row("done");
+                                        }
                                     }
                                 }
                             }
@@ -938,6 +1143,7 @@ export component BatchDialog inherits DialogFrame {
 
                 kept := OutlineButton {
                     text: Tr.batch-presets;
+                    enabled: !root.given;
                     focused: root.stop == root.presets;
                     clicked => {
                         root.open-presets();

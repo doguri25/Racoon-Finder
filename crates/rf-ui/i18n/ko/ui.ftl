@@ -331,6 +331,8 @@ view-order = 작업 순서
 view-order-auto = 디스크가 다르면 함께
 view-order-together = 항상 함께
 view-order-in-order = 항상 하나씩
+# AI 설정 창을 연다 (AI-01).
+view-ai = AI…
 # 날짜와 크기를 적는 방식 (I18N-03).
 view-format = 날짜와 크기
 view-dates-system = 날짜: 시스템 설정대로
@@ -783,6 +785,7 @@ batch-to = 새 이름
 batch-next = 다음 문제
 batch-presets = 프리셋
 batch-apply = 적용
+batch-drop = 제안 버리기
 
 # 두 폴더를 비교하는 창 (SYNC-01~04). 줄의 종류, 진행, 묻는 말은 compare.ftl에 있다.
 compare-swap = 왼쪽과 오른쪽 바꾸기
@@ -838,3 +841,38 @@ error-ask-retry = 다시 시도
 recovery-discard = 버리기
 recovery-run-again = 다시 실행
 preflight-skip-blocked = 막힌 항목 건너뛰기
+# AI 설정 창 (AI-01~04, 보기 ▸ 설정 ▸ AI…). 상태에 따라 달라지는 말은 ai.ftl에 있다.
+ai-window = AI 설정
+ai-on = AI 기능 쓰기
+ai-intro-cost = 내 API 키로 씁니다. 쓴 만큼 그 회사에 요금을 냅니다. ChatGPT Plus 같은 월 구독과는 별개입니다.
+ai-intro-send = 누를 때만 보내고, 파일을 보내기 전에는 무엇을 보내는지 먼저 보여 드립니다.
+ai-what-is-key = API 키는 이 앱이 내 계정으로 AI를 쓰게 해 주는 비밀번호 같은 글자입니다.
+# 화면 낭독기가 읽는 이름: 회사를 고르는 세 줄.
+ai-company = 쓸 회사
+ai-step-join = 1. 가입하기
+ai-step-key = 3. 키를 만들어 복사한 뒤 아래에 붙여 넣기(키는 만들 때 한 번만 보입니다)
+ai-open-page = 페이지 열기
+ai-limit-tip = 회사 페이지에서 한 달 한도를 작게 정해 두면 안심할 수 있습니다.
+ai-key = API 키
+ai-key-stays = 이 컴퓨터에 저장(끄면 앱을 끌 때까지만 기억합니다)
+ai-key-again = 키 다시 넣기
+ai-key-save = 저장
+ai-key-check = 키 확인
+ai-key-checking = 확인하는 중…
+ai-key-check-note = 확인하면 아주 짧은 질문을 하나 보냅니다(1원 안팎).
+ai-key-forget = 키 지우기
+ai-gemini-paid = 결제를 연결한 키입니다
+ai-gemini-adults = Gemini API는 만 18세 이상만 쓸 수 있습니다.
+ai-stop = 멈추기
+ai-grade = 답의 품질
+ai-never = 보내지 않을 폴더
+ai-never-note = 이 폴더 아래의 파일은 이름도 내용도 보내지 않습니다.
+ai-never-add = 지금 폴더 추가
+ai-never-remove = 빼기
+ai-network = 이 앱이 인터넷을 쓰는 때
+ai-network-update = 업데이트 확인과 내려받기(설정에서 끌 수 있습니다)
+ai-network-ai = AI: 누를 때만, 고른 회사로
+# 보내기 전에 보낼 글을 보이는 칸(이름 바꾸기, 묻기).
+ai-send-shown = 아래에 보이는 글이 그대로 나갑니다.
+ai-send-open = 펼치기
+ai-send-fold = 접기

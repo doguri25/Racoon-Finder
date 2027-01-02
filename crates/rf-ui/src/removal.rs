@@ -7,6 +7,8 @@
 //!   ([`back_up_settings`]); nothing is deleted when that fails.
 //! - **Windows, installed:** 제거 프로그램 열기 starts the uninstaller the installer put beside
 //!   the executable ([`UNINSTALLER`]), which runs the same cleanup (`--cleanup`).
+//! - Before the recorded changes are put back, in both, the keys that the system's store has for the
+//!   app are forgotten ([`forget_private`]).
 //! - **Windows portable, Linux:** nothing is offered. A portable app has no uninstaller (the
 //!   folder is deleted), and Linux is for development.
 //!
@@ -21,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 use rf_core::{AppPaths, InstallMode, Os};
 use rf_ledger::{CleanupAction, CleanupReport, LedgerError, SystemBackend};
+use rf_platform::secrets::NoSecret;
 
 use crate::{collections, own_theme, registration, settings, stickers, words};
 
@@ -98,14 +101,16 @@ pub fn backup_target(documents: &Path) -> PathBuf {
     documents.join(backup_file_name())
 }
 
-/// What 완전 삭제… will do, a line each, for the window to list: the steps of
-/// [`rf_ledger::plan_cleanup`] (put the recorded changes back, delete what the app owns), then
+/// What 완전 삭제… will do, a line each, for the window to list: the saved keys go
+/// ([`forget_private`]), then the steps of [`rf_ledger::plan_cleanup`] (put the recorded changes back, delete what the app owns), then
 /// moving the app at `bundle` to the trash. Reads the ledger file and folder listings only, so
 /// it is for a worker thread.
 pub fn plan_lines(paths: &AppPaths, bundle: Option<&Path>) -> Result<Vec<String>, LedgerError> {
-    let mut lines: Vec<String> = rf_ledger::plan_cleanup(paths)?
-        .iter()
-        .map(action_line)
+    let secrets = forgets_secrets(paths).then(|| words::cleanup_step_forget_secrets().to_owned());
+    let steps = rf_ledger::plan_cleanup(paths)?;
+    let mut lines: Vec<String> = secrets
+        .into_iter()
+        .chain(steps.iter().map(action_line))
         .collect();
     lines.extend(bundle.map(words::removal_step_bundle));
     Ok(lines)
@@ -123,10 +128,59 @@ pub fn action_line(action: &CleanupAction) -> String {
     }
 }
 
-/// What a finished [`rf_ledger::run_cleanup`] says, a line each: the changes put back and the
-/// ones that could not be, what was done and what remains, and last whether it is complete.
-pub fn report_lines(report: &CleanupReport) -> Vec<String> {
-    let mut lines = Vec::new();
+/// What [`forget_private`] did, in lines for the person.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Forgotten {
+    pub done: Vec<String>,
+    /// What stays, and where it can be deleted by hand.
+    pub failed: Vec<String>,
+}
+
+impl Forgotten {
+    /// Nothing of it stays.
+    pub fn is_complete(&self) -> bool {
+        self.failed.is_empty()
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.done.iter().chain(&self.failed).cloned().collect()
+    }
+}
+
+/// Whether the system's store has keys of the app of `paths`: a portable copy leaves nothing there, and
+/// those that are there belong to an installed one.
+pub fn forgets_secrets(paths: &AppPaths) -> bool {
+    paths.mode() == InstallMode::Installed
+}
+
+/// Forgets what must go whatever becomes of the rest: the keys that the system's store has for the app,
+/// with `secrets` ([`rf_platform::secrets::forget_all`]). [`rf_ledger::run_cleanup`] ends before it deletes
+/// anything when it cannot read its file or put a change back, and the uninstaller goes on all the same:
+/// so both ways of removing the app do this right before it, once a backup that was asked for is made.
+pub fn forget_private(
+    paths: &AppPaths,
+    secrets: impl FnOnce() -> Result<(), NoSecret>,
+) -> Forgotten {
+    let mut forgotten = Forgotten::default();
+    if forgets_secrets(paths) {
+        match secrets() {
+            Ok(()) => {
+                let step = words::cleanup_step_forget_secrets();
+                forgotten.done.push(words::cleanup_done_line(step));
+            }
+            Err(_) => forgotten
+                .failed
+                .push(words::cleanup_secrets_stay().to_owned()),
+        }
+    }
+    forgotten
+}
+
+/// What a finished removal says, a line each: what was `forgotten` before the rest, then of
+/// [`rf_ledger::run_cleanup`] the changes put back and the ones that could not be, what was done and what
+/// remains, and last whether it is complete.
+pub fn report_lines(forgotten: &Forgotten, report: &CleanupReport) -> Vec<String> {
+    let mut lines = forgotten.lines();
     if !report.reverted.reverted.is_empty() {
         lines.push(words::cleanup_reverted(report.reverted.reverted.len()));
     }
@@ -146,13 +200,21 @@ pub fn report_lines(report: &CleanupReport) -> Vec<String> {
         lines.push(words::cleanup_remaining_line(&action_line(action), error));
     }
     lines.push(
-        if report.is_complete() {
+        if forgotten.is_complete() && report.is_complete() {
             words::cleanup_complete()
         } else {
             words::cleanup_partial()
         }
         .to_owned(),
     );
+    lines
+}
+
+/// What a removal says whose cleanup could not run because of `error`: what was `forgotten` before it, and
+/// why the rest is still there.
+pub fn failure_lines(forgotten: &Forgotten, error: &LedgerError) -> Vec<String> {
+    let mut lines = forgotten.lines();
+    lines.push(words::cleanup_failed(&error.to_string()));
     lines
 }
 
@@ -202,25 +264,27 @@ pub enum Outcome {
     NotTrashed { reason: String, lines: Vec<String> },
 }
 
-/// Puts every recorded change of the system back and deletes what the app owns
-/// ([`rf_ledger::run_cleanup`] with `backend`), and only when that left nothing, moves the app
-/// to the trash with `trash`. Blocks: for a worker thread. The app's own jobs, saves and
+/// Forgets the keys of the app with `secrets` ([`forget_private`]), puts every recorded change of the
+/// system back and deletes what the app owns ([`rf_ledger::run_cleanup`] with `backend`), and only when
+/// that left nothing, moves the app to the trash with `trash`. Blocks: for a worker thread. The app's own jobs, saves and
 /// watches must have ended before, so that nothing writes into the folders being deleted.
 pub fn remove(
     paths: &AppPaths,
     backend: Box<dyn SystemBackend>,
+    secrets: impl FnOnce() -> Result<(), NoSecret>,
     trash: impl FnOnce() -> io::Result<PathBuf>,
 ) -> Outcome {
+    let forgotten = forget_private(paths, secrets);
     let report = match rf_ledger::run_cleanup(paths, backend, registration::adopt_all) {
         Ok(report) => report,
         Err(error) => {
             return Outcome::Incomplete {
-                lines: vec![words::cleanup_failed(&error.to_string())],
+                lines: failure_lines(&forgotten, &error),
             };
         }
     };
-    let lines = report_lines(&report);
-    if !report.is_complete() {
+    let lines = report_lines(&forgotten, &report);
+    if !(forgotten.is_complete() && report.is_complete()) {
         return Outcome::Incomplete { lines };
     }
     match trash() {
@@ -439,6 +503,96 @@ mod tests {
         }
     }
 
+    /// What the plan says of the keys, and what a removal says once they are gone.
+    const KEYS: &str = "저장한 AI 키 지우기";
+    const KEYS_DONE: &str = "완료 · 저장한 AI 키 지우기";
+
+    #[test]
+    fn the_plan_names_the_keys_step_in_words() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let paths = installed_under(root.path());
+        let lines = plan_lines(&paths, None).expect("a list");
+        // They go first.
+        assert_eq!(lines.first().map(String::as_str), Some(KEYS));
+        assert_eq!(lines.iter().filter(|line| *line == KEYS).count(), 1);
+    }
+
+    /// The uninstaller goes on without the cleanup, so that the keys would stay without the app.
+    #[test]
+    fn a_ledger_that_cannot_be_opened_still_forgets_the_secrets() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let paths = installed_under(root.path());
+        paths.ensure_dirs().expect("folders");
+        let ledger = paths.data_dir().join(rf_ledger::Ledger::FILE_NAME);
+        std::fs::write(ledger, "this is no ledger file and is refused").expect("a ledger file");
+        let asked = std::cell::Cell::new(0);
+        let secrets = || {
+            asked.set(asked.get() + 1);
+            Ok(())
+        };
+        let trash = || panic!("the app stays");
+
+        let outcome = remove(&paths, Box::new(FakeBackend::new()), secrets, trash);
+
+        assert_eq!(asked.get(), 1);
+        let Outcome::Incomplete { lines } = outcome else {
+            panic!("expected an incomplete removal");
+        };
+        assert_eq!(lines.first().map(String::as_str), Some(KEYS_DONE));
+        assert!(paths.data_dir().exists(), "the rest stays");
+    }
+
+    #[test]
+    fn a_secret_that_stays_is_told_and_the_rest_goes_on() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        for error in [NoSecret::Refused, NoSecret::Failed(5)] {
+            let paths = installed_under(root.path());
+            paths.ensure_dirs().expect("folders");
+            let trash = || panic!("the app stays while something of it does");
+
+            let outcome = remove(&paths, Box::new(FakeBackend::new()), || Err(error), trash);
+
+            let Outcome::Incomplete { lines } = outcome else {
+                panic!("expected an incomplete removal");
+            };
+            assert!(
+                lines[0].starts_with("저장한 AI 키를 지우지 못했습니다."),
+                "{lines:?}"
+            );
+            assert_eq!(
+                lines.last().map(String::as_str),
+                Some("일부를 정리하지 못했습니다.")
+            );
+            for owned in paths.owned_paths() {
+                assert!(!owned.exists(), "{owned:?} is deleted");
+            }
+        }
+    }
+
+    /// macOS has no portable mode (the marker is ignored there).
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_portable_copy_forgets_nothing_of_the_system() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let exe = root.path().join("app");
+        let marker = exe.with_file_name(rf_core::identity::PORTABLE_MARKER);
+        std::fs::write(marker, b"").expect("marker");
+        let base = BaseDirs {
+            app_data: None,
+            local_app_data: None,
+            home: None,
+            temp: root.path().join("tmp"),
+        };
+        let paths = AppPaths::resolve(Os::CURRENT, &exe, &base).expect("the layout");
+        assert_eq!(paths.mode(), InstallMode::Portable);
+
+        let forgotten = forget_private(&paths, || panic!("an installed app has these keys"));
+
+        assert_eq!(forgotten, Forgotten::default());
+        let lines = plan_lines(&paths, None).expect("a list");
+        assert!(!lines.contains(&KEYS.to_owned()), "{lines:?}");
+    }
+
     #[test]
     fn the_app_goes_to_the_trash_after_its_data_and_only_then() {
         let root = tempfile::tempdir().expect("a temp dir");
@@ -447,11 +601,16 @@ mod tests {
         let trashed = root.path().join("Trash").join("Demo.app");
         let seen = std::cell::Cell::new(false);
 
-        let outcome = remove(&paths, Box::new(FakeBackend::new()), || {
-            // By the time the app is moved, what it owned is gone.
-            seen.set(paths.owned_paths().iter().all(|owned| !owned.exists()));
-            Ok(trashed.clone())
-        });
+        let outcome = remove(
+            &paths,
+            Box::new(FakeBackend::new()),
+            || Ok(()),
+            || {
+                // By the time the app is moved, what it owned is gone.
+                seen.set(paths.owned_paths().iter().all(|owned| !owned.exists()));
+                Ok(trashed.clone())
+            },
+        );
 
         assert_eq!(outcome, Outcome::Done { trashed });
         assert!(seen.get(), "the data was deleted before the trash step");
@@ -476,16 +635,22 @@ mod tests {
             .filter(|owned| owned.exists())
             .collect();
 
-        let outcome = remove(&paths, Box::new(FakeBackend::new()), || {
-            called.set(true);
-            Ok(PathBuf::from("trash"))
-        });
+        let outcome = remove(
+            &paths,
+            Box::new(FakeBackend::new()),
+            || Ok(()),
+            || {
+                called.set(true);
+                Ok(PathBuf::from("trash"))
+            },
+        );
 
         assert!(!called.get(), "the app stays when its data does");
         let Outcome::Incomplete { lines } = outcome else {
             panic!("expected an incomplete removal");
         };
-        assert_eq!(lines.len(), 1, "{lines:?}");
+        // The keys went before it ([`forget_private`]).
+        assert_eq!(lines.len(), 2, "{lines:?}");
         assert_ne!(existing.len(), 0);
         for owned in existing {
             assert!(owned.exists(), "{owned:?} stays");
@@ -498,9 +663,12 @@ mod tests {
         let paths = installed_under(root.path());
         paths.ensure_dirs().expect("folders");
 
-        let outcome = remove(&paths, Box::new(FakeBackend::new()), || {
-            Err(io::Error::other("no permission"))
-        });
+        let outcome = remove(
+            &paths,
+            Box::new(FakeBackend::new()),
+            || Ok(()),
+            || Err(io::Error::other("no permission")),
+        );
 
         let Outcome::NotTrashed { reason, lines } = outcome else {
             panic!("expected a bundle left behind");

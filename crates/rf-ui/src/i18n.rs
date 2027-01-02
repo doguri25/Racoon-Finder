@@ -175,7 +175,8 @@ macro_rules! area {
 }
 
 /// The areas, each a file in every language's folder (a test holds the folders to this list).
-const AREAS: [(&str, &str, &str); 35] = [
+const AREAS: [(&str, &str, &str); 36] = [
+    area!("ai"),
     area!("appmenu"),
     area!("archive"),
     area!("batch"),
@@ -1638,6 +1639,7 @@ mod tests {
         let mut kept = 0;
         for file in [
             "words.rs",
+            "words/ai.rs",
             "words/batch.rs",
             "words/compare.rs",
             "words/dups.rs",
@@ -2439,7 +2441,13 @@ mod tests {
 
     /// What English messages say that is the name of a menu, an item or a button, but is not:
     /// the message, and the key of the title its words happen to be.
-    const NOT_A_MENU_NAME: [(&str, &str); 26] = [
+    const NOT_A_MENU_NAME: [(&str, &str); 31] = [
+        // AI itself, not the item that opens its settings.
+        ("ai-key-shared", "view-ai"),
+        ("ai-never-broken", "view-ai"),
+        ("ai-trouble-blocked", "view-ai"),
+        ("cleanup-secrets-stay", "view-ai"),
+        ("cleanup-step-forget-secrets", "view-ai"),
         // Labels and tags themselves, which are given and taken off: not the columns that show them, nor the
         // item of the menu.
         ("drop-badge-label", "column-label"),

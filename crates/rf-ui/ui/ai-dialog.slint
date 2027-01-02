@@ -1,0 +1,849 @@
+// The settings of AI (보기 ▸ 설정 ▸ AI…, AI-01 to AI-04): whether it is used, which company is asked, the key
+// for it, how good the answers are to be, and which folders never go out.
+//
+// Only the chosen company shows: without a key the three steps to one and the field for it, and with a key
+// what is known of it. Everything below the switch is faint and off while AI is off, but for the button that
+// deletes a key. The part between the switch and 닫기 scrolls where the window is not high enough.
+//
+// **The key is in its field alone.** 저장 empties the field before it gives the text away (`key-given`), and
+// the field goes with the window. Rust is never told what is typed, and so the button is turned on here.
+//
+// Tab and Shift+Tab move the keys round the stops that are there (KEY-02), in the order they show: Rust
+// says which (`stop-after`), as there are more than can be passed by here. In the choice of the company and
+// of the quality ↑↓←→ choose. Esc closes. While an input method composes in the field, Tab stays and 저장 is
+// off.
+//
+// **A key that is held, or pressed twice, asks a company nothing.** What is under the keys changes by itself:
+// 키 확인 comes there as soon as a key is kept, and in the place of 멈추기 as a check ends. So Space and Enter
+// do nothing while they repeat, and nothing right after such a change (`changed-under`).
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PrimaryButton, OutlineButton, DialogFrame, Field, CheckBox, ChoiceRow } from "widgets.slint";
+import { TroubleRow } from "ai-parts.slint";
+import { DialogKeys } from "shortcuts.slint";
+import { Tr } from "tr.slint";
+
+// One of a few to choose from, and what it costs.
+export struct AiChoice {
+    name: string,
+    note: string,
+}
+
+// A folder that never goes out. `missing` says so when it is not there.
+export struct AiFolder {
+    path: string,
+    missing: string,
+}
+
+export struct AiView {
+    // Another number for each time the window opens.
+    serial: int,
+    on: bool,
+    can-switch: bool,
+    // What is said below the switch: that a key is kept, or why it cannot be switched on.
+    switch-note: string,
+    companies: [AiChoice],
+    company: int,
+    // There is a key and no other is being entered: the steps and the field do not show.
+    keyed: bool,
+    key-state: string,
+    step-pay: string,
+    // What to mind while the key is made; empty for nothing.
+    step-key-note: string,
+    // A key can be stored on this computer; whether it is to be, and what comes of that.
+    lasts: bool,
+    stays: bool,
+    place: string,
+    // A key is being kept or deleted: nothing else is done with one.
+    changing: bool,
+    checking: bool,
+    // What became of the key, with the buttons that help; `good` when it is right.
+    note: string,
+    good: bool,
+    buttons: [string],
+    // What the company does with what it gets.
+    keeps: string,
+    gemini: bool,
+    paid: bool,
+    grades: [AiChoice],
+    grade: int,
+    grade-note: string,
+    folders: [AiFolder],
+    // The folder that 지금 폴더 추가 would add; empty when there is none to add.
+    add: string,
+    // The stops of the keys that are there, in their order.
+    stops: [int],
+}
+
+// A heading of a part of the window.
+component Heading inherits Text {
+    in property <bool> on: true;
+
+    color: root.on ? Theme.text : Theme.disabled;
+    font-weight: 600;
+    wrap: word-wrap;
+}
+
+// A sentence of the window.
+component Said inherits Text {
+    in property <bool> on: true;
+
+    color: root.on ? Theme.muted : Theme.disabled;
+    wrap: word-wrap;
+}
+
+// One of the three steps to a key, with the button that opens its page.
+component Step inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> note;
+    in property <bool> on;
+    in property <bool> focused;
+    callback opened();
+    callback reached(y: length, height: length);
+
+    spacing: Theme.gap-m;
+
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+
+        Text {
+            text: root.text;
+            color: root.on ? Theme.text : Theme.disabled;
+            wrap: word-wrap;
+        }
+        if root.note != "": Said {
+            text: root.note;
+            on: root.on;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 0;
+
+        button := OutlineButton {
+            text: Tr.ai-open-page;
+            spoken: Tr.ai-open-page + " (" + root.text + ")";
+            button-height: 32px;
+            enabled: root.on;
+            focused: root.focused;
+            clicked => {
+                root.opened();
+            }
+            changed focused => {
+                if (self.focused) {
+                    root.reached(self.absolute-position.y, self.height);
+                }
+            }
+        }
+    }
+}
+
+// A few rows of which one is chosen, with a ring while the keys are on them.
+component Choices inherits Rectangle {
+    in property <string> label;
+    in property <[AiChoice]> choices;
+    in property <int> chosen;
+    in property <bool> on;
+    in property <bool> focused;
+    callback picked(at: int);
+    callback reached(y: length, height: length);
+
+    border-width: root.focused ? 2px : 0px;
+    border-color: Theme.accent;
+    border-radius: 13px;
+    accessible-role: radio-group;
+    accessible-label: root.label;
+
+    VerticalLayout {
+        padding: 4px;
+        spacing: 4px;
+
+        for choice[at] in root.choices: ChoiceRow {
+            min-height: 40px;
+            text: choice.name;
+            hint: choice.note;
+            chosen: at == root.chosen;
+            enabled: root.on;
+            clicked => {
+                root.picked(at);
+            }
+        }
+    }
+
+    changed focused => {
+        if (self.focused) {
+            root.reached(self.absolute-position.y, self.height);
+        }
+    }
+}
+
+export component AiDialog inherits DialogFrame {
+    in property <AiView> view;
+    // Something was pressed or chosen, by its name, and which one of several.
+    callback chosen(name: string, at: int);
+    callback key-given(key: string);
+    // The stop that is `step` after `stop` among those of the view, or with 0 the one that the keys go to
+    // when `stop` is there no more: itself when it is.
+    pure callback stop-after(stop: int, step: int) -> int;
+    callback cancelled();
+
+    // Where the keys are, as Rust's `AiStop` has it: 0 the switch, 1 the companies, 2 to 4 the pages of the
+    // steps, 5 the field, 6 이 컴퓨터에 저장, 7 저장, 8 키 다시 넣기, 9 키 확인 or 멈추기, 10 키 지우기, 11 and
+    // 12 the buttons that help, 13 결제를 연결한 키입니다, 14 the quality, 15 지금 폴더 추가, 16 닫기, and 20
+    // on the folders' 빼기.
+    property <int> stop: 0;
+    property <bool> on: root.view.on;
+    // Nothing is being done to a key.
+    property <bool> free: root.view.on && !root.view.changing;
+    property <bool> can-save: root.free && !key.composing && key.text != "";
+
+    accessible-label: Tr.ai-window;
+
+    init => {
+        root.go-to(0);
+    }
+
+    private property <int> serial: root.view.serial;
+    changed serial => {
+        key.text = "";
+        root.go-to(0);
+    }
+    // What the keys were on may be gone.
+    private property <[int]> stops: root.view.stops;
+    changed stops => {
+        let here = root.stop-after(root.stop, 0);
+        if (here != root.stop) {
+            root.go-to(here);
+            root.rest();
+        }
+    }
+    private property <bool> checking: root.view.checking;
+    changed checking => {
+        if (root.stop == 9) {
+            root.rest();
+        }
+    }
+    // For this long a press was for what was there before. Who moves the keys knows where they are.
+    changed-under := Timer {
+        interval: 1s;
+        running: false;
+        triggered => {
+            self.running = false;
+        }
+    }
+    function rest() {
+        // (A timer that does not run is not started by `restart`.)
+        changed-under.start();
+        changed-under.restart();
+    }
+    // What was typed for one company is not for another, and nothing stays in a field that does not show.
+    private property <int> company: root.view.company;
+    changed company => {
+        key.text = "";
+    }
+    private property <bool> typing: root.view.on && !root.view.keyed;
+    changed typing => {
+        key.text = "";
+    }
+
+    function go-to(at: int) {
+        changed-under.stop();
+        root.stop = at;
+        if (at == 5) {
+            key.take-focus-all();
+            root.reveal(key.absolute-position.y, key.height);
+        } else {
+            keys.focus();
+        }
+    }
+
+    // The keys go `step` stops on, past 저장 while it is off.
+    function go(step: int) {
+        let next = root.stop-after(root.stop, step);
+        let at = next == 7 && !root.can-save ? root.stop-after(next, step) : next;
+        root.go-to(at);
+        // What is only to be read is above the first stop that scrolls, and below the last one.
+        if (at == 0) {
+            root.scroll-to(0px);
+        } else if (at == 16) {
+            root.scroll-to(-middle.content-height);
+        }
+    }
+
+    function scroll-to(y: length) {
+        middle.content-y = max(min(0px, middle.visible-height - middle.content-height), min(0px, y));
+    }
+
+    // PageUp PageDown scroll by what shows, Home and End to the ends; ↑↓ are the choices' own.
+    function scroll-for(key: string) -> bool {
+        // (A line of what showed stays.)
+        let page = middle.visible-height - 24px;
+        if (key == Key.PageUp) {
+            root.scroll-to(middle.content-y + page);
+        } else if (key == Key.PageDown) {
+            root.scroll-to(middle.content-y - page);
+        } else if (key == Key.Home) {
+            root.scroll-to(0px);
+        } else if (key == Key.End) {
+            root.scroll-to(-middle.content-height);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    // Scrolls so that what is at `y` of the window, `height` high, is in sight.
+    function reveal(y: length, height: length) {
+        let top = y - middle.absolute-position.y;
+        if (top < 0px) {
+            root.scroll-to(middle.content-y - top + Theme.gap-s);
+        } else if (top + height > middle.visible-height) {
+            root.scroll-to(middle.content-y - (top + height - middle.visible-height) - Theme.gap-s);
+        }
+    }
+
+    // The field is empty before anybody has the key.
+    function save() {
+        if (root.can-save) {
+            let text = key.text;
+            key.text = "";
+            root.key-given(text);
+        }
+    }
+
+    // Presses what stop `at` is, or turns it round.
+    function press(at: int) {
+        root.go-to(at);
+        if (at == 0) {
+            if (root.view.can-switch) {
+                root.chosen("switch", 0);
+            }
+        } else if (at >= 2 && at <= 4) {
+            root.chosen("page", at - 2);
+        } else if (at == 6) {
+            root.chosen("stays", 0);
+        } else if (at == 7) {
+            root.save();
+        } else if (at == 8) {
+            root.chosen("again", 0);
+        } else if (at == 9) {
+            root.chosen(root.view.checking ? "stop" : "check", 0);
+        } else if (at == 10) {
+            root.chosen("forget", 0);
+        } else if (at == 11 || at == 12) {
+            root.chosen("help", at - 11);
+        } else if (at == 13) {
+            root.chosen("paid", 0);
+        } else if (at == 15) {
+            root.chosen("add", 0);
+        } else if (at == 16) {
+            root.cancelled();
+        } else if (at >= 20) {
+            root.chosen("remove", at - 20);
+        }
+    }
+
+    // Another one of the companies or of the qualities, where the keys are.
+    function choose(step: int) {
+        if (root.stop == 1) {
+            root.chosen("company", clamp(root.view.company + step, 0, root.view.companies.length - 1));
+        } else if (root.stop == 14) {
+            root.chosen("grade", clamp(root.view.grade + step, 0, root.view.grades.length - 1));
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancelled();
+                return accept;
+            }
+            let step = DialogKeys.tab-step(event);
+            if (step != 0) {
+                root.go(step);
+                return accept;
+            }
+            if (event.text == Key.UpArrow || event.text == Key.LeftArrow) {
+                root.choose(-1);
+                return accept;
+            }
+            if (event.text == Key.DownArrow || event.text == Key.RightArrow) {
+                root.choose(1);
+                return accept;
+            }
+            if (root.scroll-for(event.text)) {
+                return accept;
+            }
+            // A box is turned round by Space alone, as everywhere.
+            let box = root.stop == 0 || root.stop == 6 || root.stop == 13;
+            if (event.text == " " || (event.text == Key.Return && !box)) {
+                if (!event.repeat && !changed-under.running) {
+                    root.press(root.stop);
+                }
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: Theme.gap-s;
+
+            Text {
+                text: Tr.ai-window;
+                color: Theme.text;
+                font-size: Theme.font-title;
+                font-weight: 700;
+                accessible-role: none;
+            }
+            HorizontalLayout {
+                CheckBox {
+                    horizontal-stretch: 0;
+                    text: Tr.ai-on;
+                    checked: root.view.on;
+                    enabled: root.view.can-switch;
+                    focused: root.stop == 0;
+                    toggled => {
+                        root.press(0);
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+            }
+            if root.view.switch-note != "": Text {
+                text: root.view.switch-note;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+            middle := ScrollView {
+                vertical-stretch: 1;
+                min-height: 80px;
+                content-width: self.visible-width;
+                content-height: inner.preferred-height;
+
+                inner := VerticalLayout {
+                    x: 0px;
+                    width: middle.visible-width - Theme.gap-m;
+                    alignment: start;
+                    spacing: Theme.gap-m;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+
+                    VerticalLayout {
+                        spacing: Theme.gap-xs;
+
+                        Said {
+                            text: Tr.ai-intro-cost;
+                            on: root.on;
+                        }
+                        Said {
+                            text: Tr.ai-intro-send;
+                            on: root.on;
+                        }
+                        Said {
+                            text: Tr.ai-what-is-key;
+                            on: root.on;
+                        }
+                    }
+                    Choices {
+                        label: Tr.ai-company;
+                        choices: root.view.companies;
+                        chosen: root.view.company;
+                        on: root.on;
+                        focused: root.stop == 1;
+                        picked(at) => {
+                            root.go-to(1);
+                            root.chosen("company", at);
+                        }
+                        reached(y, height) => {
+                            root.reveal(y, height);
+                        }
+                    }
+
+                    // The chosen company.
+                    Rectangle {
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: 10px;
+                        accessible-role: groupbox;
+                        accessible-label: root.view.companies[root.view.company].name;
+
+                        VerticalLayout {
+                            padding: Theme.gap-l;
+                            spacing: Theme.gap-s;
+
+                            if !root.view.keyed: VerticalLayout {
+                                spacing: Theme.gap-s;
+
+                                Step {
+                                    text: Tr.ai-step-join;
+                                    on: root.on;
+                                    focused: root.stop == 2;
+                                    opened => {
+                                        root.press(2);
+                                    }
+                                    reached(y, height) => {
+                                        root.reveal(y, height);
+                                    }
+                                }
+                                Step {
+                                    text: root.view.step-pay;
+                                    on: root.on;
+                                    focused: root.stop == 3;
+                                    opened => {
+                                        root.press(3);
+                                    }
+                                    reached(y, height) => {
+                                        root.reveal(y, height);
+                                    }
+                                }
+                                Step {
+                                    text: Tr.ai-step-key;
+                                    note: root.view.step-key-note;
+                                    on: root.on;
+                                    focused: root.stop == 4;
+                                    opened => {
+                                        root.press(4);
+                                    }
+                                    reached(y, height) => {
+                                        root.reveal(y, height);
+                                    }
+                                }
+                                Said {
+                                    text: Tr.ai-limit-tip;
+                                    on: root.on;
+                                }
+                            }
+                            Heading {
+                                text: Tr.ai-key + ": " + root.view.key-state;
+                                on: root.on || root.view.keyed;
+                            }
+                            // Always there: the field is taken by its name. It has no room while it does not show.
+                            Rectangle {
+                                visible: !root.view.keyed;
+                                height: root.view.keyed ? 0px : key.height;
+                                clip: true;
+
+                                key := Field {
+                                    width: 100%;
+                                    label: Tr.ai-key;
+                                    hint: Tr.ai-key;
+                                    secret: true;
+                                    enabled: root.on && !root.view.keyed;
+                                    key(event) => {
+                                        if (event.text == Key.Escape) {
+                                            root.cancelled();
+                                            return accept;
+                                        }
+                                        let step = DialogKeys.tab-step(event);
+                                        if (step != 0) {
+                                            if (!key.composing) {
+                                                root.go(step);
+                                            }
+                                            return accept;
+                                        }
+                                        reject
+                                    }
+                                    accepted => {
+                                        root.save();
+                                    }
+                                    changed has-focus => {
+                                        if (self.has-focus) {
+                                            root.stop = 5;
+                                        }
+                                    }
+                                }
+                            }
+                            if !root.view.keyed: HorizontalLayout {
+                                spacing: Theme.gap-s;
+
+                                if root.view.lasts: CheckBox {
+                                    horizontal-stretch: 0;
+                                    text: Tr.ai-key-stays;
+                                    checked: root.view.stays;
+                                    enabled: root.on;
+                                    focused: root.stop == 6;
+                                    toggled => {
+                                        root.press(6);
+                                    }
+                                    changed focused => {
+                                        if (self.focused) {
+                                            root.reveal(self.absolute-position.y, self.height);
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                }
+                                PrimaryButton {
+                                    button-height: 36px;
+                                    text: Tr.ai-key-save;
+                                    enabled: root.can-save;
+                                    focused: root.stop == 7;
+                                    clicked => {
+                                        root.press(7);
+                                    }
+                                    changed focused => {
+                                        if (self.focused) {
+                                            root.reveal(self.absolute-position.y, self.height);
+                                        }
+                                    }
+                                }
+                            }
+                            // (The line above may say the same of the key that is there.)
+                            if !root.view.keyed && root.view.place != root.view.key-state: Said {
+                                text: root.view.place;
+                                on: root.on;
+                            }
+                            if root.view.keyed: HorizontalLayout {
+                                spacing: Theme.gap-s;
+
+                                OutlineButton {
+                                    text: root.view.checking ? Tr.ai-stop : Tr.ai-key-check;
+                                    enabled: root.free;
+                                    focused: root.stop == 9;
+                                    clicked => {
+                                        root.press(9);
+                                    }
+                                    changed focused => {
+                                        if (self.focused) {
+                                            root.reveal(self.absolute-position.y, self.height);
+                                        }
+                                    }
+                                }
+                                OutlineButton {
+                                    text: Tr.ai-key-again;
+                                    enabled: root.free;
+                                    focused: root.stop == 8;
+                                    clicked => {
+                                        root.press(8);
+                                    }
+                                    changed focused => {
+                                        if (self.focused) {
+                                            root.reveal(self.absolute-position.y, self.height);
+                                        }
+                                    }
+                                }
+                                // Also while AI is off.
+                                OutlineButton {
+                                    text: Tr.ai-key-forget;
+                                    enabled: !root.view.changing;
+                                    focused: root.stop == 10;
+                                    clicked => {
+                                        root.press(10);
+                                    }
+                                    changed focused => {
+                                        if (self.focused) {
+                                            root.reveal(self.absolute-position.y, self.height);
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                            if root.view.keyed: Said {
+                                text: root.view.checking ? Tr.ai-key-checking : Tr.ai-key-check-note;
+                                on: root.on;
+                                accessible-live-region: polite;
+                            }
+                            TroubleRow {
+                                text: root.view.note;
+                                good: root.view.good;
+                                buttons: root.view.buttons;
+                                enabled: root.free;
+                                focused: root.stop == 11 || root.stop == 12 ? root.stop - 11 : -1;
+                                pressed(at) => {
+                                    root.press(11 + at);
+                                }
+                                changed focused => {
+                                    if (self.focused >= 0) {
+                                        root.reveal(self.absolute-position.y, self.height);
+                                    }
+                                }
+                                // What was asked for with the keys on the key is answered here, maybe out of
+                                // sight. (The quality changes this text too, and its rows are to stay.)
+                                changed text => {
+                                    if (self.text != "" && root.stop > 1 && root.stop < 14) {
+                                        root.reveal(self.absolute-position.y, self.height);
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                height: 1px;
+                                background: Theme.border;
+                            }
+                            if root.view.gemini && root.view.keyed: HorizontalLayout {
+                                CheckBox {
+                                    horizontal-stretch: 0;
+                                    text: Tr.ai-gemini-paid;
+                                    checked: root.view.paid;
+                                    enabled: root.free;
+                                    focused: root.stop == 13;
+                                    toggled => {
+                                        root.press(13);
+                                    }
+                                    changed focused => {
+                                        if (self.focused) {
+                                            root.reveal(self.absolute-position.y, self.height);
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                            // What becomes of what is sent is never faint for its looks: it is read first.
+                            Text {
+                                text: root.view.keeps;
+                                color: root.on ? Theme.text : Theme.disabled;
+                                wrap: word-wrap;
+                            }
+                            if root.view.gemini: Said {
+                                text: Tr.ai-gemini-adults;
+                                on: root.on;
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: Theme.gap-xs;
+
+                        Heading {
+                            text: Tr.ai-grade;
+                            on: root.on;
+                        }
+                        Choices {
+                            label: Tr.ai-grade;
+                            choices: root.view.grades;
+                            chosen: root.view.grade;
+                            on: root.on;
+                            focused: root.stop == 14;
+                            picked(at) => {
+                                root.go-to(14);
+                                root.chosen("grade", at);
+                            }
+                            reached(y, height) => {
+                                root.reveal(y, height);
+                            }
+                        }
+                        Said {
+                            text: root.view.grade-note;
+                            on: root.on;
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: Theme.gap-xs;
+
+                        Heading {
+                            text: Tr.ai-never;
+                            on: root.on;
+                        }
+                        Said {
+                            text: Tr.ai-never-note;
+                            on: root.on;
+                        }
+                        for folder[at] in root.view.folders: HorizontalLayout {
+                            spacing: Theme.gap-s;
+
+                            Text {
+                                text: folder.path;
+                                color: root.on ? Theme.text : Theme.disabled;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                            }
+                            if folder.missing != "": Text {
+                                text: folder.missing;
+                                color: root.on ? Theme.text : Theme.disabled;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                horizontal-stretch: 0;
+                            }
+                            OutlineButton {
+                                text: Tr.ai-never-remove;
+                                spoken: Tr.ai-never-remove + " (" + folder.path + ")";
+                                button-height: 32px;
+                                enabled: root.on;
+                                focused: root.stop == 20 + at;
+                                clicked => {
+                                    root.press(20 + at);
+                                }
+                                changed focused => {
+                                    if (self.focused) {
+                                        root.reveal(self.absolute-position.y, self.height);
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.gap-s;
+
+                            OutlineButton {
+                                text: Tr.ai-never-add;
+                                button-height: 32px;
+                                enabled: root.view.add != "";
+                                focused: root.stop == 15;
+                                clicked => {
+                                    root.press(15);
+                                }
+                                changed focused => {
+                                    if (self.focused) {
+                                        root.reveal(self.absolute-position.y, self.height);
+                                    }
+                                }
+                            }
+                            Text {
+                                text: root.view.add;
+                                color: Theme.muted;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: Theme.gap-xs;
+
+                        Heading {
+                            text: Tr.ai-network;
+                            on: root.on;
+                        }
+                        Said {
+                            text: Tr.ai-network-update;
+                            on: root.on;
+                        }
+                        Said {
+                            text: Tr.ai-network-ai;
+                            on: root.on;
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                OutlineButton {
+                    text: Tr.common-close;
+                    focused: root.stop == 16;
+                    clicked => {
+                        root.cancelled();
+                    }
+                }
+            }
+        }
+    }
+}
